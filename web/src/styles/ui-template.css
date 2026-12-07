@@ -1028,7 +1028,9 @@ html[data-theme='dark'] .fx-name-rail {
   border-radius: 0;
   overflow: visible;
   /* 逐条弹出：延时由 TS 写进 --fx-row-delay（第 i 条 = i * 34ms）。 */
-  animation: fx-row-in var(--motion-fast) var(--motion-ease) both;
+  /* 结束态就是卡片的自然态，用 backwards 而不是 both：
+     否则 377 张卡会各自留下一个 finished 的 fill 动画，长期占着合成层。 */
+  animation: fx-row-in var(--motion-fast) var(--motion-ease) backwards;
   animation-delay: var(--fx-row-delay, 0ms);
 }
 

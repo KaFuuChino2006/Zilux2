@@ -7,9 +7,9 @@ import {
   currentWenflashSettings,
   defaultEntryCurve,
   defaultWenflashSettings,
-  previewWenflashSettings,
   restoreWenflashSettings,
   saveWenflashSettings,
+  withWenflashSettings,
 } from './wenflashSettings';
 
 type NumericKey =
@@ -56,6 +56,7 @@ type NumericKey =
   | 'invertFlashWindow'
   | 'invertFlashDark'
   | 'ghostLayers'
+  | 'ghostChance'
   | 'ghostOffset'
   | 'ghostAlpha'
   | 'glyphDecorChance'
@@ -119,6 +120,10 @@ type NumericKey =
   | 'rgbShift'
   | 'grain'
   | 'contrast'
+  | 'lineShuffleDirMin'
+  | 'lineShuffleDirMax'
+  | 'lineShuffleRandMin'
+  | 'lineShuffleRandMax'
   | 'vignette';
 
 type NumberRow = {
@@ -149,7 +154,10 @@ export function openWenflashSettingsSheet() {
   scene.setSong(song);
   scene.setPalette(flowCoverPalette());
   const seek = h('input', {type:'range', class:'ts-range', min:String(start), max:String(end), value:String(start), 'aria-label':'预览进度'});
-  function paint() { scene.update(position); seek.value = String(position); }
+  function paint() {
+    withWenflashSettings(draft, () => scene.update(position));
+    seek.value = String(position);
+  }
   seek.oninput = () => { position = Number(seek.value); paint(); };
   const pause = h('button', {class:'ts-btn', text:'暂停预览'});
   pause.onclick = () => { playing = !playing; pause.textContent = playing ? '暂停预览' : '继续预览'; };
@@ -262,6 +270,14 @@ export function openWenflashSettingsSheet() {
     order.append(button);
     return button;
   });
+  const exitOrder = h('div', {class:'ts-seg'});
+  const exitOrders = ['together', 'sequential', 'random', 'shuffle'] as const;
+  const exitButtons = exitOrders.map((value, i) => {
+    const button = h('button', {class:'ts-seg-btn', text:['整句同时', '逐字顺序', '随机错时', '每句随机'][i]});
+    button.onclick = () => { draft.exitOrder = value; sync(); };
+    exitOrder.append(button);
+    return button;
+  });
   const entryStyle = h('div', {class:'ts-seg'});
   const entryStyleOptions = ['wenflash', 'overlap', 'both'] as const;
   const entryStyleButtons = entryStyleOptions.map(value => {
@@ -304,9 +320,9 @@ export function openWenflashSettingsSheet() {
     arrangement.append(button);
     return button;
   });
-  const linePlacement = h('div', {class:'ts-seg'});
-  const linePlacementOptions = ['follow', 'direction', 'random'] as const;
-  const linePlacementLabels = ['链式向下', '方向链', '画面随机'] as const;
+  const linePlacement = h('div', {class:'ts-seg wenflash-line-placement'});
+  const linePlacementOptions = ['follow', 'direction', 'random', 'shuffle', 'timed-direction'] as const;
+  const linePlacementLabels = ['链式向下', '方向链', '画面随机', '随机切换', '定时换向'] as const;
   const linePlacementButtons = linePlacementOptions.map((value, index) => {
     const button = h('button', {class:'ts-seg-btn', text: linePlacementLabels[index]});
     button.onclick = () => { draft.linePlacement = value; sync(); };
@@ -337,7 +353,15 @@ export function openWenflashSettingsSheet() {
   });
   const linePlacementRow = h('div', {class:'ts-row'},
     h('div', {class:'ts-row-head'}, h('span', {class:'ts-label', text:'下一句位置'})), linePlacement,
-    h('div', {class:'ts-hint', text:'链式向下：首字接上一句末字的左边缘下方；方向链：按上一句整行包围盒在 8 个方向外接，不会压住上一句；画面随机：每句按镜头种子落在画面内的随机位置。'}));
+    h('div', {class:'ts-hint', text:'链式向下：首字接上一句末字的左边缘下方；方向链：按上一句整行包围盒在 8 个方向外接，不会压住上一句；画面随机：每句按镜头种子落在画面内的随机位置；随机切换：两种样式按随机时长轮换。定时换向：全程沿方向链接续，每段停留时间到后改用另一个方向。'}));
+  const lineShuffleDirMinRow = numberRow('lineShuffleDirMin', '方向链最短停留', 0.5, 20, 0.5, v => v.toFixed(1) + 's',
+    '每段抽取的方向至少保持这么久。');
+  const lineShuffleDirMaxRow = numberRow('lineShuffleDirMax', '方向链最长停留', 0.5, 20, 0.5, v => v.toFixed(1) + 's',
+    '走方向链的那一段最多停留这么久；实际时长在这个范围内按镜头种子随机取，重播稳定。');
+  const lineShuffleRandMinRow = numberRow('lineShuffleRandMin', '画面随机最短停留', 0.5, 20, 0.5, v => v.toFixed(1) + 's',
+    '随机切换档里走画面随机的那一段至少停留这么久。');
+  const lineShuffleRandMaxRow = numberRow('lineShuffleRandMax', '画面随机最长停留', 0.5, 20, 0.5, v => v.toFixed(1) + 's',
+    '走画面随机的那一段最多停留这么久；实际时长在这个范围内按镜头种子随机取，重播稳定。');
   const lineDirectionRow = h('div', {class:'ts-row'},
     h('div', {class:'ts-row-head'}, h('span', {class:'ts-label', text:'接续方向'})), lineDirection,
     h('div', {class:'ts-hint', text:'方向只改变下一句的起始落点；横排仍从左到右，竖排仍从上到下。文字允许出画面。'}));
@@ -593,6 +617,10 @@ export function openWenflashSettingsSheet() {
     else if (key === 'sizeMax') draft.sizeMin = Math.min(draft.sizeMin, draft.sizeMax);
     else if (key === 'invertEveryMin') draft.invertEveryMax = Math.max(draft.invertEveryMax, draft.invertEveryMin);
     else if (key === 'invertEveryMax') draft.invertEveryMin = Math.min(draft.invertEveryMin, draft.invertEveryMax);
+    else if (key === 'lineShuffleDirMin') draft.lineShuffleDirMax = Math.max(draft.lineShuffleDirMax, draft.lineShuffleDirMin);
+    else if (key === 'lineShuffleDirMax') draft.lineShuffleDirMin = Math.min(draft.lineShuffleDirMin, draft.lineShuffleDirMax);
+    else if (key === 'lineShuffleRandMin') draft.lineShuffleRandMax = Math.max(draft.lineShuffleRandMax, draft.lineShuffleRandMin);
+    else if (key === 'lineShuffleRandMax') draft.lineShuffleRandMin = Math.min(draft.lineShuffleRandMin, draft.lineShuffleRandMax);
   }
 
   function sync() {
@@ -646,10 +674,17 @@ export function openWenflashSettingsSheet() {
       if (row.key === 'phraseSize') row.slider.disabled = draftLayout() === 'whole';
     }
     orderButtons.forEach((b,i) => b.classList.toggle('is-on', draft.order === orderValues[i]));
+    exitButtons.forEach((b,i) => b.classList.toggle('is-on', draft.exitOrder === exitOrders[i]));
     entryStyleButtons.forEach((b,i) => b.classList.toggle('is-on', draft.entryStyle === entryStyleOptions[i]));
     arrangementButtons.forEach((b,i) => b.classList.toggle('is-on', draft.arrangement === arrangementOptions[i]));
     linePlacementButtons.forEach((b,i) => b.classList.toggle('is-on', draft.linePlacement === linePlacementOptions[i]));
     const directional = draft.linePlacement === 'direction' && draft.arrangement !== 'graphic';
+    const shuffling = draft.linePlacement === 'shuffle' && draft.arrangement !== 'graphic';
+    const timedDirection = draft.linePlacement === 'timed-direction' && draft.arrangement !== 'graphic';
+    lineShuffleDirMinRow.style.display = shuffling || timedDirection ? '' : 'none';
+    lineShuffleDirMaxRow.style.display = shuffling || timedDirection ? '' : 'none';
+    lineShuffleRandMinRow.style.display = shuffling ? '' : 'none';
+    lineShuffleRandMaxRow.style.display = shuffling ? '' : 'none';
     linePlacementRow.style.display = draft.arrangement === 'graphic' ? 'none' : '';
     lineDirectionButtons.forEach((b,i) => b.classList.toggle('is-on', draft.lineDirection === lineDirectionOptions[i]));
     lineDirectionModeButtons.forEach((b,i) => b.classList.toggle('is-on', draft.lineDirectionMode === lineDirectionModeOptions[i]));
@@ -684,7 +719,6 @@ export function openWenflashSettingsSheet() {
       if (marqueeKeys.includes(row.key)) row.slider.disabled = !draft.marquee;
       if (bottomLineKeys.includes(row.key)) row.slider.disabled = !draft.bottomLine;
     }
-    previewWenflashSettings(draft);
     paint();
   }
 
@@ -703,7 +737,7 @@ export function openWenflashSettingsSheet() {
   const cancel = h('button', {class:'ts-btn', text:'取消'});
   cancel.onclick = close;
   const save = h('button', {class:'ts-btn is-primary', text:'保存'});
-  save.onclick = () => { previewWenflashSettings(draft); saveWenflashSettings(); toast('文闪设置已保存'); close(); };
+  save.onclick = () => { saveWenflashSettings(draft); toast('文闪设置已保存'); close(); };
   const exit = h('button', {class:'icon-btn', title:'关闭'}, icon('close',16));
   exit.onclick = close;
   root.append(h('div', {class:'ts-panel', role:'dialog', 'aria-modal':'true', 'aria-label':'文闪设置'},
@@ -736,6 +770,10 @@ export function openWenflashSettingsSheet() {
           h('div', {class:'ts-row'}, h('div', {class:'ts-row-head'}, h('span', {class:'ts-label', text:'文字排列'})), arrangement,
             h('div', {class:'ts-hint', text:'竖排：每行歌词成一列、字自上而下；横竖混合：相邻歌词行交替横向/竖排；图形：整句字沿轨迹排开，仍按歌词时钟逐字入场。'})),
           linePlacementRow,
+          lineShuffleDirMinRow,
+          lineShuffleDirMaxRow,
+          lineShuffleRandMinRow,
+          lineShuffleRandMaxRow,
           lineDirectionRow,
           lineDirectionModeRow,
           shapeRow),
@@ -757,7 +795,8 @@ export function openWenflashSettingsSheet() {
           h('div', {class:'ts-hint', text:'异色概率按整句普通字数量抽取；异色数量决定色盘有多少种颜色，抽中的字会按随机顺序依次取不同颜色。'})),
         h('div', {class:'ts-group'},
           h('div', {class:'ts-group-title', text:'层叠色版'}),
-          numberRow('ghostLayers', '色版层数', 0, 4, 1, v => v <= 0 ? '关闭' : Math.round(v) + ' 层', '每个字后方预置几张错位色版；0 层只保留原来的单层阴影。'),
+          numberRow('ghostChance', '逐字出现概率', 0, 100, 1, v => Math.round(v) + '%', '每个字独立抽取一次，抽中后显示设定的色版层数。'),
+          numberRow('ghostLayers', '色版层数', 0, 4, 1, v => v <= 0 ? '关闭' : Math.round(v) + ' 层', '每个抽中字后方预置几张错位色版；0 层只保留原来的单层阴影。'),
           numberRow('ghostOffset', '色版错位', 0, 40, 1, v => Math.round(v) + 'px', '每往后一层，色版沿右下方向多错开这么多像素。'),
           numberRow('ghostAlpha', '色版浓度', 0, 100, 1, v => Math.round(v) + '%', '每层色版的透明度；越往后越淡，随文字一起入场、闪烁和退场。'),
           h('div', {class:'ts-hint', text:'这是固定在基字后方的印刷色版，和入场拖尾、残影分开；镂空和纯色块亮拍时会自动让位。'})),
@@ -913,14 +952,67 @@ export function openWenflashSettingsSheet() {
           h('div', {class:'ts-hint', text:'「跟随重点词」使用每个重点词自己的颜色；「自定义」使用下面三段颜色。普通字只有柔光，不参与流动渐变。'})),
         h('div', {class:'ts-group'},
           h('div', {class:'ts-group-title', text:'上一句退场'}),
-          numberRow('exitSeconds', '退场时长', 0, 5, 0.1, v => v.toFixed(1) + 's', '上一句开始散开到完全消失的时间；0s 表示停留结束后直接消失。只影响文闪，和重合的旧句退场分开。'),
-          h('div', {class:'ts-hint', text:'时长越长，旧句停留和散开越从容；0s 不播放散开动画，直接切走。'})),
+          h('div', {class:'ts-row'}, h('span', {class:'ts-label', text:'退场顺序'}), exitOrder),
+          numberRow('exitSeconds', '退场时长', 0, 5, 0.1, v => v.toFixed(1) + 's', '逐字和随机模式下，各字在这段时间内先后开始退场。'),
+          h('div', {class:'ts-hint', text:'「每句随机」为每句等概率抽一种退场方式。「随机错时」为每个字独立抽取延迟。重播时沿用相同结果。'})),
         h('div', {class:'ts-group'},
           h('div', {class:'ts-group-title', text:'出现后模糊'}),
           numberRow('blurDelay', '出现完成后延迟', 0, 8, 0.1, v => v.toFixed(1) + 's', '从这组文字最后一个字落位完成开始计时；0s 表示落位后立刻开始。'),
           numberRow('blurAmount', '模糊程度', 0, 100, 1, v => Math.round(v) + '%', '0% 关闭唱后模糊；参与模糊的仍是原字，不改变歌词。'))))),
     h('div', {class:'ts-foot'}, h('div', {class:'ts-foot-status', text:'取消将恢复已保存的设置'}),
       h('div', {class:'ts-foot-actions'}, reset, cancel, save))));
+  // 设置项按“入场 / 文字 / 版面 / 镜头 / 退场”分段，避免二十多个分组挤成一条长列表。
+  // 直接搬动已建好的分组节点，不重排内部控件，sync() 的引用仍然有效。
+  const groupsHost = root.querySelector<HTMLElement>('.ts-groups');
+  const settingsColumn = root.querySelector<HTMLElement>('.ts-left');
+  if (groupsHost && settingsColumn) {
+    const sectionDefs: {id: string; label: string; titles: string[]}[] = [
+      {id: 'entry', label: '入场', titles: ['文字入场', '闪烁节奏（入场/退场）', '亮拍外观（单字）', '镂空停留', '入场拉伸', '入场后抽帧放大']},
+      {id: 'text', label: '文字', titles: ['歌词颜色', '辉光', '层叠色版', '字形装饰', '歌词背景']},
+      {id: 'stage', label: '版面', titles: ['跑马框', '底部光线', '整句覆盖', '动态图示']},
+      {id: 'camera', label: '镜头', titles: ['镜头移动', '镜头撞击', '印刷与画质']},
+      {id: 'exit', label: '退场', titles: ['上一句退场', '出现后模糊']},
+    ];
+    const byTitle = new Map<string, HTMLElement>();
+    for (const group of Array.from(groupsHost.querySelectorAll<HTMLElement>('.ts-group'))) {
+      const title = group.querySelector('.ts-group-title')?.textContent?.trim() ?? '';
+      if (title) byTitle.set(title, group);
+    }
+    const sections = new Map<string, HTMLElement>();
+    const buttons = new Map<string, HTMLButtonElement>();
+    for (const def of sectionDefs) {
+      const section = h('div', {class: 'ts-section', 'data-section': def.id, role: 'tabpanel'});
+      for (const title of def.titles) {
+        const group = byTitle.get(title);
+        if (group) { section.append(group); byTitle.delete(title); }
+      }
+      sections.set(def.id, section);
+    }
+    // 未归类的分组（以后新增的）统一放到入场尾部，避免设置项从界面上消失。
+    const leftovers = Array.from(byTitle.values());
+    if (leftovers.length) sections.get('entry')?.append(...leftovers);
+    groupsHost.replaceChildren(...sections.values());
+
+    const nav = h('div', {class: 'ts-seg ts-section-nav', role: 'tablist', 'aria-label': '文闪设置分类'});
+    for (const def of sectionDefs) {
+      const button = h('button', {class: 'ts-seg-btn ts-section-btn', type: 'button', role: 'tab', text: def.label});
+      button.onclick = () => select(def.id);
+      buttons.set(def.id, button);
+      nav.append(button);
+    }
+    settingsColumn.insertBefore(nav, groupsHost);
+    const select = (id: string): void => {
+      for (const [key, section] of sections) section.classList.toggle('is-on', key === id);
+      for (const [key, button] of buttons) {
+        button.classList.toggle('is-on', key === id);
+        button.setAttribute('aria-selected', key === id ? 'true' : 'false');
+      }
+      settingsColumn.scrollTop = 0;
+    };
+    // 面板刚 append 时还没有布局，等下一帧再滚到顶，避免沿用上一次的滚动锚点。
+    requestAnimationFrame(() => select('entry'));
+  }
+
   root.onpointerdown = e => { if (e.target === root) close(); };
   document.body.append(root);
   document.addEventListener('keydown', keydown, true);

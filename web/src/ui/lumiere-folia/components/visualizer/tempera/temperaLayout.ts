@@ -31,6 +31,7 @@ export const resolveTemperaArrangement = (
 );
 
 export interface TemperaGlyphPlacement {
+    screenPlacement?: boolean;
     /** Per-glyph base ink (a wash along the line); keyword `color` still wins over it. */
     tint?: string | null;
     char: string;
@@ -100,11 +101,22 @@ interface TemperaLayoutOptions {
     /** 上一句最后一个字的左边缘与底边；首句为 null。 */
     previousLineAnchor?: TemperaLineAnchor | null;
     /** 文闪链式排版的落点：跟随上一句、按 8 方向接续，或落在画面内的随机位置。 */
-    linePlacement?: 'follow' | 'direction' | 'random';
+    linePlacement?: 'follow' | 'direction' | 'random' | 'shuffle' | 'timed-direction';
     /** `direction` 档的固定方向。 */
     lineDirection?: WenflashLineDirection;
     /** `direction` 档的方向演变：固定 / 每句顺时针转 45° / 按句种子随机。 */
     lineDirectionMode?: WenflashLineDirectionMode;
+    /** `shuffle` 档方向链一段的随机时长范围（秒）。 */
+    lineShuffleDirMin?: number;
+    lineShuffleDirMax?: number;
+    /** `shuffle` 档画面随机一段的随机时长范围（秒）。 */
+    lineShuffleRandMin?: number;
+    lineShuffleRandMax?: number;
+    /**
+     * `shuffle` 档时间轴用的种子：整首歌固定一个值。
+     * 缺省回落到 `seed`，但那会让每个镜头各自抽一套时间轴（画面上就是一直乱）。
+     */
+    lineShuffleSeed?: number;
     /** 文闪：每个字额外的随机入场旋转角，弧度；0 保持原有入场。 */
     entryRotation?: number;
     /** 文闪：整句共享的额外随机入场旋转角，弧度；0 关闭。 */
@@ -622,6 +634,45 @@ const resolveChainedDirection = (
 };
 
 /**
+ * 「随机切换」档的时间轴：整首歌被切成一段段随机时长，
+ * 段与段在「方向链」和「画面随机」之间交替，两种样式各自有自己的时长范围。
+ * 方向链那一段只抽一个方向，整段都用它，不按句连成链。
+ * 用歌词绝对时间做锚点，重播、拖动、重新分镜都不会跳。
+ */
+export const resolveShufflePhase = (
+    seed: number,
+    ranges: {
+        direction: {min: number; max: number};
+        random: {min: number; max: number};
+    },
+    clockSeconds: number,
+    directionOnly = false,
+): {placement: 'direction' | 'random'; direction: WenflashLineDirection; span: number} => {
+    const clampRange = (range: {min: number; max: number}) => {
+        const min = Math.max(0.5, Math.min(20, range.min));
+        return {min, max: Math.max(min, Math.min(20, range.max))};
+    };
+    const clock = Number.isFinite(clockSeconds) ? Math.max(0, clockSeconds) : 0;
+    let start = 0;
+    let previousDirection = -1;
+    for (let index = 0; ; index += 1) {
+        const placement = directionOnly || index % 2 === 0 ? 'direction' : 'random';
+        const {min, max} = clampRange(placement === 'direction' ? ranges.direction : ranges.random);
+        const span = min + (max - min) * temperaHash01(seed, index * 977 + 41, 263);
+        const draw = temperaHash01(seed, index * 613 + 77, 269);
+        let direction = Math.floor(draw * LINE_DIRECTIONS.length);
+        if (directionOnly && previousDirection >= 0) {
+            direction = Math.floor(draw * (LINE_DIRECTIONS.length - 1));
+            if (direction >= previousDirection) direction++;
+        }
+        if (clock < start + span) return {placement, span, direction: LINE_DIRECTIONS[direction]};
+        previousDirection = direction;
+        start += span;
+    }
+
+};
+
+/**
  * 文闪链式排版：一整句保持为一个整体，下一句的首字接在上一句末字的左边缘下方。
  * 不换行、不缩放适配屏幕；每句唱完/出画面都由舞台裁切，不做摄像机跟随。
  */
@@ -636,9 +687,14 @@ const layoutChainedFlow = (options: {
     height: number;
     direction: 'horizontal' | 'vertical';
     previousLineAnchor?: TemperaLineAnchor | null;
-    linePlacement?: 'follow' | 'direction' | 'random';
+    linePlacement?: 'follow' | 'direction' | 'random' | 'shuffle' | 'timed-direction';
     lineDirection?: WenflashLineDirection;
     lineDirectionMode?: WenflashLineDirectionMode;
+    lineShuffleDirMin?: number;
+    lineShuffleDirMax?: number;
+    lineShuffleRandMin?: number;
+    lineShuffleRandMax?: number;
+    lineShuffleSeed?: number;
     entryRotation?: number;
     lineRotation?: number;
 }): TemperaGlyphPlacement[] => {
@@ -665,29 +721,48 @@ const layoutChainedFlow = (options: {
         const totalHeight = glyphs.reduce((sum, glyph) => sum + glyph.fontSize * 1.06, 0);
         let cursorX: number;
         let cursorY: number;
-        const randomPlacement = options.linePlacement === 'random';
-        const directionPlacement = options.linePlacement === 'direction';
+        let placement = options.linePlacement ?? 'follow';
+        const timedDirection = placement === 'timed-direction';
+        const shuffling = placement === 'shuffle';
+        let shuffleDirection: WenflashLineDirection | null = null;
+        const onset = Math.min(...glyphs.map(glyph => glyph.startTime));
+        if (shuffling || timedDirection) {
+            const phase = resolveShufflePhase(options.lineShuffleSeed ?? options.seed, {
+                direction: {min: options.lineShuffleDirMin ?? 3, max: options.lineShuffleDirMax ?? 6},
+                random: {min: options.lineShuffleRandMin ?? 3, max: options.lineShuffleRandMax ?? 6},
+            }, onset, timedDirection);
+            placement = phase.placement;
+            shuffleDirection = phase.direction;
+        }
+        // 随机切换档里如果这一段是方向链、但这一句前面还没有落点（歌的第一句），
+        // 就不要退回画面正中，改用画面随机，免得整句突然跳到中间。
+        if (shuffling && placement === 'direction' && !anchor) placement = 'random';
+        const randomPlacement = placement === 'random';
+        const directionPlacement = placement === 'direction';
         if (randomPlacement) {
             // 每句落在画面内的随机位置；用句子的绝对时间做盐，保证整首歌每一句都不同，
             // 又不会因为分镜重建、拖动或重播而跳位。仅靠行号的话每个镜头都从 0 开始，
             // 整首只会重复那几个点。
             const margin = Math.max(16, fontSize * 0.45);
-            const lineClock = Math.round((glyphs[0]?.startTime ?? 0) * 1000);
-            const salt = lineClock * 31 + entry.lineIndex * 131 + lineOrdinal * 541;
+            const lineClock = Math.round((onset) * 1000);
+            const salt = lineClock * 31;
+            const positionSeed = options.lineShuffleSeed ?? options.seed;
+            const maxHeight = Math.max(...glyphs.map(glyph => glyph.fontSize));
+            const maxWidth = Math.max(...glyphs.map(glyph => glyph.width));
             if (options.direction === 'horizontal') {
                 const spanX = Math.max(0, options.width - totalWidth - margin * 2);
-                const spanY = Math.max(0, options.height - fontSize - margin * 2);
-                cursorX = margin + temperaHash01(options.seed, salt, 211) * spanX;
-                cursorY = margin + fontSize / 2 + temperaHash01(options.seed, salt, 223) * spanY;
+                const spanY = Math.max(0, options.height - maxHeight - margin * 2);
+                cursorX = margin + temperaHash01(positionSeed, salt, 211) * spanX;
+                cursorY = margin + maxHeight / 2 + temperaHash01(positionSeed, salt, 223) * spanY;
             } else {
-                const spanX = Math.max(0, options.width - fontSize - margin * 2);
+                const spanX = Math.max(0, options.width - maxWidth - margin * 2);
                 const spanY = Math.max(0, options.height - totalHeight - margin * 2);
-                cursorX = margin + fontSize / 2 + temperaHash01(options.seed, salt, 227) * spanX;
-                cursorY = margin + fontSize / 2 + temperaHash01(options.seed, salt, 229) * spanY;
+                cursorX = margin + (maxWidth - glyphs[0].width) / 2 + temperaHash01(positionSeed, salt, 227) * spanX;
+                cursorY = margin + fontSize / 2 + temperaHash01(positionSeed, salt, 229) * spanY;
             }
         } else if (directionPlacement && anchor) {
             const lineClock = Math.round((glyphs[0]?.startTime ?? 0) * 1000);
-            const direction = resolveChainedDirection(options, lineOrdinal, lineClock);
+            const direction = shuffleDirection ?? resolveChainedDirection(options, lineOrdinal, lineClock);
             if (options.direction === 'horizontal') {
                 switch (direction) {
                     case 'north':
@@ -770,6 +845,27 @@ const layoutChainedFlow = (options: {
             cursorY = options.height / 2 - totalHeight / 2 + fontSize / 2;
         }
 
+        // 方向链接完可能把整句顶出画面（从靠边的落点再往 north / northeast 接就会这样），
+        // 整句看不见等于歌词丢了；把这一句整体拉回画布内，最多只偏离锚点一点点。
+        if (directionPlacement && anchor && !shuffling && !timedDirection) {
+            const edge = Math.max(8, fontSize * 0.25);
+            if (options.direction === 'horizontal') {
+                const minX = edge;
+                const maxX = Math.max(minX, options.width - totalWidth - edge);
+                const minY = edge + fontSize / 2;
+                const maxY = Math.max(minY, options.height - edge - fontSize / 2);
+                cursorX = Math.min(Math.max(cursorX, minX), maxX);
+                cursorY = Math.min(Math.max(cursorY, minY), maxY);
+            } else {
+                const minX = edge + fontSize / 2;
+                const maxX = Math.max(minX, options.width - edge - fontSize / 2);
+                const minY = edge + fontSize / 2;
+                const maxY = Math.max(minY, options.height - edge - totalHeight + fontSize / 2);
+                cursorX = Math.min(Math.max(cursorX, minX), maxX);
+                cursorY = Math.min(Math.max(cursorY, minY), maxY);
+            }
+        }
+
         let verticalTop = cursorY - fontSize / 2;
         let lastX = cursorX;
         let lastY = cursorY;
@@ -791,6 +887,7 @@ const layoutChainedFlow = (options: {
             const x = options.direction === 'horizontal' ? cursorX + glyph.width / 2 : columnCenterX;
             const y = options.direction === 'horizontal' ? cursorY : verticalTop + glyph.fontSize / 2;
             pushFlowPlacement(placements, {
+                screenPlacement: randomPlacement,
                 char: glyph.char,
                 rowIndex: lineOrdinal,
                 lineIndex: glyph.lineIndex,
@@ -850,6 +947,11 @@ export const resolveTemperaLayout = ({
     linePlacement = 'follow',
     lineDirection = 'south',
     lineDirectionMode = 'fixed',
+    lineShuffleDirMin = 3,
+    lineShuffleDirMax = 6,
+    lineShuffleRandMin = 3,
+    lineShuffleRandMax = 6,
+    lineShuffleSeed,
     entryRotation = 0,
     lineRotation = 0,
 }: TemperaLayoutOptions): TemperaGlyphPlacement[] => {
@@ -873,6 +975,11 @@ export const resolveTemperaLayout = ({
             linePlacement,
             lineDirection,
             lineDirectionMode,
+            lineShuffleDirMin,
+            lineShuffleDirMax,
+            lineShuffleRandMin,
+            lineShuffleRandMax,
+            lineShuffleSeed,
             entryRotation,
             lineRotation,
         }), settleStretch);

@@ -149,6 +149,16 @@ internal sealed class GeneralSettings
 
     /// <summary>点右上角 × 时做什么：tray=隐藏到托盘继续播放（默认）；exit=直接退出软件。</summary>
     public string CloseAction { get; set; } = CloseActionTray;
+
+    // 主窗口上次关闭时的位置与大小（DIP；由 MainWindow 在隐藏到托盘/真退出时 patch 回设置，
+    // 下次启动在 Show 之前恢复）。追加在最后，保证旧 settings.json 字段顺序不变。
+    public double? MainWindowLeft { get; set; }
+
+    public double? MainWindowTop { get; set; }
+
+    public double? MainWindowWidth { get; set; }
+
+    public double? MainWindowHeight { get; set; }
 }
 
 internal sealed class AppearanceSettings

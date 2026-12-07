@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using Zilux2.AirPlay.Audio;
 using Zilux2.AirPlay.Crypto;
 using Zilux2.AirPlay.Protocol;
 
@@ -119,6 +121,7 @@ internal sealed class Ap2Connection : IDisposable
     private UdpClient? _timingSocket;
     private IAp2PtpMaster? _ptp;
     private Timer? _syncTimer;
+    private Thread? _syncThread;
 
     /// <summary>
     /// Output latency in RTP frames. The play-session SETUP advertises it as
@@ -307,6 +310,34 @@ internal sealed class Ap2Connection : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gives the audio socket room to absorb a burst (a 1 s hiccup is ~125 packets of ~1.4 KB) and
+    /// marks the payload DSCP EF, which most APs prioritise. Both are best-effort: a host that
+    /// refuses the option still sends audio, only without the hint.
+    /// </summary>
+    private static void ConfigureAudioSocket(UdpClient socket)
+    {
+        try
+        {
+            socket.Client.SendBufferSize = 256 * 1024;
+            socket.Client.ReceiveBufferSize = 64 * 1024;
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] AP2 audio socket buffer: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            // IP_TOS is 1 on Windows; SocketOptionName.TypeOfService maps to it on Unix.
+            socket.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, 0xB8);
+        }
+        catch (Exception ex)
+        {
+            HostLog.Info($"[airplay] AP2 audio socket TOS unavailable: {ex.GetType().Name}");
+        }
+    }
+
     private void Handshake()
     {
         // The receiver needs our local UDP ports before it answers SETUP.
@@ -315,6 +346,7 @@ internal sealed class Ap2Connection : IDisposable
         _timingSocket = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
         LocalTimingPort = ((IPEndPoint)_timingSocket.Client.LocalEndPoint!).Port;
         _audioSocket = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+        ConfigureAudioSocket(_audioSocket);
         // The RTP timestamp base is a random 32-bit value (reference sender); sync packets subtract
         // the negotiated latency to tell the receiver which frame is currently audible.
         _timestamp = BitConverter.ToUInt32(RandomNumberGenerator.GetBytes(4));
@@ -715,11 +747,16 @@ internal sealed class Ap2Connection : IDisposable
         // PTP grandmaster sends Sync every 125 ms (8 packets/s, the AirPlay 2 cadence); the old
         // 100 ms drifted against the master's own Sync interval.
         var syncPeriod = _usingPtp ? 125 : 1_000;
-        _syncTimer = new Timer(
-            static state => ((Ap2Connection)state!).SendSyncPacket(first: false),
-            this,
-            syncPeriod,
-            syncPeriod);
+        // A dedicated thread keeps the sync cadence: a ThreadPool timer is routinely 20-150 ms
+        // late under load, and every late 0xD7 re-anchors the receiver's playout clock, which is
+        // audible as a periodic skip.
+        _syncThread = new Thread(() => SyncLoop(syncPeriod))
+        {
+            IsBackground = true,
+            Name = "airplay-sync",
+            Priority = ThreadPriority.AboveNormal,
+        };
+        _syncThread.Start();
         HostLog.Info(
             $"[airplay] AP2 streaming: latency={_latencyFrames} frames, timing={_timingProtocol}, " +
             $"ptpMaster={(_ptp is null ? "off" : $"clock=0x{_ptp.ClockId:X16}")}, sync={syncPeriod}ms");
@@ -730,6 +767,30 @@ internal sealed class Ap2Connection : IDisposable
     /// 28-byte variant (0xD7, raw Unix-epoch nanoseconds + PTP clock id); NTP mode uses the
     /// 20-byte variant (0xD4).
     /// </summary>
+    private void SyncLoop(int periodMilliseconds)
+    {
+        var periodTicks = Stopwatch.Frequency * (periodMilliseconds / 1000.0);
+        var next = Stopwatch.GetTimestamp();
+        while (!_disposed && _streaming)
+        {
+            SendSyncPacket(first: false);
+
+            next += (long)periodTicks;
+            var now = Stopwatch.GetTimestamp();
+            if (next < now)
+            {
+                // Fell behind by more than a period (suspend/resume): restart the cadence instead
+                // of firing a burst of catch-up syncs.
+                next = now + (long)periodTicks;
+            }
+
+            while (!_disposed && _streaming && Stopwatch.GetTimestamp() < next)
+            {
+                Thread.Sleep(1);
+            }
+        }
+    }
+
     private void SendSyncPacket(bool first)
     {
         if (_disposed || _controlSocket is null || DeviceControlPort <= 0)
@@ -739,10 +800,10 @@ internal sealed class Ap2Connection : IDisposable
 
         try
         {
-            // P2-13: _timestamp is the NEXT packet's RTP time. The sync mapping describes the
-            // sample that is already on the wire, so subtract one frame once anything was sent;
-            // otherwise an idle pump would keep advertising a timestamp that never played.
-            var rtpTimestamp = PacketsSent > 0 ? _timestamp - (uint)SamplesPerFrame : _timestamp;
+            // Anchor on the newest packet actually handed to the socket. An elapsed-time estimate
+            // runs ahead of the send position after a jitter-buffer hold, and the receiver answers
+            // a mapping that points past its buffer by rewinding - audible as a periodic repeat.
+            var rtpTimestamp = _timestamp - SamplesPerFrame;
             byte[] packet;
             if (_usingPtp)
             {
@@ -914,6 +975,103 @@ internal sealed class Ap2Connection : IDisposable
         _rtspHistory.Add(response);
     }
 
+    /// <summary>
+    /// Publishes now-playing metadata as a DMAP body. AirPlay 2 receivers treat this as a
+    /// session-level attribution update; a rejection must never disturb the audio stream.
+    /// </summary>
+    public void SetMetadata(AirPlayTrackMetadata metadata)
+    {
+        if (_disposed || _sessionUri.Length == 0 || !metadata.HasTrack)
+        {
+            return;
+        }
+
+        try
+        {
+            SendSessionParameter("application/x-dmap-tagged", DmapMetadata.Encode(metadata), includeRtpInfo: true);
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] AP2 metadata failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Publishes the playhead so the receiver can render a progress bar.</summary>
+    public void SetProgress(TimeSpan position, TimeSpan duration)
+    {
+        if (_disposed || _sessionUri.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            SendSessionParameter("text/parameters", DmapMetadata.EncodeProgress(position, duration));
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] AP2 progress failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Publishes cover art; AirPlay 2 receivers accept a plain <c>image/jpeg</c> body.</summary>
+    public void SetArtwork(byte[] jpeg)
+    {
+        if (_disposed || _sessionUri.Length == 0 || jpeg.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            SendSessionParameter("image/jpeg", jpeg, includeRtpInfo: true);
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] AP2 artwork failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    public AirPlayConnectionSnapshot Snapshot() => new()
+    {
+        Available = true,
+        Encrypted = IsEncrypted,
+        TimingProtocol = TimingProtocol,
+        PacketsSent = PacketsSent,
+        ControlPacketsReceived = ControlPacketsReceived,
+        ResendRequests = ResendRequestsReceived,
+        ResendResponses = ResendResponsesSent,
+        AudioHistoryCount = AudioHistoryCount,
+        FeedbackRequests = FeedbackRequests,
+        LastFeedbackStatus = LastFeedbackStatus,
+        LastTeardownStatus = LastTeardownStatus,
+        LastError = LastError,
+    };
+
+    private void SendSessionParameter(string contentType, byte[] body, bool includeRtpInfo = false)
+    {
+        var headers = CommonHeaders();
+        if (!string.IsNullOrEmpty(SessionId))
+        {
+            headers.Add(new KeyValuePair<string, string>("Session", SessionId!));
+        }
+
+        if (includeRtpInfo)
+        {
+            headers.Add(new KeyValuePair<string, string>(
+                "RTP-Info",
+                string.Create(CultureInfo.InvariantCulture, $"seq={_sequence};rtptime={_timestamp}")));
+        }
+
+        headers.Add(new KeyValuePair<string, string>("Content-Type", contentType));
+        var response = _transport.Send("SET_PARAMETER", _sessionUri, headers, body);
+        _rtspHistory.Add(response);
+        if (response.StatusCode != 200)
+        {
+            HostLog.Warn($"[airplay] AP2 SET_PARAMETER ({contentType}) rejected: {response.Describe()}");
+        }
+    }
+
     /// <summary>Best-effort TEARDOWN; never throws so it is safe from Dispose paths.</summary>
     public void Teardown()
     {
@@ -926,6 +1084,13 @@ internal sealed class Ap2Connection : IDisposable
         // Stop the 0xD7 sync timer as well: leaving it running after TEARDOWN keeps a receiver's
         // clock mapped to a session that no longer exists (and fires during Dispose).
         _syncTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        var syncThread = _syncThread;
+        _syncThread = null;
+        if (syncThread is not null && syncThread != Thread.CurrentThread)
+        {
+            try { syncThread.Join(TimeSpan.FromSeconds(1)); }
+            catch (Exception ex) { HostLog.Warn($"[airplay] sync thread join failed: {ex.GetType().Name}: {ex.Message}"); }
+        }
         if (_feedback is not null)
         {
             _feedback.Stop();

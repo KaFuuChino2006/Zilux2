@@ -39,7 +39,11 @@
     "desktopLyricsBackdropOpacity": 40,
     "backgroundLyrics": false,
     "desktopLyricsLeft": null,
-    "desktopLyricsTop": null
+    "desktopLyricsTop": null,
+    "mainWindowLeft": null,
+    "mainWindowTop": null,
+    "mainWindowWidth": null,
+    "mainWindowHeight": null
   },
   "appearance": {
     "theme": "dark",
@@ -123,6 +127,10 @@
 | `general.systemOutputRotation` | string[] | `[]` | ≤32 项、每项 ≤512 字符、去重 | 「系统输出轮换」快捷键参与的设备（WASAPI 端点 ID，按勾选顺序）；空数组 = 全部活动播放设备 |
 | `general.uiTemplate` | enum | `"standard"` | `standard` / `fx` | 界面模板：`standard`=完整界面；`fx`=新界面样板（当前只保留底部播放条，顶栏/分类栏/内容区与背景层全部移除）。只切前端的 `.app.is-fx` 类，播放器与过渡共用同一实例，切换不中断播放；宿主只做持久化与白名单校验（v1.7）|
 | `general.closeAction` | enum | `"tray"` | `tray` / `exit` | 右上角 × 的行为：`tray`=隐藏到托盘、后台继续播放；`exit`=直接退出软件。托盘菜单「退出」不受影响，始终直接退出（v1.8）|
+| `general.mainWindowLeft` | number\|null | `null` | `-200000 ~ 200000`，有限数 | 主窗口上次关闭位置 X（DIP）；`null`=未记录。隐藏到托盘/真退出时由宿主 patch，启动 Show 之前恢复；不在屏幕内则回主屏居中 |
+| `general.mainWindowTop` | number\|null | `null` | 同上 | 主窗口上次关闭位置 Y（DIP） |
+| `general.mainWindowWidth` | number\|null | `null` | `400 ~ 20000`，有限数 | 主窗口上次关闭宽度（DIP），恢复时不低于 `MinWidth` |
+| `general.mainWindowHeight` | number\|null | `null` | `300 ~ 20000`，有限数 | 主窗口上次关闭高度（DIP），恢复时不低于 `MinHeight` |
 
 > 歌词互斥（v1.6）：`patch` 同时把两个歌词开关设为 `true` 时，`backgroundLyrics` 优先，宿主把 `desktopLyrics` 改回 `false` 并在同一次 ACK 中回推；加载时若文件里两者都为 `true`，同样保留 `backgroundLyrics`、关闭 `desktopLyrics`，日志 `[settings] load: desktopLyrics disabled because backgroundLyrics was enabled`。
 
@@ -325,7 +333,7 @@
 
 ## 6. 非目标（本版不做）
 
-- 账号 / 云同步、i18n、代理配置 UI、窗口尺寸记忆（仅 `startMaximized`）。
+- 账号 / 云同步、i18n、代理配置 UI（主窗口位置/大小记忆已由 `general.mainWindow*` 提供）。
 - 主题包 / 自定义配色（v1.1 起界面固定白色磨砂，无主题选择）。
 - 快捷键的多套方案/按场景切换（v1.3 只做一组全局快捷键）。
 

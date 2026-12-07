@@ -291,9 +291,9 @@ export class HomeView {
 
       const filter = h(
         'button',
-        { class: ui.btn({ variant: 'ghost' }), title: '选择今日推荐混合哪些平台' },
+        { class: ui.btn({ variant: 'ghost' }), title: '选择今日推荐使用哪些音乐平台' },
         icon('sliders', 16),
-        h('span', { text: '混合平台' }),
+        h('span', { text: '选择平台' }),
       );
       filter.addEventListener('click', () => this.callbacks.onDailyFilter(filter));
       actions.append(filter);

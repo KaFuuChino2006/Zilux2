@@ -57,6 +57,12 @@ internal sealed class RaopOptions
     public string UserAgent { get; init; } = "iTunes/12.12.10 (Windows; Microsoft Windows 10 x64)";
 
     public int IoTimeoutMilliseconds { get; init; } = 10_000;
+
+    /// <summary>
+    /// AirPlay 2 receiver latency (ms) to request for this session; 0 falls back to the process
+    /// default. Set from <c>AirPlayService.LatencyForDevice</c> when the connection is opened.
+    /// </summary>
+    public int ReceiverLatencyMilliseconds { get; init; }
 }
 
 internal sealed class RaopException : Exception
@@ -415,6 +421,101 @@ internal sealed class RaopConnection : IAirPlayConnection
             }
         }
     }
+
+    /// <summary>
+    /// Publishes now-playing metadata as a DMAP body. Classic RAOP receivers accept
+    /// <c>application/x-dmap-tagged</c>; failures are cosmetic and never propagate.
+    /// </summary>
+    public void SetMetadata(AirPlayTrackMetadata metadata)
+    {
+        if (_disposed || _sessionId is null || !metadata.HasTrack)
+        {
+            return;
+        }
+
+        try
+        {
+            var response = Request(
+                "SET_PARAMETER",
+                _rtspUri,
+                MetadataHeaders(),
+                DmapMetadata.Encode(metadata),
+                "application/x-dmap-tagged");
+            if (!response.IsSuccess)
+            {
+                HostLog.Warn($"[airplay] metadata rejected: {response.Describe()}");
+            }
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] metadata failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Publishes the playhead as <c>progress: 0/current/duration</c> seconds.</summary>
+    public void SetProgress(TimeSpan position, TimeSpan duration)
+    {
+        if (_disposed || _sessionId is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var body = DmapMetadata.EncodeProgress(position, duration);
+            var response = Request("SET_PARAMETER", _rtspUri, null, body, "text/parameters");
+            if (!response.IsSuccess)
+            {
+                HostLog.Warn($"[airplay] progress rejected: {response.Describe()}");
+            }
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] progress failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Publishes cover art; receivers expect an <c>image/jpeg</c> body.</summary>
+    public void SetArtwork(byte[] jpeg)
+    {
+        if (_disposed || _sessionId is null || jpeg.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var response = Request("SET_PARAMETER", _rtspUri, MetadataHeaders(), jpeg, "image/jpeg");
+            if (!response.IsSuccess)
+            {
+                HostLog.Warn($"[airplay] artwork rejected: {response.Describe()}");
+            }
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] artwork failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// RTP-Info for metadata / artwork SET_PARAMETER: Apple senders advertise the packet the
+    /// description belongs to, and HomePod rejects the body with 400 when the header is absent.
+    /// </summary>
+    private List<KeyValuePair<string, string>> MetadataHeaders() =>
+    [
+        new(
+            "RTP-Info",
+            string.Create(CultureInfo.InvariantCulture, $"seq={NextSequence};rtptime={CurrentRtpTime()}")),
+    ];
+
+    public AirPlayConnectionSnapshot Snapshot() => new()
+    {
+        Available = true,
+        Encrypted = false,
+        TimingProtocol = "NTP",
+        PacketsSent = unchecked((int)Math.Min(PacketsSent, int.MaxValue)),
+        LastError = null,
+    };
 
     public void Teardown()
     {

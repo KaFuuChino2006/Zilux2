@@ -151,6 +151,8 @@ test('scene records only rendered shots and applies same-window/cross-window set
    if(specifier.includes('temperaProgram'))return {compileTemperaProgram:()=>({paragraphs:[{shots:Array.from({length:3},(_,index)=>({...shot(),id:`shot-${index}`,startTime:index,endTime:index+1}))}]})};
    if(specifier.includes('createTemperaPixiRuntime'))return {TemperaPixiRuntime:{create:async()=>({setTuning(){},setSongMetadata(){},swapSong:async context=>{swaps.push(context);},renderOnce(){},destroy(){}})}};
    if(specifier==='./wenflashSettings')return {currentWenflashSettings:()=>({order:'time'})};
+   if(specifier==='./overlapSettings')return {setFxOwner(){}};
+   if(specifier==='./wenflashEndCard')return {appendWenflashEndCard(){}};
    throw new Error(specifier);
   },
  });

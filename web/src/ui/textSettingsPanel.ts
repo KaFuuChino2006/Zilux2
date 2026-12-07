@@ -6,7 +6,14 @@
  * 拖动即预览：改动同时推给歌词页舞台和预览舞台；点「保存」才写入本机，取消/关闭会还原。
  */
 import { h, icon, toast } from './dom';
+import { installSettingsSections } from './settingsSections';
 import { createLumiereStage, type LumiereSongInput, type LumiereStage } from './lumiere';
+
+const TEXT_SECTIONS = [
+  {id: 'text', label: '文字', titles: ['文字']},
+  {id: 'layout', label: '排版', titles: ['排版与动效']},
+  {id: 'light', label: '光感', titles: ['光柱与光感']},
+];
 import { applyLyricTextSettings, lyricPreviewSong, lyricsLumierePalette, lyricsLumiereTheme } from './lyrics';
 import { playerState } from './player';
 import {
@@ -153,11 +160,11 @@ export function openTextSettingsSheet(): void {
 
   const applyDraft = (): void => {
     const snapshot = { ...draft };
-    applyLyricTextSettings(snapshot);
     previewStage?.applyTextSettings(snapshot);
   };
 
   const close = (revert: boolean): void => {
+    document.removeEventListener('keydown', onKey, true);
     if (revert) applyLyricTextSettings();
     previewStage?.dispose();
     previewStage = null;
@@ -166,6 +173,13 @@ export function openTextSettingsSheet(): void {
     root.classList.add('is-leaving');
     window.setTimeout(() => root.remove(), 180);
   };
+
+  function onKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    close(true);
+  }
 
   const rangeRow = (spec: RangeSpec): HTMLElement => {
     const value = h('span', { class: 'ts-value', text: Number(draft[spec.key]).toFixed(spec.digits) });
@@ -334,6 +348,7 @@ export function openTextSettingsSheet(): void {
         ...BG_RANGES.map(rangeRow),
       ),
     );
+    installSettingsSections(rowsHost, TEXT_SECTIONS);
   };
 
   const resetBtn = h('button', { class: 'ts-btn is-quiet', type: 'button', text: '恢复默认' }) as HTMLButtonElement;
@@ -390,4 +405,5 @@ export function openTextSettingsSheet(): void {
   renderRows();
   document.body.append(root);
   openSheet = root;
+  document.addEventListener('keydown', onKey, true);
 }

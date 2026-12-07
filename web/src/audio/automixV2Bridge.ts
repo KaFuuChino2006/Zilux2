@@ -230,7 +230,9 @@ export function startOverlayPlayback(args: {
   const source = ctx.createBufferSource();
   source.buffer = buffer;
   const gain = ctx.createGain();
-  gain.gain.value = 1;
+  const endAt = at + duration;
+  const fadeIn = 0.012;
+  const fadeOut = 0.018;
   try {
     source.connect(gain);
     gain.connect(tap.input);
@@ -238,8 +240,12 @@ export function startOverlayPlayback(args: {
     return null;
   }
   try {
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(1, at + fadeIn);
+    gain.gain.setValueAtTime(1, Math.max(at + fadeIn, endAt - fadeOut));
+    gain.gain.linearRampToValueAtTime(0, endAt);
     source.start(at);
-    source.stop(at + duration);
+    source.stop(endAt + 0.004);
   } catch {
     try {
       source.disconnect();
@@ -249,19 +255,47 @@ export function startOverlayPlayback(args: {
     }
     return null;
   }
-  const stop = (): void => {
-    if (stopped) return;
-    stopped = true;
-    try {
-      source.stop();
-    } catch {
-      /* 已结束 */
-    }
+  let cleaned = false;
+  const cleanup = (): void => {
+    if (cleaned) return;
+    cleaned = true;
     try {
       source.disconnect();
       gain.disconnect();
     } catch {
       /* 忽略 */
+    }
+  };
+  source.onended = cleanup;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    const now = ctx.currentTime;
+    if (now < at - 0.005) {
+      try {
+        source.stop(at);
+      } catch {
+        cleanup();
+      }
+      return;
+    }
+    try {
+      const hold = (gain.gain as AudioParam & { cancelAndHoldAtTime?: (when: number) => AudioParam })
+        .cancelAndHoldAtTime;
+      if (typeof hold === 'function') hold.call(gain.gain, now);
+      else {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(1, now);
+      }
+      gain.gain.linearRampToValueAtTime(0, now + 0.02);
+      source.stop(now + 0.025);
+    } catch {
+      try {
+        source.stop();
+      } catch {
+        /* 已结束 */
+      }
+      cleanup();
     }
   };
   return {
@@ -294,7 +328,9 @@ export function startBridgePlayback(args: {
     /* 忽略：老浏览器不支持时按 1 播 */
   }
   const gain = ctx.createGain();
-  gain.gain.value = 1;
+  const endAt = at + duration;
+  const fadeIn = 0.012;
+  const fadeOut = 0.018;
   try {
     source.connect(gain);
     gain.connect(tap.input);
@@ -305,8 +341,12 @@ export function startBridgePlayback(args: {
   try {
     acquireGate(tap, at);
     holding = true;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(1, at + fadeIn);
+    gain.gain.setValueAtTime(1, Math.max(at + fadeIn, endAt - fadeOut));
+    gain.gain.linearRampToValueAtTime(0, endAt);
     source.start(at);
-    source.stop(at + duration);
+    source.stop(endAt + 0.004);
   } catch {
     try {
       source.disconnect();
@@ -318,19 +358,48 @@ export function startBridgePlayback(args: {
     if (holding) releaseGate(tap, ctx);
     return null;
   }
-  const stop = (): void => {
-    if (stopped) return;
-    stopped = true;
-    try {
-      source.stop();
-    } catch {
-      /* 已结束 */
-    }
+  let cleaned = false;
+  const cleanup = (): void => {
+    if (cleaned) return;
+    cleaned = true;
     try {
       source.disconnect();
       gain.disconnect();
     } catch {
       /* 忽略 */
+    }
+  };
+  source.onended = cleanup;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    const now = ctx.currentTime;
+    if (now < at - 0.005) {
+      try {
+        source.stop(at);
+      } catch {
+        cleanup();
+      }
+      if (holding) releaseGate(tap, ctx);
+      return;
+    }
+    try {
+      const hold = (gain.gain as AudioParam & { cancelAndHoldAtTime?: (when: number) => AudioParam })
+        .cancelAndHoldAtTime;
+      if (typeof hold === 'function') hold.call(gain.gain, now);
+      else {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(1, now);
+      }
+      gain.gain.linearRampToValueAtTime(0, now + 0.02);
+      source.stop(now + 0.025);
+    } catch {
+      try {
+        source.stop();
+      } catch {
+        /* 已结束 */
+      }
+      cleanup();
     }
     // 元素门交还给常规路径：引用计数归零才真的放开（三个 overlay 共用一根门）。
     if (holding) releaseGate(tap, ctx);

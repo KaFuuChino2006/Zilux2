@@ -251,8 +251,10 @@ const isSingleHanWord = (segment: TemperaSegment) => segment.isWordLike && SINGL
 const buildShotChunks = (
     lines: TemperaCompiledLine[],
     wholeLineLyrics: boolean,
+    seed: string,
 ): ShotChunk[] => {
     const chunks: ShotChunk[] = [];
+    const seedNumber = hashTemperaSeed(seed);
     lines.forEach(line => {
         const lineChunks: ShotChunk[] = [];
         // 混合档按行决定：这一行要么整句一个 shot，要么按短句拆成多个 shot。
@@ -279,10 +281,12 @@ const buildShotChunks = (
             let words = 0;
             usable.forEach((entry, order) => {
                 words += 1;
-                // Chunk size is derived from the line, not random: a long line used to break into
-                // twenty tiny shots, and a paragraph of those took half a second to build.
-                // 文闪短句每个短语自成一镜；重合/默认仍按行内词数收束成 2..4 词。
-                const target = line.wenflashPhrases ? 1 : Math.max(2, Math.ceil(usable.length / 6));
+                // Chunk size is seeded per chunk, like the flow stage's original 2..4-word
+                // grouping; 文闪 short phrases still own one shot each.
+                const seededTarget = 2 + Math.floor(temperaHash01(seedNumber, line.sourceIndex * 97 + segmentStart, 41) * 3);
+                const target = line.wenflashPhrases
+                    ? 1
+                    : Math.min(seededTarget, Math.max(1, Math.ceil(usable.length / 2)));
                 const spent = entry.segment.endTime - startTime;
                 const isLast = order === usable.length - 1;
                 if (!isLast && words < target && spent < 2.2) return;
@@ -449,7 +453,7 @@ const buildShots = (
     let lastMotif = previousMotif;
     let lastFlow = previousFlow;
     const paragraphEnd = lines.at(-1)?.renderEndTime ?? 0;
-    const chunks = buildShotChunks(lines, wholeLineLyrics);
+    const chunks = buildShotChunks(lines, wholeLineLyrics, seed);
     const byIndex = new Map(lines.map(line => [line.sourceIndex, line]));
 
     return chunks.map((chunk, shotIndex) => {

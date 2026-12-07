@@ -201,3 +201,39 @@ test('scheduleAutomixV2Press 陡升段压音并把 A 收闷，结尾回原值', 
   assert.equal(gains[gains.length - 1], 1);
   assert.equal(hz[hz.length - 1], 20_000);
 });
+
+test('B 侧补平从 1 起爬，首条斜坡不在过渡起点（防 B 一进来就抬 3 dB）', () => {
+  const deck = fakeDeck();
+  deck.bTrim = { context: ctx, gain: param(1) };
+  G.scheduleAutomixV2BTrim(deck, 10, [
+    { offsetMs: 0, db: 3 },
+    { offsetMs: 4_000, db: 1.5 },
+    { offsetMs: 15_500, db: 0 },
+  ]);
+  const ramps = deck.bTrim.gain.calls.filter((c) => c[0] === 'lin');
+  assert.ok(ramps.length >= 2, `斜坡数量不足: ${JSON.stringify(ramps)}`);
+  assert.ok(ramps[0][2] > 10.05, `首条斜坡必须在 lead-in 之后: ${ramps[0][2]}`);
+  assert.ok(ramps.every((c) => c[2] > 10.01), '不能出现 0 时长阶跃');
+  assert.ok(Math.abs(ramps[0][1] - 1.4125) < 0.002, `首段应从 1 爬到 +3 dB: ${ramps[0][1]}`);
+  assert.ok(Math.abs(ramps.at(-1)[1] - 1) < 0.001, `末尾应回到 1: ${ramps.at(-1)[1]}`);
+});
+
+test('A 侧尾段补回不乘 envelope：250 ms 就到 +6 dB，不先降后升', () => {
+  const deck = fakeDeck();
+  G.scheduleAutomixV2Unfade(deck, 10, [
+    { ms: 0, liftDb: 0 },
+    { ms: 250, liftDb: 6 },
+    { ms: 1_000, liftDb: 6.5 },
+    { ms: 4_000, liftDb: 6.5 },
+  ]);
+  const ramps = deck.unfade.gain.calls.filter((c) => c[0] === 'lin');
+  assert.ok(ramps.length >= 3, `斜坡数量不足: ${JSON.stringify(ramps)}`);
+  assert.ok(ramps.every((c) => c[2] > 10.01), '不能出现 0 时长阶跃');
+  // 第一个非零点就是 +6 dB，不能被 0.6 s 的 envelope 压成 +2.5 dB
+  assert.ok(Math.abs(ramps[0][1] - 1.9953) < 0.002, `250 ms 处应是 +6 dB: ${ramps[0][1]}`);
+  let previous = 0;
+  for (const ramp of ramps) {
+    assert.ok(ramp[1] >= previous - 1e-6, `补回曲线出现回落: ${previous} → ${ramp[1]}`);
+    previous = ramp[1];
+  }
+});

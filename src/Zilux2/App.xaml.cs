@@ -166,6 +166,7 @@ public partial class App : Application
 
         var window = new MainWindow(plan, Settings, Audio, Media, AirPlay);
         MainWindow = window;
+        ApplySavedWindowBounds(window, Settings);
         // 下载完成后让本地曲库立刻能看见：宿主把它当成一次本地文件新增处理。
         if (Online is not null)
         {
@@ -263,6 +264,51 @@ public partial class App : Application
             HostLog.Warn($"host.instance check failed: {exception.GetType().Name}: {exception.Message}");
             return true;
         }
+    }
+
+    /// <summary>
+    /// 恢复上次关闭时的主窗口位置与大小（DIP）。位置必须落在当前虚拟桌面内，
+    /// 显示器拔掉/分辨率变小后不能把窗口留在屏幕外；无效时回到主屏工作区居中。
+    /// </summary>
+    private static void ApplySavedWindowBounds(MainWindow window, SettingsService? settings)
+    {
+        if (settings?.MainWindowBounds is not { } bounds)
+        {
+            return;
+        }
+
+        var virtualScreen = new Rect(
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth,
+            SystemParameters.VirtualScreenHeight);
+        if (virtualScreen.Width <= 0 || virtualScreen.Height <= 0)
+        {
+            return;
+        }
+
+        var width = Math.Clamp(bounds.Width, window.MinWidth, Math.Max(window.MinWidth, virtualScreen.Width));
+        var height = Math.Clamp(bounds.Height, window.MinHeight, Math.Max(window.MinHeight, virtualScreen.Height));
+        var left = bounds.Left;
+        var top = bounds.Top;
+        var visible = Rect.Intersect(new Rect(left, top, width, height), virtualScreen);
+        if (visible.IsEmpty || visible.Width < 120 || visible.Height < 80)
+        {
+            var work = SystemParameters.WorkArea;
+            left = work.Left + Math.Max(0, (work.Width - width) / 2);
+            top = work.Top + Math.Max(0, (work.Height - height) / 2);
+        }
+
+        // 标题栏至少留 160×80 在屏内，避免窗口只能通过任务栏找回。
+        left = Math.Clamp(left, virtualScreen.Left - width + 160, virtualScreen.Right - 160);
+        top = Math.Clamp(top, virtualScreen.Top, virtualScreen.Bottom - 80);
+
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Width = width;
+        window.Height = height;
+        window.Left = left;
+        window.Top = top;
+        HostLog.Info($"[settings] main window bounds restored left={left:0} top={top:0} size={width:0}x{height:0}");
     }
 
     private static void SignalPrimaryInstance()
@@ -566,13 +612,16 @@ public partial class App : Application
                 new AirPlayDiscovery(),
                 static () => new AlacAudioEncoder(),
                 // AirPlay 2 receivers decode ALAC regardless of the advertised ct, so the AP2 path
-                // negotiates ALAC (ct=2) and sends uncompressed-ALAC escape frames. The receiver
-                // buffer latency is tunable from the 投送 面板 (AirPlayService.DefaultLatencyMilliseconds).
+                // negotiates ALAC (ct=2) and sends uncompressed-ALAC escape frames. Receiver latency
+                // comes from the per-device value stored in AirPlayService (falling back to the
+                // process default), so the 投送 面板 can tune one device without touching another.
                 static (target, options) => Ap2AudioConnection.Create(
                     target,
                     options,
                     useAlac: true,
-                    latencyMilliseconds: AirPlayService.DefaultLatencyMilliseconds),
+                    latencyMilliseconds: options.ReceiverLatencyMilliseconds > 0
+                        ? options.ReceiverLatencyMilliseconds
+                        : AirPlayService.DefaultLatencyMilliseconds),
                 static () => new Ap2UncompressedAlacEncoder(),
                 // macOS "AirPlay Receiver" rejects transient pairing (HTTP 470) and shows a
                 // 4-digit PIN instead; this factory resolves that PIN through the page.
@@ -580,7 +629,9 @@ public partial class App : Application
                     target,
                     options,
                     useAlac: true,
-                    latencyMilliseconds: AirPlayService.DefaultLatencyMilliseconds,
+                    latencyMilliseconds: options.ReceiverLatencyMilliseconds > 0
+                        ? options.ReceiverLatencyMilliseconds
+                        : AirPlayService.DefaultLatencyMilliseconds,
                     pinProvider: pinProvider));
         }
         catch (Exception exception)

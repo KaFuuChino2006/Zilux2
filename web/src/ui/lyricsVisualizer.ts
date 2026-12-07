@@ -202,8 +202,41 @@ class LyricVisualizer {
 }
 
 let shared: LyricVisualizer | null = null;
+let bootObserver: MutationObserver | null = null;
+
+function bootVisualizer(): void {
+  bootObserver?.disconnect();
+  bootObserver = null;
+  shared ??= new LyricVisualizer();
+}
+
+/**
+ * 等 .app 挂上、并且第一次进歌词页时再建 canvas。
+ * 启动阶段不需要可视化，提前建会多一份 canvas、resize 与 MutationObserver。
+ */
+function armVisualizer(): void {
+  bootObserver?.disconnect();
+  bootObserver = null;
+  const app = document.querySelector('.app');
+  if (!app) {
+    bootObserver = new MutationObserver(() => {
+      if (document.querySelector('.app')) armVisualizer();
+    });
+    bootObserver.observe(document.body, { childList: true, subtree: true });
+    return;
+  }
+  if (app.classList.contains('is-lyrics-open')) {
+    bootVisualizer();
+    return;
+  }
+  bootObserver = new MutationObserver(() => {
+    if (app.classList.contains('is-lyrics-open')) bootVisualizer();
+  });
+  bootObserver.observe(app, { attributes: true, attributeFilter: ['class'] });
+}
 
 /** 幂等：main.ts 里调一次即可。 */
 export function startLyricVisualizer(): void {
-  shared ??= new LyricVisualizer();
+  if (shared) return;
+  armVisualizer();
 }

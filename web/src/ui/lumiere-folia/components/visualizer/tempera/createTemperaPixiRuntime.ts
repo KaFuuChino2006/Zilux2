@@ -1071,6 +1071,7 @@ export class TemperaPixiRuntime {
                     : rollStart + 1;
                 return {
                     glyphs,
+                    screenPlacement: shot.screenPlacement,
                     offsetX: shot.frameX,
                     offsetY: shot.frameY,
                     scale: shot.frameScale,

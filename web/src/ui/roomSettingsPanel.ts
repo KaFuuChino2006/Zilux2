@@ -6,8 +6,17 @@
  * 拖动即预览：改动同时推给歌词页房间舞台和预览舞台；点「保存」才写入本机，取消/关闭会还原。
  */
 import { h, icon, toast } from './dom';
+import { installSettingsSections } from './settingsSections';
 import { lyricPreviewSong } from './lyrics';
 import { playerState } from './player';
+
+const ROOM_SECTIONS = [
+  {id: 'preset', label: '预设', titles: ['预设']},
+  {id: 'text', label: '文字', titles: ['文字', '布局']},
+  {id: 'scene', label: '场景', titles: ['背景', '流星', '粒子']},
+  {id: 'stage', label: '舞台', titles: ['地毯', '镜头']},
+  {id: 'motion', label: '动效', titles: ['动效']},
+];
 import { applyRoomStyleSettings } from './room';
 import { createRoomScene, type RoomScene, type RoomSceneSong } from './roomScene';
 import { currentRoomLyricTint } from './room';
@@ -301,6 +310,7 @@ export function openRoomSettingsSheet(): void {
   window.addEventListener('resize', onResize);
 
   const close = (revert: boolean): void => {
+    document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
     if (raf) {
       window.cancelAnimationFrame(raf);
@@ -319,12 +329,18 @@ export function openRoomSettingsSheet(): void {
     window.setTimeout(() => root.remove(), 180);
   };
 
+  function onKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    close(true);
+  }
+
   /* ── 实时应用 draft ───────────────────────────────────────── */
 
   const applyDraft = (): void => {
     const snapshot = normalizeRoomSettings(draft);
     scene?.setStyle(snapshot);
-    applyRoomStyleSettings(snapshot);
   };
 
   /* ── 行构造器（照文字设置面板） ───────────────────────────── */
@@ -589,6 +605,7 @@ export function openRoomSettingsSheet(): void {
       group('镜头', ...CAMERA_RANGES.map(rangeRow)),
       group('动效', toggleRow(ENTRANCE), ...MOTION_RANGES.map(rangeRow)),
     );
+    installSettingsSections(rowsHost, ROOM_SECTIONS);
     refreshEffectChips();
   };
 
@@ -647,6 +664,7 @@ export function openRoomSettingsSheet(): void {
   renderRows();
   document.body.append(root);
   openSheet = root;
+  document.addEventListener('keydown', onKey, true);
 
   // 挂进文档后再量尺寸/铺歌词，然后开始跑预览时钟。
   if (scene) {

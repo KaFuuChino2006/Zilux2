@@ -176,3 +176,91 @@ test('chained and graphic layouts retain seeded per-character size accents', () 
   assert.equal(styles.size, 2, arrangement + ' has both uniform and accented phrases');
  }
 });
+
+test('shuffle next-line placement flips modes with per-mode spans',()=>{
+ const {resolveShufflePhase}=layoutLoader()();
+ const ranges={direction:{min:5,max:5},random:{min:2,max:2}};
+ const at=t=>resolveShufflePhase(42,ranges,t);
+ assert.equal(at(0).placement,'direction','first span follows the direction chain');
+ assert.equal(at(4.9).placement,'direction');
+ assert.equal(at(0).direction,at(4.9).direction,'one direction for the whole span');
+ assert.equal(at(5).placement,'random','the random span starts after the direction span');
+ assert.equal(at(6.9).placement,'random','random span keeps its own length');
+ assert.equal(at(7).placement,'direction','then the direction span comes back');
+ assert.equal(at(0).span,5);
+ assert.equal(at(5).span,2);
+
+ const mixed={direction:{min:4,max:4},random:{min:8,max:8}};
+ const spans=[];
+ let prev=null;
+ for(let t=0;t<60;t+=0.05){
+  const phase=resolveShufflePhase(9,mixed,t);
+  if(phase.placement!==prev){spans.push([phase.placement,phase.span]);prev=phase.placement;}
+ }
+ assert.ok(spans.length>5,'the mode keeps switching across the song');
+ spans.forEach(([placement,span])=>{
+  assert.equal(span,placement==='direction'?4:8,'each style keeps its own dwell time');
+ });
+ for(let i=1;i<spans.length;i+=1) assert.notEqual(spans[i][0],spans[i-1][0],'the two styles alternate');
+});
+
+test('shuffle layout stays reproducible and leaves the pure direction chain',()=>{
+ const shuffle=layout({arrangement:'horizontal',chained:true,linePlacement:'shuffle',
+  lineShuffleDirMin:0.5,lineShuffleDirMax:0.5,lineShuffleRandMin:0.5,lineShuffleRandMax:0.5});
+ const again=layout({arrangement:'horizontal',chained:true,linePlacement:'shuffle',
+  lineShuffleDirMin:0.5,lineShuffleDirMax:0.5,lineShuffleRandMin:0.5,lineShuffleRandMax:0.5});
+ assert.deepEqual(Array.from(again,item=>[item.x,item.y]),Array.from(shuffle,item=>[item.x,item.y]),'same seed keeps the same spots');
+ const direction=layout({arrangement:'horizontal',chained:true,linePlacement:'direction',lineDirection:'south'});
+ assert.notDeepEqual(Array.from(shuffle,item=>[item.x,item.y]),Array.from(direction,item=>[item.x,item.y]),'at least one span uses the random spot');
+});
+
+test('shuffle timeline uses one song-wide seed instead of the per-shot seed',()=>{
+ const anchor={left:200,bottom:400,lineLeft:200,lineRight:520,lineTop:340,lineBottom:400,centerX:360,centerY:370,fontSize:64};
+ // line(3) 从 9s 起：0-5s 方向链、5-7s 画面随机、7-12s 又回到方向链。
+ const spot=(seed,extra={})=>{
+  const {resolveTemperaLayout}=layoutLoader()();
+  return resolveTemperaLayout({
+   lines:[[line(3)]],shotKind:'duo-split',width:1280,height:720,baseFontSize:64,
+   fontFamily:'sans-serif',fontWeight:700,seed,centered:true,arrangement:'horizontal',chained:true,
+   previousLineAnchor:anchor,linePlacement:'shuffle',
+   lineShuffleDirMin:5,lineShuffleDirMax:5,lineShuffleRandMin:2,lineShuffleRandMax:2,
+   lineShuffleSeed:42,...extra,
+  }).map(glyph=>[Math.round(glyph.x*100)/100,Math.round(glyph.y*100)/100]);
+ };
+ // 字宽会被镜头 seed 微调，但相位与方向必须只跟整首歌的 seed 走：y 落点一致就说明同一段、同一方向。
+ assert.equal(spot(1)[0][1],spot(999)[0][1],'same song seed keeps the same phase and direction across shots');
+ assert.ok(Math.abs(spot(1)[0][0]-spot(999)[0][0])<48,'the anchor, not the shot seed, decides the column');
+ const anchored=spot(1);
+ const random=spot(1,{linePlacement:'random'});
+ assert.notDeepEqual(anchored,random,'the direction span is still anchored, not a random spot');
+});
+
+test('shuffle selects the phase at the earliest visible glyph even with random entry order',()=>{
+ const phrase=line(0);
+ phrase.graphemes.forEach((glyph,i)=>{glyph.startTime=[5.2,4.9,5.1][i];});
+ const opts={lines:[[phrase]],chained:true,linePlacement:'shuffle',previousLineAnchor:{
+  left:200,bottom:400,lineLeft:200,lineRight:520,lineTop:340,lineBottom:400,centerX:360,centerY:370,fontSize:64},
+  lineShuffleDirMin:5,lineShuffleDirMax:5,lineShuffleRandMin:5,lineShuffleRandMax:5};
+ assert.equal(layout(opts)[0].screenPlacement,false);
+ phrase.graphemes[1].startTime=5;
+ assert.equal(layout(opts)[0].screenPlacement,true);
+ const {resolveShufflePhase}=layoutLoader()();
+ const ranges={direction:{min:.5,max:.5},random:{min:.5,max:.5}};
+ assert.equal(resolveShufflePhase(42,ranges,300).placement,'direction');
+});
+
+test('timed direction keeps a single direction until each seeded deadline',()=>{
+ const {resolveShufflePhase}=layoutLoader()();
+ const ranges={direction:{min:2,max:5},random:{min:.5,max:.5}};
+ const at=t=>resolveShufflePhase(189,ranges,t,true);
+ let t=0, previous=null;
+ for(let i=0;i<32;i++){
+  const phase=at(t);
+  assert.equal(phase.placement,'direction');
+  assert.ok(phase.span>=2 && phase.span<=5);
+  assert.notEqual(phase.direction,previous);
+  assert.equal(at(t+phase.span-.001).direction,phase.direction);
+  previous=phase.direction;
+  t+=phase.span;
+ }
+});

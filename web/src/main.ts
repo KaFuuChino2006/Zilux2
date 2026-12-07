@@ -20,6 +20,7 @@ import { ignoreUpdateVersion, shouldPromptUpdate } from './ui/updateReminders';
 import { startWallpaperLayer } from './ui/wallpaperLayer';
 import { refreshPageWallpaperSwitches } from './wallpaper/client';
 import { startLyricVisualizer } from './ui/lyricsVisualizer';
+import { loadPixi } from './ui/lumiere-folia/components/visualizer/pixi/loadPixi';
 import { startAppearanceLink } from './ui/wallpaperAutoPreset';
 import { bootWallpaperScene, isWallpaperScene } from './ui/wallpaperScene';
 import { initAudio } from './core/audio';
@@ -163,6 +164,11 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // 启动分段计时：host.log 里能直接看到卡在哪一段，不用再靠猜。
+  const bootAt = performance.now();
+  const bootMark = (label: string): void => {
+    host.log('info', `[boot] ${label} +${Math.round(performance.now() - bootAt)}ms`);
+  };
   // 掉帧兜底：主屏全屏游戏抢 GPU 时，副屏页面的 rAF 间隔会被拉长。
   // 采到持续掉帧就摘掉全站 backdrop-filter（core/gpuGuard.ts + styles/gpu-guard.css），
   // 恢复后自动加回来。必须最早安装，否则启动阶段的卡顿会被算进首屏。
@@ -203,6 +209,7 @@ async function main(): Promise<void> {
   initAccount();
   initUpdates();
   const settings = await loadSettings();
+  bootMark('settings');
   initTheme();
   // 音频输出：本软件通道（setSinkId）与系统默认设备（宿主 WASAPI）各一条，互不影响。
   initAppAudioOutput();
@@ -225,36 +232,50 @@ async function main(): Promise<void> {
   restoreLastPlayback();
   host.ready();
   host.setChromeColor('#ffffff');
+  bootMark('mounted');
 
   const splashTitle = settings.general.splashTitle.trim() || 'ZILUX2';
   const splashSubtitle = settings.general.splashSubtitle.trim();
   const splash = settings.general.splash ? createSplash(splashTitle, splashSubtitle) : null;
   if (splash) document.body.append(splash);
-  await Promise.race([document.fonts.ready, sleep(1500)]);
+  // 首屏只等一小段字体时间：splash 期间完成主要字体替换即可，1.5s 上限太伤启动。
+  await Promise.race([document.fonts.ready, sleep(600)]);
+  bootMark('fonts');
   postMessage({ v: 1, type: 'startupPreview' });
   const startedAt = performance.now();
 
-  const ready = await waitOnline(7000);
-  // 启动早期（恢复上次播放队列等）渲染的封面可能绑着上次启动的回环端口，
-  // 在线服务就绪后重新绑定一遍，不用用户切歌。
-  refreshArtworkCovers();
-  if (ready) {
-    await app.afterOnlineReady();
+  // 在线数据与首屏解耦：先把 shell 亮出来，首页/账号在后台填。
+  // 最多再等 900ms 数据；网络慢时不把整页扣在 splash 上。
+  const dataTask = (async (): Promise<void> => {
+    const ready = await waitOnline(7000);
+    bootMark(ready ? 'online' : 'online-timeout');
+    // 启动早期（恢复上次播放队列等）渲染的封面可能绑着上次启动的回环端口，
+    // 在线服务就绪后重新绑定一遍，不用用户切歌。
     refreshArtworkCovers();
-    window.setTimeout(refreshArtworkCovers, 1400);
-    // 「打开软件直接播放」：在线与账号就绪后再触发，避免启动早期拿不到歌单。
-    void startAutoPlayOnBoot();
-  } else {
-    await app.enter();
-    if (hostAvailable()) toast('在线服务未就绪，只能使用本地曲库', 'error');
-  }
+    if (ready) {
+      await app.afterOnlineReady();
+      bootMark('home');
+      refreshArtworkCovers();
+      window.setTimeout(refreshArtworkCovers, 1400);
+      // 「打开软件直接播放」：在线与账号就绪后再触发，避免启动早期拿不到歌单。
+      void startAutoPlayOnBoot();
+    } else {
+      await app.enter();
+      if (hostAvailable()) toast('在线服务未就绪，只能使用本地曲库', 'error');
+    }
+  })().catch((err: unknown) => {
+    host.log('warn', `[boot] online data failed: ${err instanceof Error ? err.message : String(err)}`);
+  });
+  void dataTask;
+  await Promise.race([dataTask, sleep(900)]);
+  bootMark('first-screen');
 
   // 更新提示等界面就绪后再处理，避免被启动画面盖住；先补一次已到达的快照再订阅后续推送。
   onUpdateChange(handleUpdatePrompt);
   handleUpdatePrompt(updateSnapshot());
 
-  // Font substitution changes title metrics; finish it before revealing the UI.
-  await Promise.race([document.fonts.ready, sleep(1500)]);
+  // 字体替换可能改标题度量：再给 250ms 收尾，不再阻塞 1.5s。
+  await Promise.race([document.fonts.ready, sleep(250)]);
   const elapsed = performance.now() - startedAt;
   if (splash) {
     await sleep(Math.max(0, 800 - elapsed));
@@ -267,12 +288,22 @@ async function main(): Promise<void> {
     sleep(200),
   ]);
   window.clearTimeout(revealFallback);
+  bootMark('content');
   postMessage({ v: 1, type: 'contentReady' });
   root.style.opacity = '1';
   if (splash) {
     splash.classList.add('is-done');
     window.setTimeout(() => splash.remove(), 520);
   }
+
+  // 首屏已经出来了才预载 Pixi：第一次进歌词页不用再等 900KB 的运行时块。
+  // 这是纯预取，失败不影响任何功能，下一次进入时 loadPixi 会自己重试。
+  const preloadPixi = (): void => {
+    void loadPixi().catch((err: unknown) => {
+      host.log('warn', `[boot] pixi preload failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  };
+  window.setTimeout(preloadPixi, 2500);
 
   // 全局快捷键
   window.addEventListener('keydown', (event) => {

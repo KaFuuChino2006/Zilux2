@@ -8,6 +8,7 @@
 
 import { audioFrame, type AudioFrame } from '../core/audio';
 import { onBeat } from '../core/beatClock';
+import { getSettings, onSettingsChange } from '../core/settings';
 
 export type VisualizerStyle = 'spectrum' | 'wave' | 'ring' | 'particles';
 
@@ -69,8 +70,15 @@ export class WallpaperVisualizer {
     this.ctx = ctx;
 
     onBeat((event) => {
+      if (!getSettings().playback.audioReactive) return;
       this.beatFlash = Math.min(1, Math.max(0.2, event.strength));
       if (this.style === 'particles') this.burst(event.strength);
+    });
+
+    // 「音频反应」关掉时立刻停画并清空，不留最后一帧；重新打开再恢复。
+    onSettingsChange(() => {
+      if (!getSettings().playback.audioReactive) this.stop();
+      else if (this.enabled) this.start();
     });
   }
 
@@ -133,7 +141,7 @@ export class WallpaperVisualizer {
   }
 
   start(): void {
-    if (this.running || !this.enabled) return;
+    if (this.running || !this.enabled || !getSettings().playback.audioReactive) return;
     this.running = true;
     lastFrameAt = 0;
     requestAnimationFrame(this.frame);

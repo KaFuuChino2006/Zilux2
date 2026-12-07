@@ -27,6 +27,7 @@ import {
   crossfadeFinishNow,
   crossfadeIsFading,
   crossfadeProgress,
+  crossfadeRunning,
   crossfadeRemainingMs,
   crossfadeTick,
   MANUAL_FADE_DEFAULT_MS,
@@ -131,6 +132,8 @@ export interface PlayerState {
   loading: boolean;
   /** 当前曲内进度（毫秒，已扣除 CUE startAt） */
   positionMs: number;
+  /** 已缓冲到的曲内位置（毫秒）：播放条加载底色的数据源 */
+  loadedMs: number;
   /** 当前曲总时长（毫秒，CUE 轨取分轨时长） */
   durationMs: number;
   volume: number;
@@ -170,6 +173,15 @@ let standby: HTMLAudioElement = deckB;
 /** 当前发声元素（人声分离等需要拿到同一时间轴的调用方使用）。 */
 export function activeAudioElement(): HTMLAudioElement {
   return audio;
+}
+
+/** 已缓冲到的曲内毫秒数（相对 CUE 起点；0 = 还没有数据）。 */
+export function bufferedAheadMs(element: HTMLAudioElement = audio): number {
+  const ranges = element.buffered;
+  if (!ranges || ranges.length === 0) return 0;
+  let end = 0;
+  for (let i = 0; i < ranges.length; i += 1) end = Math.max(end, ranges.end(i));
+  return Math.max(0, Math.round(end * 1000 - startAt * 1000));
 }
 
 /**
@@ -363,6 +375,7 @@ let state: PlayerState = {
   playing: false,
   loading: false,
   positionMs: 0,
+  loadedMs: 0,
   durationMs: 0,
   volume: getSettings().playback.volume,
   rate: userRate,
@@ -457,6 +470,13 @@ function setState(patch: Partial<PlayerState>): void {
   // 只有挂在这里才能保证「切歌 → 宿主立刻收到」。
   if ((patch.track && patch.track !== previousTrack) || state.playing !== previousPlaying) maybeReport(true);
 }
+
+/** 把当前 deck 的 buffered 进度同步到 state（加载中/暂停时靠 progress 事件驱动）。 */
+function syncLoadedFromBuffer(force = false): void {
+  const ms = bufferedAheadMs(audio);
+  if (!force && Math.abs(ms - state.loadedMs) < 250) return;
+  setState({ loadedMs: ms });
+}
 /**
  * 桌面背景歌词场景：把宿主转发的播放快照并进状态并广播。
  * 只用于没有播放引擎的辅助窗口：不碰解码器、不持久化、不回报宿主。
@@ -525,6 +545,7 @@ export function restoreLastPlayback(): boolean {
       playing: false,
       loading: false,
       positionMs: resumeMs,
+      loadedMs: 0,
       durationMs: track.durationMs ?? 0,
       liked: false,
       mode: saved?.mode ?? state.mode,
@@ -801,7 +822,13 @@ function tick(): void {
     state.playing !== !audio.paused ||
     Math.abs(audio.playbackRate - state.rate) > 0.001
   ) {
-    setState({ positionMs: nextPos, durationMs: nextDur, playing: !audio.paused, rate: audio.playbackRate });
+    setState({
+      positionMs: nextPos,
+      durationMs: nextDur,
+      playing: !audio.paused,
+      rate: audio.playbackRate,
+      loadedMs: bufferedAheadMs(audio),
+    });
   }
   // 到点就起播 B 并开始等功率交叉淡化（内部有开关/图表/过期守卫）。
   crossfadeTick(deckPos, deckDur);
@@ -1155,6 +1182,7 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
     track,
     index,
     positionMs: startPositionMs,
+    loadedMs: 0,
     durationMs: cueSeconds > 0 ? cueSeconds * 1000 : track.durationMs,
     loading: true,
   });
@@ -1353,6 +1381,7 @@ export function adoptPlayingElement(
     playing: !element.paused,
     loading: false,
     positionMs,
+    loadedMs: bufferedAheadMs(element),
     durationMs,
   });
   applyPlaybackVolume(true);
@@ -1879,6 +1908,7 @@ export function stop(): void {
     playing: false,
     loading: false,
     positionMs: 0,
+    loadedMs: 0,
     durationMs: 0,
     liked: false,
   });
@@ -2363,7 +2393,6 @@ function prepareSeamlessNext(): void {
   );
   setPrefetchDebug({ prefetchHit: nextCacheHit });
   prefetchNextAnalysis(nextTrack);
-
   Promise.all([analysisFor(current), analysisFor(nextTrack)])
     .then(async ([currentResult, nextResult]) => {
       if (token !== seamlessToken) return;
@@ -2482,6 +2511,7 @@ function commitSeamless(
     track,
     index,
     positionMs: positionMs(),
+    loadedMs: bufferedAheadMs(audio),
     durationMs: durationMs(),
     playing: true,
     loading: false,
@@ -2520,7 +2550,7 @@ function onLoadedMetadata(element: HTMLAudioElement): void {
       /* 忽略 */
     }
   }
-  setState({ durationMs: durationMs() });
+  setState({ durationMs: durationMs(), loadedMs: bufferedAheadMs(audio) });
 }
 
 /** 两个 deck 都要接事件：B 的 ended/error 用来及时放弃衔接计划，不触发切歌。 */
@@ -2532,6 +2562,15 @@ function wireDeck(element: HTMLAudioElement): void {
   element.addEventListener('ended', () => onEnded(element));
   element.addEventListener('error', () => onError(element));
   element.addEventListener('loadedmetadata', () => onLoadedMetadata(element));
+  // 播放条的加载底色：加载中/暂停时没有 tick，靠浏览器自己的 progress 事件推进。
+  const onBuffer = (): void => {
+    if (element === audio) syncLoadedFromBuffer();
+  };
+  element.addEventListener('progress', onBuffer);
+  element.addEventListener('seeked', onBuffer);
+  element.addEventListener('emptied', () => {
+    if (element === audio) setState({ loadedMs: 0 });
+  });
 }
 
 wireDeck(deckA);
@@ -2562,6 +2601,9 @@ window.addEventListener('zilux:crossfade', () => {
     cancelSeamless('disabled');
     return;
   }
+  // 过渡已经真正开始：这时候拆掉 plan 会把 A 拉回来、B 掐断，听感上就是一次硬切。
+  // 让它走完，新设置从下一首开始生效。
+  if (crossfadeRunning()) return;
   if (state.playing) prepareSeamlessNext();
 });
 

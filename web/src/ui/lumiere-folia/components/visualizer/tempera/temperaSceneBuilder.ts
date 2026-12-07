@@ -7,6 +7,7 @@ import {
     wenflashLinePlacement,
     wenflashLineDirection,
     wenflashLineDirectionMode,
+    wenflashLineShuffleRanges,
     wenflashEntryRotation,
     wenflashLineRotation,
     wenflashTextColor,
@@ -174,6 +175,8 @@ export interface TemperaUnderlineView {
 }
 
 export interface TemperaShotView {
+    sampledExitOrder: 'together' | 'sequential' | 'random';
+    screenPlacement?: boolean;
     shot: TemperaShot;
     container: import('pixi.js').Container;
     glyphs: TemperaGlyphView[];
@@ -1123,6 +1126,9 @@ export function* temperaSceneSteps(
     let lastImageId: string | null = null;
     // 文闪链式排版：上一句最后一个字的锚点，跨 shot 延续。
     let previousLineAnchor: TemperaLineAnchor | null = options.previousLineAnchor ?? null;
+    const shuffleRanges = options.glyphsOnly
+        ? wenflashLineShuffleRanges()
+        : {direction: {min: 3, max: 6}, random: {min: 3, max: 6}};
     const shots: TemperaSceneView['shots'] = [];
     for (let shotIndex = 0; shotIndex < paragraph.shots.length; shotIndex += 1) {
         const shot = paragraph.shots[shotIndex];
@@ -1257,6 +1263,12 @@ export function* temperaSceneSteps(
             linePlacement: options.glyphsOnly ? wenflashLinePlacement() : 'follow',
             lineDirection: options.glyphsOnly ? wenflashLineDirection() : 'south',
             lineDirectionMode: options.glyphsOnly ? wenflashLineDirectionMode() : 'fixed',
+            lineShuffleDirMin: options.glyphsOnly ? shuffleRanges.direction.min : 3,
+            lineShuffleDirMax: options.glyphsOnly ? shuffleRanges.direction.max : 6,
+            lineShuffleRandMin: options.glyphsOnly ? shuffleRanges.random.min : 3,
+            lineShuffleRandMax: options.glyphsOnly ? shuffleRanges.random.max : 6,
+            // 时间轴必须整首歌一个种子；用镜头 seed 的话每个镜头各自抽一段，画面就成了乱闪。
+            lineShuffleSeed: options.glyphsOnly ? hashTemperaSeed(options.programSeed) : undefined,
             entryRotation: options.glyphsOnly ? wenflashEntryRotation() : 0,
             lineRotation: options.glyphsOnly ? wenflashLineRotation() : 0,
         });
@@ -1647,6 +1659,8 @@ export function* temperaSceneSteps(
         shotContainer.visible = false;
         container.addChild(shotContainer);
         shots.push({
+            sampledExitOrder: (['together', 'sequential', 'random'] as const)[Math.floor(temperaHash01(accentSeed, lineIndex, 7841) * 3)],
+            screenPlacement: placedGlyphs[0]?.screenPlacement,
             shot,
             container: shotContainer,
             glyphs,

@@ -81,6 +81,51 @@ export interface AirplaySnapshot {
   pinSubmitted: boolean;
 }
 
+/** 单台接收端的连接诊断（契约 §12.5，event 'airplayStats' 的 receivers[]）。 */
+export interface AirplayReceiverStats {
+  id: string;
+  name: string;
+  host: string;
+  /** 宿主是否拿到了连接对象；false 表示该台只剩统计占位。 */
+  available: boolean;
+  /** AP2 是否整条 RTSP 走 HAP 帧加密。 */
+  encrypted: boolean;
+  /** 'PTP' | 'NTP'（RAOP 为 NTP）。 */
+  timing: string;
+  packetsSent: number;
+  controlPackets: number;
+  resendRequests: number;
+  resendResponses: number;
+  history: number;
+  feedbackRequests: number;
+  lastFeedback: number;
+  lastTeardown: number;
+  lastError: string | null;
+}
+
+/** 宿主推送的投送诊断快照（event 'airplayStats'）。 */
+export interface AirplayStats {
+  state: AirplayState;
+  latencyMs: number;
+  bufferTargetMs: number;
+  autoBufferTarget: boolean;
+  bufferedMs: number;
+  jitterMs: number;
+  estimatedLatencyMs: number;
+  receiverLatencyMs: number;
+  framesSent: number;
+  captureReads: number;
+  captureTimeouts: number;
+  encodeFailures: number;
+  underruns: number;
+  trimmedSamples: number;
+  reconnectAttempts: number;
+  receivers: readonly AirplayReceiverStats[];
+  /** 页面收到这条快照的时间（Date.now()），用于判断诊断是否还在刷新。 */
+  at: number;
+}
+
+
 const AIRPLAY_STATES: readonly AirplayState[] = [
   'idle',
   'scanning',
@@ -121,7 +166,7 @@ export const AIRPLAY_STATE_LABEL: Record<AirplayState, string> = {
 export const AIRPLAY_ERROR_LABEL: Record<AirplayErrorCode, string> = {
   passwordRequired: '这台设备需要密码',
   pinRequired: '需要在 Mac 屏幕上输入配对码',
-  unsupported: '设备不支持 AirPlay 投送',
+  unsupported: '设备拒绝连接，检查接收端设置',
   busy: '设备正忙，稍后再试',
   network: '网络异常，连不上设备',
   capture: '音频采集失败，正在重试',
@@ -147,6 +192,8 @@ function emptySnapshot(): AirplaySnapshot {
 
 let snapshot: AirplaySnapshot = emptySnapshot();
 const listeners = new Set<(snapshot: AirplaySnapshot) => void>();
+const statsListeners = new Set<(stats: AirplayStats) => void>();
+let latestStats: AirplayStats | null = null;
 let listening = false;
 /**
  * 页面卸载/路由销毁后置 true：bridge.onMessage 没有 remove API，无法真正摘掉监听，
@@ -161,6 +208,17 @@ function emit(): void {
       listener(current);
     } catch (error) {
       console.warn('[airplay] 订阅回调抛错', error);
+    }
+  });
+}
+
+function emitStats(stats: AirplayStats): void {
+  latestStats = stats;
+  statsListeners.forEach((listener) => {
+    try {
+      listener(stats);
+    } catch (error) {
+      console.warn('[airplay] 诊断订阅回调抛错', error);
     }
   });
 }
@@ -262,9 +320,80 @@ function parseCode(raw: unknown): AirplayErrorCode | null {
     : null;
 }
 
+function readCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(value));
+}
+
+function parseReceiverStats(raw: unknown): AirplayReceiverStats | null {
+  if (!isRecord(raw)) return null;
+  const id = readText(raw.id, MAX_ID_LENGTH);
+  if (!id) return null;
+  return {
+    id,
+    name: readText(raw.name, MAX_NAME_LENGTH) || id,
+    host: readText(raw.host, 64),
+    available: raw.available === true,
+    encrypted: raw.encrypted === true,
+    timing: readText(raw.timing, 16) || '—',
+    packetsSent: readCount(raw.packetsSent),
+    controlPackets: readCount(raw.controlPackets),
+    resendRequests: readCount(raw.resendRequests),
+    resendResponses: readCount(raw.resendResponses),
+    history: readCount(raw.history),
+    feedbackRequests: readCount(raw.feedbackRequests),
+    lastFeedback: readCount(raw.lastFeedback),
+    lastTeardown: readCount(raw.lastTeardown),
+    lastError: typeof raw.lastError === 'string' ? readText(raw.lastError, MAX_ERROR_LENGTH) : null,
+  };
+}
+
+function parseStats(payload: unknown): AirplayStats | null {
+  if (!isRecord(payload)) return null;
+  const rawState = payload.state;
+  if (typeof rawState !== 'string' || !AIRPLAY_STATES.includes(rawState as AirplayState)) {
+    return null;
+  }
+  const receivers: AirplayReceiverStats[] = [];
+  if (Array.isArray(payload.receivers)) {
+    for (const item of payload.receivers) {
+      if (receivers.length >= MAX_DEVICES) break;
+      const receiver = parseReceiverStats(item);
+      if (receiver) receivers.push(receiver);
+    }
+  }
+  return {
+    state: rawState as AirplayState,
+    latencyMs: readCount(payload.latencyMs),
+    bufferTargetMs: readCount(payload.bufferTargetMs),
+    autoBufferTarget: payload.autoBufferTarget !== false,
+    bufferedMs: readCount(payload.bufferedMs),
+    jitterMs: readCount(payload.jitterMs),
+    estimatedLatencyMs: readCount(payload.estimatedLatencyMs),
+    receiverLatencyMs: readCount(payload.receiverLatencyMs),
+    framesSent: readCount(payload.framesSent),
+    captureReads: readCount(payload.captureReads),
+    captureTimeouts: readCount(payload.captureTimeouts),
+    encodeFailures: readCount(payload.encodeFailures),
+    underruns: readCount(payload.underruns),
+    trimmedSamples: readCount(payload.trimmedSamples),
+    reconnectAttempts: readCount(payload.reconnectAttempts),
+    receivers,
+    at: Date.now(),
+  };
+}
+
 function onHostMessage(message: HostMessage): void {
   if (subscriptionDisposed) return;
-  if (message.type !== 'host' || message.event !== 'airplay') return;
+  if (message.type !== 'host') return;
+  if (message.event === 'airplayStats') {
+    // 没有订阅者时不解码：诊断按需开启，避免常驻解析。
+    if (statsListeners.size === 0) return;
+    const stats = parseStats(message.payload);
+    if (stats) emitStats(stats);
+    return;
+  }
+  if (message.event !== 'airplay') return;
   const payload = message.payload;
   if (!isRecord(payload)) return;
 
@@ -367,6 +496,26 @@ export function subscribeAirplay(listener: (snapshot: AirplaySnapshot) => void):
 }
 
 /**
+ * 订阅投送诊断（event 'airplayStats'）。只在使用时向宿主发 action:'stats'，
+ * 面板收起后调用方应取消订阅并停止轮询；宿主不会主动推送诊断。
+ */
+export function subscribeAirplayStats(listener: (stats: AirplayStats) => void): () => void {
+  subscriptionDisposed = false;
+  ensureListening();
+  statsListeners.add(listener);
+  if (latestStats) listener(latestStats);
+  return () => {
+    statsListeners.delete(listener);
+  };
+}
+
+/** 请求一份诊断快照；返回 false 表示没有宿主或消息没发出去。 */
+export function requestAirplayStats(): boolean {
+  if (!hostAvailable()) return false;
+  return send('stats');
+}
+
+/**
  * 页面卸载时调用（P2-88）：清空订阅者、解绑媒体事件、让 bridge 上的残留回调失效。
  * bridge 没有 offMessage API，所以监听器本身无法移除；这里保证它不再改写状态。
  * 重复调用安全；再次 subscribe 会自动恢复（subscriptionDisposed 置回 false）。
@@ -374,6 +523,8 @@ export function subscribeAirplay(listener: (snapshot: AirplaySnapshot) => void):
 export function disposeAirplaySubscription(): void {
   subscriptionDisposed = true;
   listeners.clear();
+  statsListeners.clear();
+  latestStats = null;
   clearConnectGuard();
   for (const element of mediaFlushHandlers.keys()) {
     unbindAirplayMediaFlush(element);
@@ -779,7 +930,9 @@ function clampLatency(milliseconds: number): number {
 }
 
 /**
- * 设置延迟并下发给宿主（宿主只影响下一次连接）。
+ * 设置延迟并下发给宿主。
+ * 只有一台设备在投送时按该设备下发（宿主按设备记忆，换设备不互相覆盖）；
+ * 否则写全局默认值，对下一次连接生效。
  * 返回实际生效的数值（钳制/取整之后），调用方据此刷新界面。
  */
 export function setAirplayLatency(milliseconds: number): number {
@@ -789,7 +942,8 @@ export function setAirplayLatency(milliseconds: number): number {
   } catch {
     // 隐私模式/配额满：只在本次会话有效
   }
-  send('latency', { value });
+  const sole = snapshot.actives.length === 1 ? snapshot.actives[0].id : '';
+  send('latency', sole ? { value, deviceId: sole } : { value });
   return value;
 }
 
@@ -797,6 +951,108 @@ export function setAirplayLatency(milliseconds: number): number {
 export function syncAirplayLatency(): void {
   if (!hostAvailable()) return;
   send('latency', { value: airplayLatencyMs() });
+}
+
+// ── 本机缓冲目标（jitter buffer）──────────────────────────────────────────────────────────
+/**
+ * 采集线程提前于发包时钟保留的音频量（毫秒）。和上面的「接收端延迟」是两件事：
+ * - 接收端延迟在 SETUP 时写进 latencyMin/latencyMax，改动只在下次连接生效；
+ * - 本机缓冲是流式管线自己的水位，改小更跟手、抗抖动更差，宿主立即生效。
+ * 数值同样存 localStorage，面板打开时重新下发。
+ */
+const BUFFER_KEY = 'zilux2.airplayBufferMs';
+export const AIRPLAY_BUFFER_MIN = 40;
+export const AIRPLAY_BUFFER_MAX = 400;
+export const AIRPLAY_BUFFER_STEP = 20;
+/** 与宿主 AirPlayStreamer.DefaultBufferTargetMilliseconds 一致。 */
+export const AIRPLAY_BUFFER_DEFAULT = 200;
+
+function clampBuffer(milliseconds: number): number {
+  if (!Number.isFinite(milliseconds)) return AIRPLAY_BUFFER_DEFAULT;
+  const clamped = Math.min(AIRPLAY_BUFFER_MAX, Math.max(AIRPLAY_BUFFER_MIN, milliseconds));
+  return Math.round(clamped / AIRPLAY_BUFFER_STEP) * AIRPLAY_BUFFER_STEP;
+}
+
+/** 当前设定的本机缓冲（毫秒，已钳制并按步进取整）。 */
+export function airplayBufferTargetMs(): number {
+  try {
+    const raw = localStorage.getItem(BUFFER_KEY);
+    if (!raw) return AIRPLAY_BUFFER_DEFAULT;
+    const value = clampBuffer(Number(raw));
+    // 160 ms 以下的存量值是旧版默认，页面的取流是成批到达的（实测间隔可达 240 ms），
+    // 那个水位必然把环抽空、听成每两三秒一顿；迁到新默认，用户想更跟手可以手动拉回来。
+    if (value < 160) {
+      try {
+        localStorage.setItem(BUFFER_KEY, String(AIRPLAY_BUFFER_DEFAULT));
+      } catch {
+        // 忽略存储失败
+      }
+      return AIRPLAY_BUFFER_DEFAULT;
+    }
+    return value;
+  } catch {
+    return AIRPLAY_BUFFER_DEFAULT;
+  }
+}
+
+/** 设置本机缓冲并立即下发给宿主（运行中的会话也生效）。返回实际生效值。 */
+export function setAirplayBufferTarget(milliseconds: number): number {
+  const value = clampBuffer(milliseconds);
+  try {
+    localStorage.setItem(BUFFER_KEY, String(value));
+  } catch {
+    // 隐私模式/配额满：只在本次会话有效
+  }
+  send('bufferTarget', { value });
+  // 手动拖动即视为接管：宿主收到 bufferTarget 会把自适应关掉，页面记住同一个决定。
+  try {
+    localStorage.setItem('zilux2.airplayAutoBuffer', '0');
+  } catch {
+    // 忽略存储失败
+  }
+  return value;
+}
+
+/** 把记住的本机缓冲同步给宿主（宿主重启后回到默认值）。 */
+export function syncAirplayBufferTarget(): void {
+  if (!hostAvailable()) return;
+  send('bufferTarget', { value: airplayBufferTargetMs() });
+}
+
+// ── 自适应缓冲开关 ─────────────────────────────────────────────────────────────────────
+/**
+ * 开启后宿主以设定值为起点，按实测 underrun 自动抬高水位（+20ms）、稳定 10 秒再回落（−10ms）。
+ * 手动拖动滑杆会自动关掉它（手动优先），所以开关状态要和滑杆一起显示。
+ */
+const AUTO_BUFFER_KEY = 'zilux2.airplayAutoBuffer';
+export const AIRPLAY_AUTO_BUFFER_DEFAULT = true;
+
+/** 当前是否让宿主自适应缓冲。 */
+export function airplayAutoBuffer(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_BUFFER_KEY);
+    if (raw === null) return AIRPLAY_AUTO_BUFFER_DEFAULT;
+    return raw !== '0' && raw !== 'false';
+  } catch {
+    return AIRPLAY_AUTO_BUFFER_DEFAULT;
+  }
+}
+
+/** 切换自适应缓冲并立即下发。 */
+export function setAirplayAutoBuffer(enabled: boolean): boolean {
+  try {
+    localStorage.setItem(AUTO_BUFFER_KEY, enabled ? '1' : '0');
+  } catch {
+    // 忽略存储失败
+  }
+  send('autoBuffer', { enabled });
+  return enabled;
+}
+
+/** 把记住的开关状态同步给宿主（宿主默认开启）。 */
+export function syncAirplayAutoBuffer(): void {
+  if (!hostAvailable()) return;
+  send('autoBuffer', { enabled: airplayAutoBuffer() });
 }
 
 /** AirPlay/RAOP 投送单例：UI 与宿主之间的唯一入口。 */
@@ -816,6 +1072,14 @@ export const airplay = {
   latencyMs: airplayLatencyMs,
   setLatency: setAirplayLatency,
   syncLatency: syncAirplayLatency,
+  bufferTargetMs: airplayBufferTargetMs,
+  setBufferTarget: setAirplayBufferTarget,
+  syncBufferTarget: syncAirplayBufferTarget,
+  autoBuffer: airplayAutoBuffer,
+  setAutoBuffer: setAirplayAutoBuffer,
+  syncAutoBuffer: syncAirplayAutoBuffer,
+  subscribeStats: subscribeAirplayStats,
+  requestStats: requestAirplayStats,
   reset: resetAirplayState,
   dispose: disposeAirplaySubscription,
 };

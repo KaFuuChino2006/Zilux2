@@ -3,7 +3,7 @@ import type { TemperaPalette } from './temperaPalette';
 import type { TemperaDecorFragment, TemperaDecorWatermark } from './types';
 import type { TemperaGlyphMotionInput } from './temperaMotion';
 import { createTemperaGlowFilter, type TemperaGlowFilter } from './temperaGlowFilter';
-import { wenflashGhostLayers, wenflashGlowChance, wenflashGlowColorMode, wenflashGlowColors } from '../../../../wenflashSettings';
+import { wenflashGhostChance, wenflashGhostLayers, wenflashGlowChance, wenflashGlowColorMode, wenflashGlowColors } from '../../../../wenflashSettings';
 import { hashTemperaSeed, temperaHash01 } from './temperaRandom';
 
 // src/components/visualizer/tempera/temperaTextView.ts
@@ -169,13 +169,26 @@ export const buildTemperaTextViews = (
     const views: TemperaGlyphView[] = [];
     const weightToken = String(fontWeight) as import('pixi.js').TextStyleFontWeight;
 
-    options.placements.forEach(placement => {
+    options.placements.forEach((placement, glyphIndex) => {
         if (placement.char.trim().length === 0) return;
         const baseStyle = {
             fontFamily,
             fontWeight: weightToken,
             fontSize: placement.fontSize,
+            // Cute display families often carry detached strokes (for example the little
+            // cap above a Han glyph) outside the typographic ascent/descent. Pixi sizes the
+            // glyph texture from those metrics, so without padding the detached top/bottom
+            // is clipped even though the advance stayed inside the layout slot.
+            padding: Math.max(2, Math.ceil(placement.fontSize * 0.16)),
         };
+        // Some installed families report an advance that is wider than the slot the layout
+        // reserved (usually because the measured fallback and the painted family disagree).
+        // Fit the glyph to its own slot before creating any copy, so the main type, ghosts,
+        // echoes and shadow all keep the same width and the line cannot grow past its edges.
+        const probe = new TextStyle(baseStyle);
+        const measured = pixi.CanvasTextMetrics.measureText(placement.char, probe).width;
+        const fitted = measured > 0 ? placement.width / measured : 1;
+        if (fitted < 0.98) baseStyle.fontSize = Math.max(8, placement.fontSize * fitted);
         const display = new Text({
             text: placement.char,
             style: new TextStyle({ ...baseStyle, fill: placement.color ?? placement.tint ?? palette.ink }),
@@ -191,7 +204,7 @@ export const buildTemperaTextViews = (
         // 文闪的层叠印刷：在基字后面预置几张错位色版，逐帧只更新位置/透明度，
         // 不在动画里创建节点。层数变化才重建舞台，偏移和透明度可以实时调。
         const ghosts: import('pixi.js').Text[] = [];
-        if (options.glowAll) {
+        if (options.glowAll && temperaHash01(Math.round(placement.startTime * 1000), glyphIndex, 2749) < wenflashGhostChance()) {
             const count = wenflashGhostLayers();
             for (let index = 0; index < count; index += 1) {
                 const ghost = new Text({

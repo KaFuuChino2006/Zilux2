@@ -60,6 +60,7 @@ import {
     wenflashMarqueeBrake,
     wenflashMarqueeChance,
     wenflashMarqueeDuration,
+    wenflashLinePlacement,
     wenflashMarqueeEntryDelay,
     wenflashMarqueeEntryFade,
     wenflashMarqueeEntryScale,
@@ -89,6 +90,7 @@ import {
     wenflashStretchDuration,
     wenflashStretchSteps,
     wenflashExitSeconds,
+    wenflashExitOrder,
 } from '../../../../wenflashSettings';
 import { wenflashEasedCycles } from '../../../../wenflashPhase';
 import { pickWenflashLineStyle } from './wenflashLineStyles';
@@ -133,14 +135,23 @@ const resolveShotHandoff = (view: TemperaShotView) => (
 
 /** A retained line is already a ghost; dissolving it on the normal 0.3–1.1s hand-off clock
  * read as a cut. It gets a longer runway, floored so even a two-second line takes its time. */
+const resolvedExitOrder = (view: TemperaShotView) => {
+    const mode = wenflashExitOrder();
+    return mode === 'shuffle' ? view.sampledExitOrder : mode;
+};
+
+const wenflashExitTail = (mode = wenflashExitOrder()) => mode === 'together'
+    ? Math.max(wenflashExitSeconds(), wenflashFlashWindow())
+    : wenflashExitSeconds() + wenflashFlashWindow();
+
 const resolveHeldExitDuration = (view: TemperaShotView, fixedCamera = false) => {
-    if (fixedCamera) return wenflashExitSeconds();
+    if (fixedCamera) return wenflashExitTail(resolvedExitOrder(view));
     return Math.max(overlapFx().exitSeconds, resolveShotHandoff(view) * 1.2);
 };
 
 /** How long after `holdUntil` a retained scene can still be on screen. The runtime keeps it in
  * the scene cache for this long; it must stay above the slowest held exit above. */
-export const heldExitSeconds = () => Math.max(overlapFx().exitSeconds, wenflashExitSeconds(), 1.1 * 1.2);
+export const heldExitSeconds = () => Math.max(overlapFx().exitSeconds, wenflashExitTail(), 1.1 * 1.2);
 
 export const resolveTemperaShotExit = (view: TemperaShotView, time: number, fixedCamera = false) => {
     const held = view.shot.holdUntil !== undefined;
@@ -370,6 +381,12 @@ export const updateTemperaShot = (
     const enter = easeTemperaEnter(clamp01((time - view.shot.startTime) / (handoff * 0.8)));
     const exitProgress = resolveTemperaShotExit(view, time, fixedCamera);
     const exit = easeTemperaInOut(exitProgress);
+    // 整句退场的角度也不能固定：每句按镜头种子抽一个方向与自转角（同一句重播稳定），
+    // 整块沿这个角度挪一小段并带一点侧倾；逐字散开仍在后面叠上去。
+    const blockSeed = hashTemperaSeed(view.shot.id);
+    const blockAngle = temperaHash01(blockSeed, 0, 8131) * Math.PI * 2;
+    const blockDrift = fixedCamera ? exit * span * 0.055 : 0;
+    const blockTurn = fixedCamera ? (temperaHash01(blockSeed, 0, 8137) - 0.5) * 0.7 * exit : 0;
     const held = view.shot.holdUntil !== undefined;
     // A retained line appears where it will be sung. The entrance push used to start it up to
     // a third of the frame off its anchor and slide it in; in 重合 that read as the type
@@ -394,10 +411,10 @@ export const updateTemperaShot = (
     view.container.position.set(
         view.baseX + view.frameX
             - Math.cos(view.shot.flowAngle) * push + Math.cos(view.shot.flowAngle) * exitTravel
-            + parallaxX,
+            + parallaxX + Math.cos(blockAngle) * blockDrift,
         view.baseY + view.frameY
             - Math.sin(view.shot.flowAngle) * push + Math.sin(view.shot.flowAngle) * exitTravel
-            + parallaxY,
+            + parallaxY + Math.sin(blockAngle) * blockDrift,
     );
     // A retained line does not sit at full strength while the next one is sung: the moment its
     // own words are done it starts to withdraw, so the wait reads as ink drying rather than a
@@ -419,7 +436,22 @@ export const updateTemperaShot = (
     // Rotation is a whole-shot entrance/exit, including short and sparse compositions.
     // A small full-duration drift alone was barely visible once a late-built shot appeared.
     const turn = rotationOnly ? (view.shot.rotationSign ?? 1) * (-(1 - enter) * 0.48 + exit * 0.36) : 0;
-    view.container.rotation = (frame.rotation + turn) * camera;
+    view.container.rotation = (frame.rotation + turn) * camera + blockTurn;
+    // 整句自转要绕这句自己的中心，否则会绕着行首把整行甩出去。
+    if (blockTurn !== 0 && view.glyphs.length > 0) {
+        let pivotX = 0;
+        let pivotY = 0;
+        for (const glyph of view.glyphs) {
+            pivotX += glyph.baseX;
+            pivotY += glyph.baseY;
+        }
+        pivotX /= view.glyphs.length;
+        pivotY /= view.glyphs.length;
+        const cosTurn = Math.cos(blockTurn);
+        const sinTurn = Math.sin(blockTurn);
+        view.container.x += pivotX - (cosTurn * pivotX - sinTurn * pivotY);
+        view.container.y += pivotY - (sinTurn * pivotX + cosTurn * pivotY);
+    }
 
     // The sentence's frame is drawn as the sentence is sung: the opening end holds at the start
     // of the line, the closing end walks outwards with the words, so the frame reads the lyric's
@@ -687,22 +719,24 @@ export const updateTemperaShot = (
     const entryBlurDuration = fixedCamera ? wenflashEntryBlurDuration() : 0.42;
     const lineBlockOn = fixedCamera && temperaHash01(flashSeed, 0, 1913) < wenflashLineBlockChance();
     // 与背景反色：状态由 runtime 持有。每次触发翻一次面，保持到下一次触发再翻回来。
-    // 文闪退场：不散开、不放大。当前句唱完后先等下一句出现 0.5 秒（flowScene 写入
-    // shot.exitAt），再从那一刻重放同一套闪烁节奏，并沿用入场的亮拍外观（纯色块/镂空）；
-    // 闪烁窗口一结束立刻切到全透明，不做淡出。
+    // 文闪退场：当前句唱完后先等下一句出现 0.5 秒（flowScene 写入 shot.exitAt），
+    // 再从那一刻重放同一套闪烁节奏，并沿用入场的亮拍外观（纯色块/镂空）；
+    // 闪烁窗口最后一小段叠一层渐隐（见下面的 exitOpacity），收得干净又不硬切。
     const exitAt = view.shot.exitAt ?? view.shot.lyricEndTime;
     const exitAge = time - exitAt;
-    const exitPhase = exitAge * (flashCount / flashWindow);
-    // 退场闪烁沿用这个镜头是否被入场闪烁抽中；没抽中时退场只做硬切，不再补一套
-    // 100% 触发的闪烁，否则调低「触发概率」也挡不住退场一直闪。
-    const exitFlashOn = fixedCamera && flashOnEntry;
-    const inExitFlash = exitFlashOn && exitAge >= 0 && exitAge < flashWindow;
-    const exitLit = inExitFlash && exitPhase % 1 >= flashDark;
-    // 闪烁窗口播完就硬切到 0：不再补一段淡出，否则最后一下亮拍之后会看到渐隐。
-    // 没抽中闪烁的镜头保留原字到同一个窗口结束再硬切，避免变成「无闪但一直不消失」。
-    const exitAlpha = fixedCamera
-        ? (exitAge < 0 ? 1 : exitAge < flashWindow ? (exitFlashOn ? (exitLit ? 1 : flashDim) : 1) : 0)
-        : 1;
+    // 退场渐隐：闪烁窗口的最后一小段把不透明度平滑压到 0，叠在闪烁（亮拍/暗拍）之上，
+    // 于是不管退场散开、整句侧倾、抽帧放大怎么走，字最后都是淡着化掉的，不再硬切。
+    const exitFadeSeconds = Math.max(0.12, Math.min(0.4, flashWindow * 0.5));
+    const exitOpacity = (age: number, lit: boolean) => {
+        if (!fixedCamera || age < 0) return 1;
+        if (age >= flashWindow) return 0;
+        const fade = clamp01((flashWindow - age) / exitFadeSeconds);
+        const smooth = fade * fade * (3 - 2 * fade);
+        return (flashOnEntry && !lit ? flashDim : 1) * smooth;
+    };
+    const exitAlpha = exitOpacity(exitAge, exitAge * (flashCount / flashWindow) % 1 >= flashDark);
+    const orderMode = fixedCamera ? resolvedExitOrder(view) : 'together';
+    const staggerSpan = view.glyphs.length > 1 && orderMode !== 'together' ? wenflashExitSeconds() : 0;
     view.specks?.clear();
     const entryStyleMode = wenflashEntryStyle();
     const originalEntrance = entryStyleMode === 'overlap';
@@ -712,8 +746,6 @@ export const updateTemperaShot = (
     // 退场运动窗：把入场那套位移/缩放/拉伸/抽帧放大原路放回去，但必须在退场闪烁
     // 结束前收完，否则字已经透明了，运动还没走完。窗长与闪烁窗口对齐，短句也能看见。
     const exitMotionWindow = Math.max(0.08, Math.min(flashWindow, entryRampEnd));
-    const exitMotionProgress = clamp01(exitAge / exitMotionWindow);
-    const exitMotionOn = fixedCamera && exitAge >= 0 && exitAge < exitMotionWindow;
     // 入场落定后的抽帧放大：按字独立抽取，每个字在自己的落定时间之后触发一次，
     // 离散台阶先放大再收回，不改变字的位置和布局。
     const postZoomDuration = wenflashPostZoomDuration();
@@ -730,6 +762,17 @@ export const updateTemperaShot = (
     const accents = view.glyphAccents;
     accents?.clear();
     view.glyphs.forEach((glyph, index) => {
+        const delay = staggerSpan * (orderMode === 'random'
+            ? temperaHash01(flashSeed, index, 6697)
+            : index / Math.max(1, view.glyphs.length - 1));
+        const glyphExitAt = exitAt + delay;
+        const exitAge = time - glyphExitAt;
+        const exitPhase = exitAge * (flashCount / flashWindow);
+        const exitLit = fixedCamera && flashOnEntry && exitAge >= 0 && exitAge < flashWindow
+            && exitPhase % 1 >= flashDark;
+        const exitAlpha = exitOpacity(exitAge, exitLit);
+        const exitMotionProgress = clamp01(exitAge / exitMotionWindow);
+        const exitMotionOn = fixedCamera && exitAge >= 0 && exitAge < exitMotionWindow;
         const glyphFrame = resolveTemperaGlyphMotion(
             glyph.motion, time, motion,
             fixedCamera && !originalEntrance ? wenflashEntryTime : undefined,
@@ -800,18 +843,26 @@ export const updateTemperaShot = (
             }
         }
         if (exitMotionOn) {
-            // 入场动作的反向播放：位移、旋转、缩放沿原入场轨迹退回起笔位置。
-            // 只回放入场实际用到的部分：纯缩放入场不额外加位移，纯重合逐字不带倍率。
+            // 入场动作的反向播放：旋转与缩放沿原入场轨迹退回。
+            // 位移不再原路返回——整句沿同一个方向退太固定，改成下面逐字朝自己的方向散开。
             if (entryStyleMode !== 'wenflash') {
                 const exitEnter = resolveTemperaEnterFrame(
                     glyph.motion.enterStyle, glyph.motion, exitMotionProgress, exitMotionProgress, 1 - exitMotionProgress,
                 );
-                glyphFrame.x += exitEnter.x * motion;
-                glyphFrame.y += exitEnter.y * motion;
                 glyphFrame.rotation += exitEnter.rotation * motion;
                 glyphFrame.scaleX *= exitEnter.scaleX;
                 glyphFrame.scaleY *= exitEnter.scaleY;
             }
+            // 退场方向按字抽取：每个字朝自己的角度飞出去（同一句重播结果稳定，不会每帧乱跳），
+            // 距离按字号与退场进度推进，字号大的飞得远，同时带一点自转；motion=0 时保持原地。
+            const scatterAngle = temperaHash01(flashSeed, index, 8101) * Math.PI * 2
+                + glyph.motion.rotation * 0.28;
+            const scatterReach = (Number(glyph.display.style.fontSize) || 32)
+                * (0.5 + temperaHash01(flashSeed, index, 8107) * 1.2) * motion;
+            const scatterTravel = 1 - Math.pow(1 - exitMotionProgress, 3);
+            glyphFrame.x += Math.cos(scatterAngle) * scatterReach * scatterTravel;
+            glyphFrame.y += Math.sin(scatterAngle) * scatterReach * scatterTravel;
+            glyphFrame.rotation += (temperaHash01(flashSeed, index, 8109) - 0.5) * 1.1 * scatterTravel * motion;
             if (entryStyleMode !== 'overlap') {
                 const size = wenflashEntrySize(
                     temperaHash01(flashSeed, index, 317), exitMotionProgress,
@@ -1052,9 +1103,16 @@ export const updateTemperaShot = (
                 : eased * (1 - release * release * (3 - 2 * release)));
             if (!fixedCamera && held && !hollowLook && halo.keyword) glyph.display.tint = mixColors(glyph.fill, '#ffffff', clamp01(light * 1.4));
             const strength = halo.maximum * (fixedCamera ? wenflashGlowRadius() : 0.25 + 0.75 * eased);
-            const alpha = (fixedCamera ? 1 : (held ? 1 : 0.72)) * light * breathe * glyph.display.alpha * (glyphFrame.visible ? 1 : 0) * (halo.keyword ? 1 : plainRatio);
+            // 文闪的入场闪烁只该作用在字形/阴影/残影上；辉光如果也跟着亮暗四次，
+            // 30fps 逐帧导出时会被采样成一跳一跳的“坏帧”。这里用不含闪烁的透明度
+            // 底数，让辉光只随入场淡入和退场淡出，亮拍/暗拍期间保持稳定。
+            const glowBaseAlpha = fixedCamera
+                ? glyphFrame.alpha * (ghost?.alpha ?? 1)
+                : glyph.display.alpha;
+            const alpha = (fixedCamera ? 1 : (held ? 1 : 0.72)) * light * breathe * glowBaseAlpha * (glyphFrame.visible ? 1 : 0) * (halo.keyword ? 1 : plainRatio);
             const exitHollowGlow = fixedCamera && exitAge >= 0 && glyph.exitHollow === true;
-            halo.display.visible = alpha > 0.004 && !glyph.masked && !hollowLook && !exitHollowGlow;
+            // 镂空亮拍仍让辉光留在字后，不再跟着描边/色块一起一隐一现。
+            halo.display.visible = alpha > 0.004 && !glyph.masked && !exitHollowGlow;
             if (halo.display.visible) {
                 halo.display.alpha = Math.min(1, alpha);
                 halo.display.position.set(x, y);
@@ -1080,7 +1138,7 @@ export const updateTemperaShot = (
         if (glyph.posterEcho) {
             const echo = glyph.posterEcho;
             const onset = glyph.motion.startTime + 0.08;
-            const end = Math.min(exitAt, Math.max(onset + 0.62, Math.min(onset + 1.5, glyph.motion.endTime + 0.48)));
+            const end = Math.min(glyphExitAt, Math.max(onset + 0.62, Math.min(onset + 1.5, glyph.motion.endTime + 0.48)));
             const phase = easeTemperaInOut(clamp01(Math.min((time - onset) / 0.24, (end - time) / 0.36)));
             const alpha = phase * wenflashDecorIntensity() * 0.28;
             echo.visible = alpha > 0.002;
@@ -1321,6 +1379,7 @@ export const updateTemperaShot = (
 
     // 跑马框：两条辉光线沿整句外框追逐，各自相隔半圈。它有自己的环绕时钟，
     // 从这一句第一个字起唱开始跑，随整句入场淡入、随退场闪烁一起消失。
+    const continuousLineArt = fixedCamera && wenflashLinePlacement() === 'shuffle';
     if (view.marquee && fixedCamera) {
         const rect = view.marquee.rect;
         const pad = view.marquee.fontSize * wenflashMarqueePadding();
@@ -1343,7 +1402,7 @@ export const updateTemperaShot = (
             const width = Math.max(0.6, view.marquee.fontSize * wenflashMarqueeWidth());
             const glow = wenflashMarqueeGlow();
             const color = view.glyphs.find(glyph => glyph.fill)?.fill ?? theme.primaryColor;
-            const orbitAge = Math.max(0, entryAge - delay);
+            const orbitAge = Math.max(0, continuousLineArt ? time : entryAge - delay);
             const cycles = wenflashEasedCycles(orbitAge, wenflashMarqueeDuration(), wenflashMarqueeRun(), wenflashMarqueeBrake());
             const phase = ((cycles % 1) + 1) % 1;
             const lineStyle = pickWenflashLineStyle(hashTemperaSeed(`${view.shot.id}:${view.glyphs.map(glyph => glyph.display.text).join('')}`), Math.round(view.shot.startTime * 1000));
@@ -1365,14 +1424,11 @@ export const updateTemperaShot = (
             const scale = (1 + (entryScale - 1) * (1 - eased)) * (1 + (entryScale - 1) * retract);
             const cx = box.x + box.width / 2;
             const cy = box.y + box.height / 2;
-            // 整句的随机角度只存在于 lineRotation 上；框跟着它绕句心转，
-            // 否则文字已经倾斜、框还横平竖直，看起来会脱节。
-            const lineTilt = view.glyphs[0]?.motion.lineRotation ?? 0;
             for (const line of [view.marquee.glow, view.marquee.core]) {
                 line.pivot.set(cx, cy);
                 line.position.set(cx, cy);
                 line.scale.set(scale);
-                line.rotation = lineTilt;
+                // 框线只绕句心缩放，始终与画面边缘平行。
             }
             view.marquee.glow.visible = glow > 0.01;
             view.marquee.core.visible = true;
@@ -1404,7 +1460,7 @@ export const updateTemperaShot = (
             const glow = wenflashBottomLineGlow();
             const color = view.glyphs.find(glyph => glyph.fill)?.fill ?? theme.primaryColor;
             const speed = Math.max(0.1, wenflashBottomLineSpeed());
-            const cycles = wenflashEasedCycles(entryAge, speed, wenflashBottomLineRun(), wenflashBottomLineBrake());
+            const cycles = wenflashEasedCycles(continuousLineArt ? time : entryAge, speed, wenflashBottomLineRun(), wenflashBottomLineBrake());
             const travel = 0.5 - 0.5 * Math.cos(cycles * Math.PI * 2);
             const cx = rect.x + length / 2 + Math.max(0, rect.width - length) * travel;
             const x0 = cx - length / 2;

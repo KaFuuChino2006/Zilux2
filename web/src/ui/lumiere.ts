@@ -41,8 +41,8 @@ import { lyricDominantLang, lyricFontFamilyFor } from './lyricFont';
 for (const profile of LUMIERE_PROFILES) profile.typography = 'horizontal';
 
 
-/** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语（声压、长镜流诗已从当前版本移除）。 */
-export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'poem' | 'pressure';
+/** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语 / 时之狭间 / BETA（声压、长镜流诗已从当前版本移除）。 */
+export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'shijian' | 'poem' | 'pressure' | 'textbeta';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
   { id: 'flow', label: '拼合', hint: '按句分镜排版、镜头连续推移，歌词逐字入场；网点几何底纹配反色大字，强节奏的歌最带感' },
@@ -52,8 +52,7 @@ export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string
   { id: 'text', label: '纯字', hint: '发光大字、关键字自动染色、逐字点亮；到「文字设置」里还能加背景光柱与雾' },
   { id: 'room', label: '房间', hint: '薄荷绿纵深 + 长条地毯：每句歌词拆成词散落在前方空间里，镜头跟着正在唱的那句推进；到「快捷设置 → 房间设置」可细调歌词风格、颜色与离散度' },
   { id: 'vinyl', label: '唱片', hint: '暖褐聆听室 + 33⅓ 转黑胶 + 黄铜唱臂：歌词压在唱片下方逐词点亮，暂停时唱片渐停、唱臂抬起；到「快捷设置 → 唱片设置」可细调盘面、唱臂与歌词样式' },
-  // 话语：新字模先占位。链路、时钟、逐句出入场已就位，画面内容后续再长。
-  { id: 'huayu', label: '话语', hint: '新效果（骨架）：当前只跑通播放时钟、逐句出入场与逐词点亮，画面内容待定' },
+  { id: 'huayu', label: '话语', hint: '把每句歌词拆成聊天气泡，镜头跟着当前句推进，背景随封面染色；到「快捷设置 → 话语设置」可调气泡、字体与运镜' },
 ];
 
 const STORE_KEY = 'zilux2.lumiere';
@@ -67,10 +66,12 @@ export function lumiereMode(): LumiereMode {
     if (raw === 'room') return 'room';
     if (raw === 'vinyl') return 'vinyl';
     if (raw === 'flow' || raw === 'overlap' || raw === 'wenflash' || raw === 'huayu') return raw;
+    // v1.3.05 起不再提供「BETA」「时之狭间」；旧存档回落到纯字，保留可读歌词。
+    if (raw === 'shijian' || raw === 'textbeta') return 'text';
     // 声压 / 长镜流诗已从当前版本移除，旧存档统一回落到关闭。
     if (raw === 'poem' || raw === 'pressure') return 'off';
     if (raw === 'off' || raw === 'lightfield') return 'off';
-    if (raw === 'geo' || raw === 'pv' || raw === 'collage') return 'off';
+    if (raw === 'geo' || raw === 'pv' || raw === 'collage' || raw === 'heartfelt') return 'off';
     if (raw) return 'text';
   } catch {
     // localStorage 不可用时按默认处理
@@ -106,6 +107,16 @@ export interface LumiereSongInput {
     text: string;
     translation: string;
     words: ReadonlyArray<{ text: string; startMs: number; endMs: number; spaceBefore?: boolean }>;
+    /**
+     * 拆句产生的段落才带这几个字段（原始歌词行没有）：
+     * 段所属原句的时间、字符区间 [from,to)、第几段/共几段。
+     * 时间轴靠它给同一原句的几段上同一组底色、并支持 Alt 点轨道加/删断点。
+     */
+    segOriginMs?: number;
+    segFrom?: number;
+    segTo?: number;
+    segIndex?: number;
+    segTotal?: number;
   }>;
 }
 

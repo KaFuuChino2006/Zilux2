@@ -253,6 +253,10 @@ WinRT 不可用或初始化失败时记一次 `[smtc] unavailable: <类型>: <�
 {"v":1,"type":"airplay","action":"flush"}
 {"v":1,"type":"airplay","action":"cancelConnect","deviceId":"<id>"}
 {"v":1,"type":"airplay","action":"latency","value":300}
+{"v":1,"type":"airplay","action":"latency","value":180,"deviceId":"<id>"}
+{"v":1,"type":"airplay","action":"bufferTarget","value":120}
+{"v":1,"type":"airplay","action":"autoBuffer","enabled":true}
+{"v":1,"type":"airplay","action":"stats"}
 ```
 
 - `deviceId`：设备发现返回的 `id` 原样回传；未知 id 忽略并记 `[airplay] connect ignored: unknown device`。
@@ -263,7 +267,10 @@ WinRT 不可用或初始化失败时记一次 `[smtc] unavailable: <类型>: <�
 - `volume`：`percent` 为 0–100 的整数，超出范围钳制；带 `deviceId` 时只作用于该设备，省略时作用于所有正在投送的设备；未连接时忽略并记日志。
 - `flush`：暂停/seek/切歌时丢弃接收端已排队的音频；fire-and-forget，不阻塞 UI，失败只记 Warn。
 - `cancelConnect`：带 `deviceId`，取消该设备正在进行的连接/配对（含等待 PIN），回到 `idle`；缺少 `deviceId` 忽略并记 Warn；对已 `streaming` 的设备不发此 action（请用 `disconnect`）。宿主的取消是异步 fire-and-forget，完成后回推一次 `airplay` 状态。
-- `latency`：接收端缓冲毫秒数，`value` 为整数，宿主钳到 100–600，缺省/非法值按 300；只对**下一次** AirPlay 2 连接生效（已连接会话保持协商值），设置后立刻回推一次 `airplay` 状态。
+- `latency`：接收端缓冲毫秒数，`value` 为整数，宿主钳到 100–600，缺省/非法值按 300。接收端缓冲在流 `SETUP` 里协商，协议没有运行期修改命令，因此**播放中改值**会由宿主在 500 ms 防抖后自动重建该设备的会话（日志 `applying latency … rebuilding session`，约 1 秒静音），不在投送中的设备则留到下次连接生效。带 `deviceId` 时只记并只重建这一台；省略则写进程默认值并重建所有正在投送的设备。设置后立刻回推一次 `airplay` 状态。宿主重启后按设备的值丢失，由页面在 `activate` 时重新下发。
+- `bufferTarget`：**本机** jitter buffer 目标毫秒数，宿主钳到 40–400（步进无限制，页面按 20 调），缺省/非法值按 120；与 `latency` 不同，它作用于流式管线自身的水位，**对正在投送的会话立即生效**（采集线程提前于发包时钟保留的音频量）。过小更跟手但抗抖动差，过大会让暂停/切歌后的残留更明显（`flush` 会兜底）。手动设置会同时把自适应缓冲关掉（手动优先）。
+- `autoBuffer`：`enabled` 为布尔，缺省按 `true`。开启后宿主以当前 `bufferTarget` 为起点自适应：每秒检查一次，出现新的 underrun 就把水位 +20 ms，连续 10 秒没有 underrun 再 −10 ms，上下限仍是 40–400 ms；每次调整记 `[airplay] auto buffer up/down to …`。这是「按实测抖动调水位」，与页面的手动滑杆互斥。
+- `stats`：请求一份诊断快照，宿主以 `event:"airplayStats"` 回推（§12.5）。宿主**不主动推送**诊断，页面按需轮询（面板打开时 1 Hz）；没有活动会话时也返回零值统计，`receivers` 为空数组。
 - 未知 action 忽略；`payload` 缺失按空对象处理。
 
 ### 12.2 宿主 → 页面：`airplay`
@@ -276,7 +283,10 @@ WinRT 不可用或初始化失败时记一次 `[smtc] unavailable: <类型>: <�
   "active":{"id":"...","name":"客厅 HomePod","volume":70},
   "code":"passwordRequired|pinRequired|unsupported|busy|network|capture|internal",
   "error":"人类可读的错误描述",
-  "latencyMs":300
+  "latencyMs":300,
+  "bufferTargetMs":120,
+  "autoBufferTarget":true,
+  "estimatedLatencyMs":442
 }}
 ```
 
@@ -285,6 +295,9 @@ WinRT 不可用或初始化失败时记一次 `[smtc] unavailable: <类型>: <�
 - `active`：`actives` 的第一个元素，保留给只理解单设备字段的旧页面；`streaming` 时为对象，`idle`/`error` 时为 `null`。
 - `code`：在 `state:"error"` 时出现（`passwordRequired`/`unsupported`/`network`/`capture`/`internal`），也在 `state:"connecting"` + `code:"pinRequired"` 时出现（macOS 接收器等待 4 位配对码）；页面据此决定提示文案/是否显示密码框或配对码输入框；`error` 为中文可读文本（≤200 字），可直接展示。多设备投送时第二台失败也走 `error` 字段但 `state` 保持 `streaming`，页面据 `devices`/`actives` 差异提示即可。
 - `latencyMs`：下一次 AirPlay 2 连接将请求的接收端缓冲毫秒数（100–600，默认 300），与 `action:"latency"` 的 `value` 同源；页面可据此回显滑块。
+- `bufferTargetMs`：当前本机 jitter buffer 目标（40–400，默认 160），与 `action:"bufferTarget"` 同源；发送端在开流前先填满该水位，低于约 3 个包时宁可晚 20 ms 再发，也不补静音。
+- `autoBufferTarget`：自适应缓冲是否开启，与 `action:"autoBuffer"` 同源。
+- `estimatedLatencyMs`：端到端估算（本机水位 + 接收端缓冲 + 22 ms 网络/编码余量），面板用它显示「估算延迟」；只是估算值，不参与协议协商。
 - 推送时机：`scan` 后进入 `scanning`（设备变化时推送，最多 5 次/秒）；`connect` 成功 → `streaming`（同一会话再次 `connect` 另一台设备只追加 `actives`）；断开/失败 → `idle`/`error`；`volume` 改变后回推一次。
 - 单条消息 ≤ 8 KB。
 
@@ -298,8 +311,13 @@ WinRT 不可用或初始化失败时记一次 `[smtc] unavailable: <类型>: <�
   - 两条传输都伪装 User-Agent `iTunes/12.12.10 (Windows; Microsoft Windows 10 x64)`（部分接收端按 UA 白名单拒绝）。
 - 两条传输都失败时：`403`/需要配对 → `code:"unsupported"` 并提示该设备需要 AirPlay 2 配对；连接/超时 → `code:"network"`。页面无需区分传输类型。
 - 采集失败（无默认输出设备 / WASAPI 错误）→ `code:"capture"`，每 5 s 重试一次，应用不退出。
+- 断线自动重连（P1）：单台设备 TCP/UDP 中断后宿主按 1/2/4/8/15 秒退避重连该设备（最多 5 次，不阻塞其它设备），每次尝试写 `[airplay] auto-reconnect attempt=…`；成功则恢复该设备到 `actives` 并补发 Now Playing，放弃时只在仍处于 `streaming` 的情况下回推 `code:"network"` + 「设备已断开，自动重连未能恢复」。用户主动 `disconnect`/`cancelConnect`/关闭窗口会取消重连。
+- Now Playing（P1）：页面 `media` 消息里的 title/artist/album/duration/position 会转成 DMAP 元数据（`application/x-dmap-tagged`，`mlit` 容器含 `minm/asar/asal/astm`）与 `progress`（`text/parameters`，1 Hz 或跳播 >3 s 时发送）；封面按 `coverUrl` 去重，由宿主取回环图、缩到 300 px 转 JPEG 后以 `image/jpeg` SET_PARAMETER 下发。两条传输都支持；失败只记 Warn，不影响音频。
+- 自适应缓冲（P1）：`autoBuffer` 开启时流式管线每秒按实测欠载调整水位（欠载 +20 ms，稳定 10 s −10 ms，40–400 ms 内）；手动改 `bufferTarget` 会切到手动模式并在日志标 `(manual)`。
+- 多设备延迟对齐（P1）：新设备加入已在投送的组时自动继承组内最大 `latency`（日志 `latency aligned device=…`），避免同一首歌从两只音箱错时出声；单台掉线后宿主把该设备的延迟 +40 ms（上限 600）供下次连接使用，日志 `latency raised for unstable device=…`。
+- 音频 UDP QoS（P1）：AP2 音频 socket 设 256 KB 发送缓冲与 DSCP EF（`IP_TOS=0xB8`，尽力而为，失败只记 Info）；不改变协议字段，只影响排队与 Wi-Fi 优先级。
 - 窗口最小化/页面关闭时停止投送并 TEARDOWN，避免设备端残留会话；退出应用前 `AirPlay` 服务先于 `Settings` 释放。
-- 日志前缀 `[airplay]`：`scan start` / `scan stop` / `found N` / `connect <host>` / `streaming started` / `volume <dB>` / `teardown` / `error: <...>`。
+- 日志前缀 `[airplay]`：`scan start` / `scan stop` / `found N` / `connect <host>` / `streaming started` / `now playing "<title>" — <artist>` / `volume <dB>` / `teardown` / `error: <...>`。
 ### 12.4 音频旁路通道（`audio`，v1）
 
 AirPlay 投送的是**页面自己音频图的 PCM**，不走 WASAPI 回环。页面接管播放器增益后把采样推给宿主；宿主只在 AirPlay 服务可用时处理，其它情况忽略。
@@ -319,6 +337,30 @@ AirPlay 投送的是**页面自己音频图的 PCM**，不走 WASAPI 回环。�
 - `captureError`：页面无法启动音频图（如 `AudioContext` 被策略阻止）时上报；宿主结束当前投送并以 `state:"error"` + `code:"capture"` 回推，页面据此提示。
 - `audio` 是**页面 → 宿主**的旁路通道（`type:"audio"`）；宿主 → 页面的音频特征事件是另一个方向（`type:"host"`、`event:"audio"`，§10），二者同名但方向与 payload 不同，互不复用。
 - 单条消息 ≤ 64KB；超过按 `log` 警告丢弃。页面在非 WebView2 环境不要启动旁路。
+
+### 12.5 诊断快照（`airplayStats`，v1）
+
+`{"v":1,"type":"airplay","action":"stats"}` 触发一次回推，宿主**不主动推送**；页面在面板可见时按 1 Hz 轮询，隐藏即停。
+
+```jsonc
+{"v":1,"type":"host","event":"airplayStats","payload":{
+  "state":"idle|scanning|connecting|streaming|error",
+  "latencyMs":300, "bufferTargetMs":120,
+  "autoBufferTarget":true, "bufferedMs":98, "jitterMs":12,
+  "estimatedLatencyMs":442, "receiverLatencyMs":300,
+  "framesSent":18342, "captureReads":20110, "captureTimeouts":0,
+  "encodeFailures":0, "underruns":2, "trimmedSamples":0, "reconnectAttempts":0,
+  "receivers":[{"id":"...","name":"客厅 HomePod","host":"192.168.1.23","available":true,
+    "encrypted":true,"timing":"PTP","packetsSent":18342,"controlPackets":12,
+    "resendRequests":3,"resendResponses":3,"history":1024,"feedbackRequests":0,
+    "lastFeedback":200,"lastTeardown":0,"lastError":null}]
+}}
+```
+
+- `bufferedMs`：采集线程当前领先发包时钟的水位；`jitterMs`：水位与目标的偏差的指数滑动平均（0.95/0.05），用来判断链路抖动。
+- `estimatedLatencyMs` = `bufferedMs` 目标 + `receiverLatencyMs` + 22 ms；`receiverLatencyMs` 是当前会话实际请求的接收端缓冲（多设备取最大值）。
+- `receivers[].available` 为 `false` 表示该传输没实现诊断快照（例如经典 RAOP 的 `AirPlayConnectionSnapshot.Empty`）。
+- 没有活动会话时各项计数为 0、`receivers` 为空数组；单条消息 ≤ 8 KB，接收端最多 32 条。
 
 ## 13. 附加：更新通道（update 命令 & update event v1）
 

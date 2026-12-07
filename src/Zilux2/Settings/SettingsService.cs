@@ -60,6 +60,25 @@ internal sealed class SettingsService : IDisposable
         }
     }
 
+    /// <summary>主窗口上次的位置与大小（DIP）；未记录时为 null。</summary>
+    internal (double Left, double Top, double Width, double Height)? MainWindowBounds
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var general = _state.General;
+                if (general.MainWindowLeft is not double left || general.MainWindowTop is not double top ||
+                    general.MainWindowWidth is not double width || general.MainWindowHeight is not double height)
+                {
+                    return null;
+                }
+
+                return (left, top, width, height);
+            }
+        }
+    }
+
     /// <summary>启动画面三件套：开关与两行文案（设置 → 启动）。</summary>
     internal bool SplashEnabled
     {
@@ -977,6 +996,14 @@ internal sealed class SettingsService : IDisposable
             state.General.CloseAction = ReadEnum(
                 general, "closeAction", GeneralSettings.CloseActions,
                 state.General.CloseAction, "general.closeAction", keys);
+            state.General.MainWindowLeft = ReadCoordinate(
+                general, "mainWindowLeft", state.General.MainWindowLeft, "general.mainWindowLeft", keys);
+            state.General.MainWindowTop = ReadCoordinate(
+                general, "mainWindowTop", state.General.MainWindowTop, "general.mainWindowTop", keys);
+            state.General.MainWindowWidth = ReadOptionalDoubleInRange(
+                general, "mainWindowWidth", 400, 20000, state.General.MainWindowWidth, "general.mainWindowWidth", keys);
+            state.General.MainWindowHeight = ReadOptionalDoubleInRange(
+                general, "mainWindowHeight", 300, 20000, state.General.MainWindowHeight, "general.mainWindowHeight", keys);
         }
 
         if (TryGetObject(document, "appearance", out var appearance))
@@ -1755,6 +1782,34 @@ internal sealed class SettingsService : IDisposable
         }
 
         HostLog.Warn($"[settings] invalid key={key} expected=number range fallback={fallback.ToString(CultureInfo.InvariantCulture)}");
+        return fallback;
+    }
+
+    /// <summary>可空 double 区间读取（主窗口尺寸等首次启动前没有值）。</summary>
+    private static double? ReadOptionalDoubleInRange(
+        JsonElement parent,
+        string name,
+        double min,
+        double max,
+        double? fallback,
+        string key,
+        List<string> keys)
+    {
+        if (!parent.TryGetProperty(name, out var value))
+        {
+            return fallback;
+        }
+
+        keys.Add(key);
+        if (value.ValueKind == JsonValueKind.Number &&
+            value.TryGetDouble(out var number) &&
+            number >= min &&
+            number <= max)
+        {
+            return Math.Round(number, 2, MidpointRounding.AwayFromZero);
+        }
+
+        HostLog.Warn($"[settings] invalid key={key} expected=number range fallback={fallback?.ToString(CultureInfo.InvariantCulture) ?? "<null>"}");
         return fallback;
     }
 

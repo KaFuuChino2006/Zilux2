@@ -97,6 +97,8 @@ export class WallpaperLayer {
       // 「界面辉光」关掉时不再做节拍脉冲：整层与界面跟着鼓点缩放，在亮色壁纸上
       // 就是一片来回明暗的光晕，看着像「固定闪烁的辉光」。
       if (!getSettings().appearance.glow) return;
+      // 与歌词画布/舞台光一致：关掉「音频反应」就停在静态值，不再跟拍。
+      if (!getSettings().playback.audioReactive) return;
       const amount = (this.lastLayer?.beatStrength ?? 50) / 100;
       if (amount <= 0) return;
       // 开方放大弱拍，否则 strength 0.1 的拍子在 1% 幅度下根本看不出来。
@@ -469,10 +471,12 @@ export class WallpaperLayer {
   private applyBeatPulse(): void {
     const scale = 1 + this.beatPulse * 0.010;
     this.root.style.setProperty('--wp-beat', scale.toFixed(4));
-    // 界面侧的节拍微动效（二期第 3 项）消费同一个脉冲：幅度更大一点才看得出，
-    // 挂到 documentElement 上是因为界面元素不在 #wallpaper-root 里面。
+    // 界面侧的节拍微动效只作用于壁纸页当前封面。以前写到 documentElement 上，
+    // 每次节拍都会让整棵应用树（卡片页 5000+ 节点）重新解析 var()；现在只写
+    // 封面容器，没有封面时完全不产生样式失效。
     const ui = 1 + this.beatPulse * 0.022;
-    document.documentElement.style.setProperty('--wp-beat-ui', ui.toFixed(4));
+    const cover = document.querySelector<HTMLElement>('.wp-current-cover');
+    cover?.style.setProperty('--wp-beat-ui', ui.toFixed(4));
   }
 
   /** 画面变换与播放速度就地在当前媒体上生效（不重建元素，避免闪一下）。 */

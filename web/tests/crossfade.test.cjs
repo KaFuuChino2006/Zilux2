@@ -910,15 +910,58 @@ test('hard cut really cuts: cut/slam shrink the window and land on a downbeat (m
   assert.ok(near, `cut should end on a downbeat, ended at ${end}`);
 });
 
-test('halfTime folds a 2:1 tempo relationship instead of stretching 50% (m05660)', () => {
+test('近似 2:1 默认按 1 倍速错拍对拍，不再把 B 折成 0.5× (m05660 修订)', () => {
   const h = harness(), opts = h.options();
   h.store.set('mixTransitionMode', 'automixV2');
   opts.currentAnalysis.analysis = h.analysis(128);
   opts.nextAnalysis.analysis = h.analysis(64);
   const s = h.engine.buildSchedule(opts);
   assert.ok(s, 'schedule should exist');
-  assert.equal(s.styleId, 'halfTime');
-  assert.equal(s.tempoRate, 2);
+  // halfTime 现在是 opt-in（zilux2.dev.halftime=1）；默认不选，B 保持原速。
+  assert.notEqual(s.styleId, 'halfTime');
+  assert.ok(Math.abs(s.tempoRate - 1) < 1e-9, `2:1 精确关系下 B 应保持 1 倍速，实为 ${s.tempoRate}`);
+});
+
+test('tempoPolicy：B 贴 A / 两侧靠中点时速率方向正确', () => {
+  const { planTempoPolicy } = harness().load('tempoPolicy');
+  // B 比 A 快 2%：B 要降速到 120，rate = 120/122.4 ≈ 0.980。
+  const fast = planTempoPolicy(120, 122.4);
+  assert.equal(fast.mode, 'b-to-a');
+  assert.ok(Math.abs(fast.bRate - 0.9804) < 0.001, `B 快 2% 应降速 ×0.980，实为 ${fast.bRate}`);
+  // B 比 A 慢 2%：B 要提速到 120。
+  const slow = planTempoPolicy(120, 117.6);
+  assert.ok(Math.abs(slow.bRate - 1.0204) < 0.001, `B 慢 2% 应提速 ×1.020，实为 ${slow.bRate}`);
+  // 差 5%：两侧在几何中点相遇（aRate*bpmA 必须等于 bRate*bpmB）。
+  const meet = planTempoPolicy(120, 126);
+  assert.equal(meet.mode, 'meet');
+  assert.ok(Math.abs(120 * meet.aRate - 126 * meet.bRate) < 0.05,
+    `两侧应同速：${120 * meet.aRate} vs ${126 * meet.bRate}`);
+  // 近似 2:1：B 仍按 1 倍速附近微调，不折 0.5。
+  const octave = planTempoPolicy(76.6, 150.2);
+  assert.equal(octave.mode, 'octave');
+  assert.ok(octave.bRate > 1.015 && octave.bRate < 1.025, `近似 2:1 应 ×1.020，实为 ${octave.bRate}`);
+});
+
+test('76.6 → 150.2 近似 2:1：B 走 1.02 倍速错拍对拍，不是 75 BPM 半速', () => {
+  const h = harness(), opts = h.options();
+  h.store.set('mixTransitionMode', 'automixV2');
+  const a = h.analysis(76.6), b = h.analysis(150.2);
+  a.beatIntervalMs = 60000 / 76.6;
+  a.beatsMs = Array.from({ length: 120 }, (_, i) => i * (60000 / 76.6));
+  b.beatIntervalMs = 60000 / 150.2;
+  b.beatsMs = Array.from({ length: 240 }, (_, i) => i * (60000 / 150.2));
+  opts.currentAnalysis = { analysis: a, durationMs: 60000 };
+  opts.nextAnalysis = { analysis: b, durationMs: 60000 };
+  opts.currentPositionMs = 5000;
+  opts.nextVocalStartMs = 5000;
+  const s = h.engine.buildSchedule(opts);
+  assert.ok(s, 'schedule should exist');
+  assert.notEqual(s.styleId, 'halfTime', 'halfTime 默认关闭，不能把 B 折成半速');
+  // 150.2 / 2 = 75.1，贴到 76.6 需要 76.6 / 75.1 ≈ 1.020。
+  assert.ok(s.tempoRate > 1.015 && s.tempoRate < 1.025,
+    `B 应在 1 倍速附近微调（≈1.020），实为 ${s.tempoRate}`);
+  // HUD 语义：B 的目标 BPM = 150.2 × rate，不能是 75.1。
+  assert.ok(150.2 * s.tempoRate > 148, `B 目标 BPM 不该掉到 75，实为 ${150.2 * s.tempoRate}`);
 });
 
 test('v2 窗口下限：收尾规则压短后仍补够 3.2 s，且手法不超过自身最短窗口（m08602 回归）', () => {

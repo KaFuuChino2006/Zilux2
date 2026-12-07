@@ -169,6 +169,7 @@ import {
 } from '../online/experimental';
 import { lookupCover } from '../online/coverLookup';
 import { h, icon, toast, fmtTime, Disposers } from './dom';
+import { buildGuideSettingsPanel, guidePageEntered, guideUnseenCount, onGuideChange, openGuideHub } from './guide';
 import { createFxDailyStage, type FxDailyStage } from './fxDailyStage';
 import { createAppOutputControl, createSystemAudioPanel } from './audioOutputControls';
 import { createMicMixPanel } from './micMixPanel';
@@ -353,6 +354,9 @@ import type { HomeCollection, HomeData, HomeSpecial, HomeSpecialKind } from './h
 import { openLyricPicker } from './lyricPicker';
 import { openTextSettingsSheet } from './textSettingsPanel';
 import { openHuayuSettingsSheet } from './huayuSettingsPanel';
+import { openShijianSettingsSheet } from './shijianSettingsPanel';
+import { openAnimationSettings } from './animationSettingsPanel';
+import { textBetaSettings } from './textbetaSettings';
 import { openRoomSettingsSheet } from './roomSettingsPanel';
 import { openVinylSettingsSheet } from './vinylSettingsPanel';
 import { readPosterLayout, writePosterLayout, type PosterLayout } from './posterLayout';
@@ -521,6 +525,28 @@ interface SettingsSubnav {
   remeasure(): void;
   dispose(): void;
 }
+
+/** 设置每个主分类顶部的一句功能说明：先讲这一页管什么，再说关键取舍。 */
+const SETTINGS_PANE_NOTES: Record<string, string> = {
+  general: '全局偏好：启动画面与窗口行为、关闭/托盘方式、开机自启、语言与桌面歌词。这里的选择会影响到软件启动和退出时的表现。',
+  guide: '操作说明与提示：重看任意一段导览、开关“进入新页面时显示提示”、重置全部进度。',
+  wallpaper: '动态壁纸：素材库、当前壁纸的画布/性能设置、桌面接管与暂停策略。壁纸层会盖住页面底图。',
+  appearance: '外观与个性化：主题、配色、字体、界面密度、圆角与动效强度；改动会即时套到所有页面。',
+  playback: '播放：播放模式、音量与输出设备、淡入淡出、无缝衔接、音质与睡眠定时。这里只影响播放链路。',
+  systemAudio: '系统音频：切换 Windows 默认输出、捕获系统声音并单独调音量；与软件自身播放设备是两套链路。',
+  micMix: '麦克风混音：选择输入设备、调整麦克风/系统声比例、监听与降噪；用于直播或跟唱。',
+  sound: '音效：均衡器、响度、低音增强、空间感与限幅；这些处理会叠加在自动混音的过渡补偿之上。',
+  preview: '试听：列表悬停/点击试听的长度、淡入淡出、与主播放的让位方式；关闭后不再自动试听。',
+  transition: '自动过渡：混音开关、过渡时长与风格、BPM/调性对齐、和声兼容与半速折叠；关闭后只做普通淡入淡出。',
+  analysis: '分析：BPM、调性、人声与段落检测的缓存策略；可重新分析单曲或清空分析缓存。',
+  shortcuts: '快捷键：全局媒体键与软件内快捷键的绑定、冲突提示和恢复默认。',
+  eq: '均衡器：10 段增益、预设与曲线拖动；改动即时作用于当前输出，可另存预设。',
+  downloads: '下载：保存目录、并发数、音质、文件命名与队列行为；队列本身在快捷设置的「下载」页。',
+  updates: '更新：自动检查、更新通道、当前版本与更新日志；安装前会保留回滚备份。',
+  account: '账号：网易云/QQ 登录状态、同步范围、退出登录与账号切换。',
+  data: '存储：缓存占用、备份/恢复、导入导出与迁移；清理前会提示会影响哪些数据。',
+  developer: '开发者：实验开关、调试日志、性能面板与危险操作；日常使用不需要改这里。',
+};
 
 /** 每个主分类的子选项分组。字段标签必须与构建代码里的字符串完全一致。 */
 const SETTINGS_SUBNAV: Record<string, SettingsSubGroupSpec[]> = {
@@ -945,6 +971,8 @@ export class App {
   private sheetScope: Disposers | null = null;
   /** 设置弹窗当前页签；导入设置后按此页签重建面板。 */
   private settingsPaneKey = 'general';
+  /** 启动引导结束前不弹页面提示，避免和导航条引导抢同一块画面。 */
+  private guideReady = false;
   /** 当前设置弹窗的根节点（用来判断「设置页」是否开着）；其它弹窗不算页面。 */
   private settingsSheetRoot: HTMLElement | null = null;
   /** 当前 rail 高亮项（恢复历史时直接重绘，不重新推导）。 */
@@ -987,15 +1015,17 @@ export class App {
   private playerDispose: (() => void) | null = null;
   /** 人声分离播放模式：原声 / 纯伴奏 / 纯人声（跨曲目保持，存 localStorage）。 */
   private stemMode: 'off' | StemPlaybackMode = 'off';
-  private stemHandle: StemModeHandle | null = null;
   private stemBusy = false;
+  private modelDlBytes = -1;
+  private modelDlAt = 0;
+  private modelDlSpeed = 0;
+  private stemHandle: StemModeHandle | null = null;
+  /** 每个「曲目|起始窗」上次排分离队列的时间，用来抑制 90 s 内的重复排队（见 warmStemOnce）。 */
+  private readonly stemWarmAt = new Map<string, number>();
 
   /** 左下角的常驻进度卡：模型下载 / 人声分离 / 切歌过渡共用一张（首次需要时创建）。 */
   private stemDock: ProgressDock | null = null;
   /** 模型下载网速的平滑状态（两次采样差分 + 指数平滑）。 */
-  private modelDlBytes = -1;
-  private modelDlAt = 0;
-  private modelDlSpeed = 0;
   /** 当前正在算的分离窗口：窗口号、开始时间、已就绪窗数。 */
   private stemProgressWindow = -1;
   private stemProgressAt = 0;
@@ -1003,6 +1033,7 @@ export class App {
   private stemProgressTimer = 0;
   /** 正在播的这一次切歌过渡（false→true 的那一下才出一张手法卡）。 */
   private transitionLive = false;
+  /** 分轨预分析卡是否正在显示（完成时只收一次）。 */
   private transitionLabel = '';
   /** 手法卡的收卡定时器（显示 2.4 秒，不等淡化结束）。 */
   private dockPoll = 0;
@@ -1054,6 +1085,19 @@ export class App {
   private pbClimaxRange: { from: number; to: number } | null = null;
   private pbCur!: HTMLSpanElement;
   private pbDur!: HTMLSpanElement;
+  /** 时间文本缓存：逐帧 setState 时同一秒内不重写 textContent，避免整页反复排版。 */
+  private pbCurText = '';
+  private pbDurText = '';
+  /** 进度条标记签名：位置/区间没变就不逐帧写 style。 */
+  private pbMarksKey = '';
+  /** 进度条上「已加载」的底色（网络/缓冲进度），在播放进度下面一层。 */
+  private pbLoaded!: HTMLDivElement;
+  private pbTrackEl!: HTMLDivElement;
+  private pbLoadedPct = -1;
+  private pbFillRatio = -1;
+  private pbLoadedRatio = -1;
+  private pbModeKey = '';
+  private upNextKey = '';
   /** 迷你态第三行：进度时间 + 下一首（普通窗口隐藏）。 */
   private pbMiniTime!: HTMLSpanElement;
   private pbMiniNext!: HTMLSpanElement;
@@ -1100,7 +1144,7 @@ export class App {
   private quickModeBtn!: HTMLButtonElement;
   private quickThumb!: HTMLDivElement;
   private quickTabBtns: Record<string, HTMLButtonElement> = {};
-  private quickTab: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download' = 'cover';
+  private quickTab: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download' = 'cover';
   private quickBody!: HTMLDivElement;
   private quickBodyInner!: HTMLDivElement;
   private quickRenderKey = '';
@@ -1821,7 +1865,13 @@ export class App {
         h('span', { class: 'rail-icon' }, icon(item.iconName, 20)),
         h('span', { class: 'rail-label', text: item.label }),
       );
-      btn.addEventListener('click', () => item.onClick());
+      btn.dataset.guide = `nav-${item.key}`;
+      btn.addEventListener('click', () => {
+        // 快捷设置是播放条旁的一次性浮层；一旦去别的页面，就把它收掉，
+        // 避免新页面上还压着一块“上一页的设置”。
+        if (this.quickPanelOpen) this.closeQuick();
+        item.onClick();
+      });
       // 「我喜欢的音乐」与「最近播放」支持双击直接开播：单击仍然只是进入页面。
       if (item.key === 'liked' || item.key === 'recent') {
         btn.title = `${item.label}（双击直接播放）`;
@@ -1831,13 +1881,34 @@ export class App {
       rail.append(btn);
     }
     rail.append(h('div', { class: 'rail-spacer' }));
+    const guideBtn = h(
+      'button',
+      { class: 'rail-btn', title: '操作说明', 'aria-label': '操作说明', 'data-guide': 'nav-guide' },
+      h('span', { class: 'rail-icon' }, icon('info', 20)),
+      h('span', { class: 'rail-label', text: '操作说明' }),
+    );
+    const guideDot = h('span', { class: 'guide-unread-dot', 'aria-hidden': 'true' });
+    const paintGuideDot = (): void => {
+      guideDot.hidden = guideUnseenCount() === 0;
+    };
+    paintGuideDot();
+    guideBtn.append(guideDot);
+    guideBtn.addEventListener('click', () => {
+      if (this.quickPanelOpen) this.closeQuick();
+      openGuideHub();
+    });
+    this.disposers.add(onGuideChange(paintGuideDot));
+    rail.append(guideBtn);
     const settingsBtn = h(
       'button',
-      { class: 'rail-btn', title: '设置', 'aria-label': '设置' },
+      { class: 'rail-btn', title: '设置', 'aria-label': '设置', 'data-guide': 'nav-settings' },
       h('span', { class: 'rail-icon' }, icon('sliders', 20)),
       h('span', { class: 'rail-label', text: '设置' }),
     );
-    settingsBtn.addEventListener('click', () => this.openSettingsSheet());
+    settingsBtn.addEventListener('click', () => {
+      if (this.quickPanelOpen) this.closeQuick();
+      this.openSettingsSheet();
+    });
     this.railButtons.set('settings', settingsBtn);
     rail.append(settingsBtn);
 
@@ -1902,7 +1973,13 @@ export class App {
    * 延后一点：启动时的逐块入场 / 登录浮层还在跑，太早弹会被盖住。
    */
   private scheduleNavDockGuide(dock: HTMLElement): void {
-    if (!navDockGuidePending()) return;
+    if (!navDockGuidePending()) {
+      window.setTimeout(() => {
+        this.guideReady = true;
+        guidePageEntered(this.railActiveKey ?? 'home');
+      }, 1800);
+      return;
+    }
     const startedAt = performance.now();
     const attempt = (): void => {
       if (!dock.isConnected) return;
@@ -1917,6 +1994,8 @@ export class App {
       dock.classList.add('is-guide-hold');
       void showNavDockGuide(this.root, dock).then(() => {
         dock.classList.remove('is-guide-hold');
+        this.guideReady = true;
+        guidePageEntered(this.railActiveKey ?? 'home');
       });
     };
     window.setTimeout(attempt, 1600);
@@ -2494,13 +2573,17 @@ export class App {
             : kind;
     this.railActiveKey = activeKey;
     this.paintRailActive();
+    if (this.guideReady && activeKey) guidePageEntered(activeKey);
     // 壁纸层的显隐只在 switchStageLayer 里改：从这里直接 toggle 会把它瞬间掐掉，
     // 表现为「一切页面，壁纸页连同退场动画一起消失，只剩背景色」。
   }
 
   private paintRailActive(): void {
     this.railButtons.forEach((btn, key) => {
-      btn.classList.toggle('is-active', key === this.railActiveKey);
+      const active = key === this.railActiveKey;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
     this.moveRailThumb();
   }
@@ -3429,9 +3512,9 @@ export class App {
     const picker = h('div', {
       class: 'mix-picker',
       role: 'dialog',
-      'aria-label': kind === 'daily' ? '今日推荐混合平台' : '我喜欢混合平台',
+      'aria-label': kind === 'daily' ? '选择今日推荐使用的平台' : '选择我喜欢的音乐使用的平台',
     });
-    const title = kind === 'daily' ? '今日推荐 · 混合平台' : '我喜欢的音乐 · 混合平台';
+    const title = kind === 'daily' ? '今日推荐 · 选择平台' : '我喜欢的音乐 · 选择平台';
     const closeBtn = h('button', { class: 'mix-picker-close', type: 'button', title: '关闭' }, icon('close', 15));
     closeBtn.addEventListener('click', () => this.closeMixPicker());
     const head = h(
@@ -5753,6 +5836,7 @@ export class App {
 
   private openSearchDock(): void {
     if (!this.searchDockOpen) {
+      if (this.quickPanelOpen) this.closeQuick();
       this.searchDockOpen = true;
       this.searchDock.dataset.open = 'true';
       this.root.classList.add('is-search-open');
@@ -8414,8 +8498,10 @@ export class App {
       // 壁纸只是左侧的一个分类（在壁纸页点齿轮会直接落到这一类）。
       const wallpaperPanel = new WallpaperSettingsPanel(() => {}, true);
       void wallpaperPanel.mount();
+      const guidePane = buildGuideSettingsPanel(() => this.sheet?.close());
       const entries: SettingsEntry[] = [
         { key: 'general', label: '通用', node: general },
+        { key: 'guide', label: '操作说明', node: guidePane },
         { key: 'wallpaper', label: '动态壁纸', node: wallpaperPanel.root },
         { key: 'appearance', label: '外观', node: appearance },
         { key: 'playback', label: '播放', node: playback },
@@ -8491,6 +8577,10 @@ export class App {
           const bar = entry.node.querySelector('.settings-subtabs');
           if (bar) entry.node.insertBefore(bar, entry.node.firstElementChild);
         }
+        const paneNote = SETTINGS_PANE_NOTES[entry.key];
+        if (paneNote) {
+          entry.node.prepend(h('div', { class: 'settings-pane-note', text: paneNote }));
+        }
         const pane = h('div', { class: 'settings-pane', role: 'tabpanel' }, entry.node);
         pane.hidden = entry.key !== initialKey;
         panes.set(entry.key, pane);
@@ -8503,6 +8593,8 @@ export class App {
           text: entry.label,
         });
         btn.tabIndex = entry.key === initialKey ? 0 : -1;
+        btn.dataset.guide = entry.key === 'guide' ? 'settings-guide' : `settings-${entry.key}`;
+        if (paneNote) btn.title = paneNote;
         btn.addEventListener('click', () => activate(entry.key));
         navBtns.set(entry.key, btn);
         nav.append(btn);
@@ -9863,20 +9955,20 @@ export class App {
       this.toggleLyricsPage();
     });
 
-    const prevBtn = h('button', { class: 'pb-btn pb-prev', title: '上一首' }, icon('prev'));
+    const prevBtn = h('button', { class: 'pb-btn pb-prev', title: '上一首', 'data-guide': 'pb-prev' }, icon('prev'));
     // 悬停展开的 0.98s 里按钮仍在位移，用 pointerdown 保证按下即生效
     prevBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
       prev();
     });
-    this.pbPlayBtn = h('button', { class: 'pb-btn is-main', title: '播放/暂停' }, icon('play', 20));
+    this.pbPlayBtn = h('button', { class: 'pb-btn is-main', title: '播放/暂停', 'data-guide': 'pb-play' }, icon('play', 20));
     this.pbPlayBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
       toggle();
     });
-    const nextBtn = h('button', { class: 'pb-btn pb-next', title: '下一首' }, icon('next'));
+    const nextBtn = h('button', { class: 'pb-btn pb-next', title: '下一首', 'data-guide': 'pb-next' }, icon('next'));
     nextBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -9885,8 +9977,9 @@ export class App {
 
     this.pbCur = h('span', { class: 'pb-time', text: '0:00' });
     this.pbDur = h('span', { class: 'pb-time', text: '0:00' });
+    this.pbLoaded = h('div', { class: 'track-loaded' });
     this.pbFill = h('div', { class: 'track-fill' });
-    const rail = h('div', { class: 'track-rail' }, this.pbFill);
+    const rail = h('div', { class: 'track-rail' }, this.pbLoaded, this.pbFill);
     // 进度条上的标记：暖色带 = 无缝过渡区间，淡带 + 短竖线 = 能量最高的高潮段；
     // 虚线带 = 小节循环区间，数字刻度 = 热 cue（1–4）。
     this.pbMergeMark = h('div', { class: 'track-mark track-mark-merge is-off' });
@@ -9905,7 +9998,8 @@ export class App {
       this.pbClimaxMark,
       ...this.pbCueMarks,
     );
-    const track = h('div', { class: 'track', title: '点击或拖动跳转' }, rail, this.pbMarks);
+    const track = h('div', { class: 'track', title: '点击或拖动跳转', 'data-guide': 'pb-progress' }, rail, this.pbMarks);
+    this.pbTrackEl = track;
     const seekTo = (clientX: number): void => {
       const rect = track.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -9955,7 +10049,7 @@ export class App {
 
     const lyricsBtn = h(
       'button',
-      { class: 'pb-btn pb-btn-lyrics', title: '歌词' },
+      { class: 'pb-btn pb-btn-lyrics', title: '歌词', 'data-guide': 'pb-lyrics' },
       h('span', { class: 'pb-glyph', text: '词' }),
     );
     lyricsBtn.addEventListener('pointerdown', (event) => {
@@ -9999,7 +10093,7 @@ export class App {
     // 待播队列入口：迷你小窗放不下队列面板，先退出迷你、等窗口长回去再展开。
     this.pbQueueBtn = h(
       'button',
-      { class: 'pb-btn pb-queue', title: '待播队列', 'data-qa': 'queue-toggle' },
+      { class: 'pb-btn pb-queue', title: '待播队列', 'data-qa': 'queue-toggle', 'data-guide': 'pb-queue' },
       icon('list', 15),
     );
     this.pbQueueBtn.addEventListener('pointerdown', (event) => {
@@ -10020,15 +10114,15 @@ export class App {
     });
     const bar = h(
       'div',
-      { class: 'playerbar' },
-      h('div', { class: 'pb-leading' },
+      { class: 'playerbar', 'data-guide': 'playerbar' },
+      h('div', { class: 'pb-leading', 'data-guide': 'pb-leading' },
         this.pbCoverWrap, this.pbMeta,
-        h('div', { class: 'pb-actions' }, this.pbModeBtn, this.pbLikeBtn, this.pbCommentBtn, downloadBtn, this.pbStemBtn, this.pbQueueBtn),
+        h('div', { class: 'pb-actions', 'data-guide': 'pb-actions' }, this.pbModeBtn, this.pbLikeBtn, this.pbCommentBtn, downloadBtn, this.pbStemBtn, this.pbQueueBtn),
       ),
-      h('div', { class: 'pb-controls' }, prevBtn, this.pbPlayBtn, nextBtn),
+      h('div', { class: 'pb-controls', 'data-guide': 'pb-controls' }, prevBtn, this.pbPlayBtn, nextBtn),
       h('div', { class: 'pb-trailing' },
-        h('div', { class: 'pb-progress' }, this.pbCur, track, this.pbDur),
-        h('div', { class: 'pb-extra' }, lyricsBtn, volumeWrap, this.miniBtn),
+        h('div', { class: 'pb-progress', 'data-guide': 'pb-progress' }, this.pbCur, track, this.pbDur),
+        h('div', { class: 'pb-extra', 'data-guide': 'pb-extra' }, lyricsBtn, volumeWrap, this.miniBtn),
       ),
     );
 
@@ -10707,10 +10801,11 @@ export class App {
     this.quickThumb = h('div', { class: 'quick-thumb' });
     // 底部五个选项只在快捷设置这个小窗口内切换内容，不再从侧边打开整页
     const tab = (
-      key: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download',
+      key: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download',
       label: string,
     ): HTMLButtonElement => {
       const button = h('button', { class: 'quick-tab', type: 'button', text: label });
+      button.dataset.guide = `quick-tab-${key}`;
       this.quickTabBtns[key] = button;
       button.addEventListener('click', () => {
         this.setQuickTab(key);
@@ -10721,14 +10816,13 @@ export class App {
       'div',
       { class: 'quick-tabs' },
       this.quickThumb,
-      tab('cover', '封面'),
+      tab('cover', '页面'),
       tab('lyrics', '歌词'),
-      tab('bgLyrics', '背景'),
+      tab('bgLyrics', '词幕'),
       tab('play', '播放'),
       tab('sound', '音效'),
       tab('preview', '试听'),
       tab('transition', '过渡'),
-      tab('airplay', '投送'),
       tab('download', '下载'),
     );
     // 面板宽度过渡/窗口缩放时，分页栏每帧都会变宽变窄；跟着重排滑块，
@@ -10739,23 +10833,64 @@ export class App {
     }
 
     this.quickBodyInner = h('div', { class: 'quick-body-inner' });
-    this.quickBody = h('div', { class: 'quick-body' }, this.quickBodyInner);
+    this.quickBody = h('div', { class: 'quick-body', 'data-guide': 'quick-body' }, this.quickBodyInner);
     // 顶部常驻「正在播放」：封面页放大成整张封面，其它页缩成一行小卡；
     // 位置固定在最上方（设置内容之上），切 tab 时只做等比缩放，不再整块消失。
     this.quickNow = this.buildQuickNow();
+    this.quickNow.dataset.guide = 'quick-now';
+    tabs.dataset.guide = 'quick-tabs';
+    const settingsLink = h(
+      'button',
+      {
+        class: 'icon-btn quick-settings-link',
+        type: 'button',
+        title: '在设置中打开当前页的完整选项',
+        'aria-label': '在设置中打开当前页的完整选项',
+        'data-guide': 'quick-settings-link',
+      },
+      icon('settings', 14),
+    );
+    settingsLink.addEventListener('click', () => this.openQuickSettings());
+    const closeLink = h(
+      'button',
+      {
+        class: 'icon-btn quick-close',
+        type: 'button',
+        title: '关闭快捷设置',
+        'aria-label': '关闭快捷设置',
+      },
+      icon('close', 14),
+    );
+    closeLink.addEventListener('click', () => this.closeQuick());
     const panel = h(
       'div',
-      { class: 'quick-panel' },
-      h('div', { class: 'quick-head', text: '快捷设置' }),
+      { class: 'quick-panel', 'data-guide': 'quick-panel' },
+      h(
+        'div',
+        { class: 'quick-head' },
+        h('span', { text: '快捷设置' }),
+        h('div', { class: 'quick-head-actions' }, settingsLink, closeLink),
+      ),
       this.quickNow,
       this.quickBody,
       tabs,
     );
-    const trigger = h('button', { class: 'pb-quick', title: '快捷设置', 'aria-label': '快捷设置' }, icon('equalizer', 17));
+    const trigger = h('button', { class: 'pb-quick', title: '快捷设置', 'aria-label': '快捷设置', 'data-guide': 'quick-trigger' }, icon('equalizer', 17));
     trigger.addEventListener('click', () => {
       if (this.quickPanelOpen) this.closeQuick();
       else this.openQuick();
     });
+    const onQuickEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || !this.quickPanelOpen) return;
+      // 上层还有设置/效果面板或搜索时，Esc 先交给它们处理；
+      // 只有快捷设置是当前最上层浮层时才收起，避免一次 Esc 连关两层。
+      if (document.querySelector('.sheet, #animation-settings')) return;
+      if (this.searchPop?.classList.contains('is-open')) return;
+      event.preventDefault();
+      this.closeQuick();
+    };
+    document.addEventListener('keydown', onQuickEscape, true);
+    this.disposers.add(() => document.removeEventListener('keydown', onQuickEscape, true));
 
     this.quickRoot = h('div', { class: 'quick' }, panel, trigger);
     this.quickPanelEl = panel;
@@ -10937,6 +11072,34 @@ export class App {
     this.paintQuickLike(playerState().liked);
   }
 
+  /** 快捷设置每个页签的一句话说明：先讲这一页解决什么问题，再讲关键控件。 */
+  private quickPageNote(): string {
+    switch (this.quickTab) {
+      case 'cover':
+        return '页面背景：关闭 / 随歌曲封面 / 自定义图片 / 动态壁纸，四选一；壁纸会盖住前三种底图。';
+      case 'lyrics':
+        return '歌词总控：播放效果、颜色、样式、字体、译文都在这里；每个画布效果都有自己的「效果设置」面板。';
+      case 'bgLyrics':
+        return '背景歌词：纯壁纸、封面在左或动态壁纸；封面在左只对默认效果生效，画布效果开启时会自动收起。';
+      case 'play':
+        return '播放行为：播放模式、音量、输出设备、淡入淡出与睡眠定时；改完立即作用于当前播放。';
+      case 'sound':
+        return '听感处理：均衡器、响度、低音与空间感；这里的增益会叠加到自动混音的过渡补偿上。';
+      case 'preview':
+        return '试听：控制列表悬停/点击试听的长度、淡入淡出与主播放的让位方式。';
+      case 'transition':
+        return '自动过渡：混音开关、时长、风格、BPM 对齐与和声兼容；关闭后只做普通淡入淡出。';
+      case 'animation':
+        return '文字动效 BETA：入场/出场动效池、逐字节奏与曲线；打开工作台后全窗预览、即时保存。';
+      case 'airplay':
+        return '投送：扫描并连接同一网络里的播放设备；连接后主输出会切到投送端。';
+      case 'download':
+        return '下载队列：查看进度、暂停/重试、打开目录；与设置里的下载分类共用同一份队列。';
+      default:
+        return '快捷设置：只放当前最常用的开关，完整说明在设置 → 操作说明。';
+    }
+  }
+
   /** 面板内容按底部选项切换：封面放大预览 / 当前歌词 / 音量与模式 / 投送 / 下载。 */
   private renderQuickBody(): void {
     if (!this.quickBody) return;
@@ -10949,8 +11112,38 @@ export class App {
     // 「下载」页需要把快捷面板加宽（见 download-queue-embed.css）。
     this.quickRoot.classList.toggle('is-download', this.quickTab === 'download');
     if (this.quickTab !== 'download') this.downloadQuickView?.deactivate();
+    // 离开投送页就停掉设备扫描；面板 DOM 保留，切回来再 activate。
+    this.deactivateAirplayQuick();
     const body = this.quickBodyInner ?? this.quickBody;
     body.textContent = '';
+    body.append(h('div', { class: 'quick-page-note', text: this.quickPageNote() }));
+    if (this.quickTab === 'animation') {
+      /*
+       * 「动画」页：只做入口。整套 BETA 工作台铺满整窗（左分区 / 中参数 / 右预览），
+       * 这里放摘要与一个大按钮，进入后即时保存，不再需要滚小面板。
+       */
+      const current = textBetaSettings();
+      const assign = current.assign === 'single' ? '整句同一' : current.assign === 'cycle' ? '按字轮换' : '随机打散';
+      const exitAssign = current.exitAssign === 'single' ? '整句同一' : current.exitAssign === 'cycle' ? '按字轮换' : '每字随机';
+      const open = h('button', {
+        class: 'quick-value quick-text-settings-btn',
+        type: 'button',
+        text: '打开动画设置…',
+      });
+      open.addEventListener('click', () => {
+        this.closeQuick();
+        openAnimationSettings();
+      });
+      body.append(h('div', { class: 'quick-cell is-wide' },
+        h('div', { class: 'quick-cell-title', text: '文字动效 · BETA' }),
+        h('div', { class: 'quick-cell-hint', text: `入场池 ${current.pool.length} 套（${assign}）· 出场池 ${current.exitPool.length} 套（${exitAssign}）` }),
+        open,
+        h('div', {
+          class: 'quick-cell-hint',
+          text: '工作台铺满整窗：左边切入场/出场/逐字/通用，中间调参数与曲线，右边预览常驻。改动即时生效并自动保存。',
+        })));
+      return;
+    }
     if (this.quickTab === 'download') {
       // 第 5 页：复用下载队列的可嵌入视图（同一份状态与轮询，不另起一套逻辑）。
       const view = this.quickDownloadView();
@@ -11063,7 +11256,7 @@ export class App {
         h(
           'div',
           { class: 'quick-cell is-wide' },
-          h('div', { class: 'quick-cell-title', text: '背景' }),
+          h('div', { class: 'quick-cell-title', text: '页面背景' }),
           bgSeg,
           bgHint,
         ),
@@ -11849,6 +12042,8 @@ export class App {
         wenflash: {action:'文闪设置…',hint:'入场、闪烁、亮拍外观与模糊'},
         overlap: {action:'重合设置…',hint:'配色、字号、跟随运镜、旋转概率与角度、落点散开、旧句消散、括号/轨迹/弧线/刻度尺'},
         huayu: {action:'话语设置…',hint:'布局（字号/同屏条数/落点/气泡宽度/圆角/分侧）、外观（气泡外观/贴纸歪斜/浓度/未唱亮度/辉光/译文/双勾/时间戳/头像）、动效（入场/出场/入场时长与位移/回弹/跟随/正在输入）'},
+        shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
+        textbeta: {action:'动画设置…',hint:'文字动效工作台：入场/出场两组动效各自挑、每套自己的参数、曲线与弹簧；改动即时生效并自动保存，关闭即保留'},
       };
       const effectSettingsBtn = h('button', {
         class: 'quick-value quick-text-settings-btn',
@@ -11862,16 +12057,26 @@ export class App {
       effectSettingsBtn.addEventListener('click', () => {
         const mode = lyricsLumiereMode();
         if (mode === 'off') return;
-        this.closeQuick();
         const open =
-          mode === 'huayu' ? openHuayuSettingsSheet
+          mode === 'shijian' ? openShijianSettingsSheet
+            : mode === 'textbeta' ? openAnimationSettings
+            : mode === 'huayu' ? openHuayuSettingsSheet
             : mode === 'wenflash' ? openWenflashSettingsSheet : mode === 'overlap' ? openOverlapSettingsSheet
             : mode === 'flow' ? openFlowSettingsSheet : mode === 'text'
               ? openTextSettingsSheet
               : mode === 'room'
                 ? openRoomSettingsSheet
                 : openVinylSettingsSheet;
-        window.setTimeout(() => open(), 140);
+        // 动画工作台会铺满整窗，必须先收起快捷面板；其余效果是居中弹层，
+        // 让快捷面板留在下面，关掉弹层就回到刚才那一页，不用再点一次快捷设置。
+        if (mode === 'textbeta') {
+          this.closeQuick();
+          // 工作台铺满整窗，进入前必须让位；关掉后回到刚才的快捷页签，
+          // 不再把用户丢回歌词页重新点一遍快捷设置。
+          window.setTimeout(() => openAnimationSettings(() => this.openQuick()), 140);
+        } else {
+          open();
+        }
       });
       const effectSettingsHint = h('span', { class: 'quick-cell-hint', text: '' });
       const effectSettingsCell = h(
@@ -11885,6 +12090,7 @@ export class App {
         ),
         effectSettingsHint,
       );
+      effectSettingsCell.dataset.guide = 'quick-effect-settings';
       const paintEffectSettingsCell = (): void => {
         const mode = lyricsLumiereMode();
         const meta = EFFECT_SETTINGS_META[mode];
@@ -11963,7 +12169,10 @@ export class App {
         effectThumb.style.bottom = 'auto';
         effectThumb.style.transform = `translateX(${active.offsetLeft}px)`;
       };
-      const effectControl = h('div', { class: 'quick-seg-slider quick-effect-seg' }, effectThumb, ...effectBtns);
+      const effectControl = h('div', {
+        class: 'quick-seg-slider quick-effect-seg',
+        'data-guide': 'quick-effect-modes',
+      }, effectThumb, ...effectBtns);
       paintEffectMode();
       syncEffectSettingsCell();
       window.requestAnimationFrame(() => paintEffectMode());
@@ -12585,7 +12794,7 @@ export class App {
     });
   }
 
-  private setQuickTab(key: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download'): void {
+  private setQuickTab(key: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download'): void {
     const body = this.quickBody;
     const before = body ? body.offsetHeight : 0;
     const beforeWidth = this.quickPanelEl ? this.quickPanelEl.getBoundingClientRect().width : 0;
@@ -12965,9 +13174,43 @@ export class App {
     button.append(icon(liked ? 'heartFill' : 'heart', 16));
   }
 
+  /** 快捷设置是常用项的快捷入口，完整选项仍在设置弹窗；给出稳定的“去完整设置”路径。 */
+  private quickSettingsPane(): string {
+    switch (this.quickTab) {
+      case 'play':
+        return 'playback';
+      case 'sound':
+        return 'sound';
+      case 'preview':
+        return 'preview';
+      case 'transition':
+        return 'transition';
+      case 'airplay':
+        return 'systemAudio';
+      case 'download':
+        return 'downloads';
+      case 'cover':
+      case 'bgLyrics':
+        // 这两页一个管页面背景、一个管歌词页背景，完整选项都在「动态壁纸」。
+        return 'wallpaper';
+      case 'lyrics':
+      case 'animation':
+      default:
+        return 'appearance';
+    }
+  }
+
+  private openQuickSettings(): void {
+    const pane = this.quickSettingsPane();
+    // 设置弹层在快捷面板之上；不关快捷面板，关掉设置就回到刚才那一页，
+    // 和「效果设置」保持同一条返回路径。
+    this.openSettingsSheet(pane);
+  }
+
   private openQuick(): void {
     if (this.quickPanelOpen) return;
     this.quickPanelOpen = true;
+    document.querySelector('.page-tip')?.remove();
     primeLyrics(playerState().track);
     this.paintQuickMode(playerState().mode);
     // 收起动画还没播完就又被点开：先取消收尾逻辑，再重新播展开动画
@@ -12980,8 +13223,9 @@ export class App {
   private closeQuick(): void {
     if (!this.quickPanelOpen) return;
     this.quickPanelOpen = false;
-    // 收起时立刻停止「下载」页的刷新（不依赖内容是否已被清空）。
+    // 收起时立刻停止「下载」页与「投送」页的后台刷新/扫描。
     this.downloadQuickView?.deactivate();
+    this.deactivateAirplayQuick();
     const panel = this.quickPanelEl;
     const root = this.quickRoot;
     let timer = 0;
@@ -13311,13 +13555,20 @@ export class App {
     const visible = state.track !== null && upcoming !== null;
     this.upnextRoot.classList.toggle('is-hidden', !visible);
     if (!visible || upcoming === null) {
+      this.upNextKey = '';
       this.closeUpNext();
       this.syncUpNextTransition(state);
       return;
     }
-    this.upnextCover.src = onlineArtwork(upcoming, 120);
-    this.upnextTitle.textContent = upcoming.title;
-    this.upnextArtist.textContent = upcoming.artist || '未知歌手';
+    // 同一首下一曲不要在每次 player tick 都重设封面/文字：src 重设会重新解码，
+    // textContent 重设会重建文本节点，卡片页上每次都是一次样式失效。
+    const nextKey = `${upcoming.source}:${upcoming.id}|${upcoming.title}|${upcoming.artist || ''}|${onlineArtwork(upcoming, 120)}`;
+    if (nextKey !== this.upNextKey) {
+      this.upNextKey = nextKey;
+      this.upnextCover.src = onlineArtwork(upcoming, 120);
+      this.upnextTitle.textContent = upcoming.title;
+      this.upnextArtist.textContent = upcoming.artist || '未知歌手';
+    }
     this.syncUpNextTransition(state);
     if (this.upnextOpen) this.renderUpNextList();
   }
@@ -13388,6 +13639,10 @@ export class App {
   }
 
   private paintModeBtn(mode: PlayerState['mode']): void {
+    // syncPlayer 每帧都会调到这里；模式没变时不要重建 SVG 和 class。
+    const modeKey = `${mode}:${this.smartMixActive}`;
+    if (modeKey === this.pbModeKey) return;
+    this.pbModeKey = modeKey;
     this.pbModeBtn.textContent = '';
     if (this.smartMixActive) {
       this.pbModeBtn.append(icon('smartmix', 17));
@@ -13423,44 +13678,7 @@ export class App {
   }
 
   /** 模型下载状态 → 进度卡（网速做 0.35 权重的指数平滑，数字不至于乱跳）。 */
-  private updateModelDownload(status: StemModelStatus): void {
-    const dock = this.progressDock();
-    const total = status.total ?? 0;
-    const bytes = status.bytes ?? 0;
-    const now = performance.now();
-    if (status.state === 'downloading' && this.modelDlBytes >= 0 && now - this.modelDlAt >= 120 && total > 0) {
-      const instant = Math.max(0, ((bytes - this.modelDlBytes) * 1000) / (now - this.modelDlAt));
-      this.modelDlSpeed = this.modelDlSpeed > 0 ? this.modelDlSpeed * 0.65 + instant * 0.35 : instant;
-    }
-    if (status.state !== 'downloading') this.modelDlSpeed = 0;
-    this.modelDlBytes = bytes;
-    this.modelDlAt = now;
 
-    if (status.state === 'failed') {
-      dock.fail('model', '下载失败');
-      return;
-    }
-    const ratio = total > 0 ? Math.min(1, bytes / total) : status.state === 'ready' ? 1 : null;
-    dock.setTask({
-      id: 'model',
-      title: '人声分离模型',
-      stage:
-        status.state === 'verifying'
-          ? '校验中'
-          : status.state === 'ready'
-            ? '已就绪'
-            : status.state === 'downloading'
-              ? total > 0
-                ? `下载中 · ${formatMib(total)}`
-                : '下载中'
-              : '准备中',
-      meta: status.state === 'downloading' && this.modelDlSpeed > 0 ? `${formatMib(this.modelDlSpeed)}/s` : '',
-      detail: total > 0 ? `${formatMib(bytes)} / ${formatMib(total)}` : '',
-      ratio,
-    });
-  }
-
-  /** 分离窗口事件：记下正在算的窗口，120 ms 的 tick 负责把「已用时间/约 7 s」画成进度。 */
   private onStemWindowEvent(phase: 'start' | 'done' | 'fail', windowIndex: number): void {
     window.clearTimeout(this.stemProgressTimer);
     if (phase === 'start') {
@@ -13631,6 +13849,43 @@ export class App {
     void this.refreshStemPlayback(true);
   }
 
+  private updateModelDownload(status: StemModelStatus): void {
+    const dock = this.progressDock();
+    const total = status.total ?? 0;
+    const bytes = status.bytes ?? 0;
+    const now = performance.now();
+    if (status.state === 'downloading' && this.modelDlBytes >= 0 && now - this.modelDlAt >= 120 && total > 0) {
+      const instant = Math.max(0, ((bytes - this.modelDlBytes) * 1000) / (now - this.modelDlAt));
+      this.modelDlSpeed = this.modelDlSpeed > 0 ? this.modelDlSpeed * 0.65 + instant * 0.35 : instant;
+    }
+    if (status.state !== 'downloading') this.modelDlSpeed = 0;
+    this.modelDlBytes = bytes;
+    this.modelDlAt = now;
+
+    if (status.state === 'failed') {
+      dock.fail('model', '下载失败');
+      return;
+    }
+    const ratio = total > 0 ? Math.min(1, bytes / total) : status.state === 'ready' ? 1 : null;
+    dock.setTask({
+      id: 'model',
+      title: '人声分离模型',
+      stage:
+        status.state === 'verifying'
+          ? '校验中'
+          : status.state === 'ready'
+            ? '已就绪'
+            : status.state === 'downloading'
+              ? total > 0
+                ? `下载中 · ${formatMib(total)}`
+                : '下载中'
+              : '准备中',
+      meta: status.state === 'downloading' && this.modelDlSpeed > 0 ? `${formatMib(this.modelDlSpeed)}/s` : '',
+      detail: total > 0 ? `${formatMib(bytes)} / ${formatMib(total)}` : '',
+      ratio,
+    });
+  }
+
   private updateStemButton(): void {
     const btn = this.pbStemBtn;
     if (!btn) return;
@@ -13658,24 +13913,55 @@ export class App {
 
   /**
    * 提前预热：进阶过渡一旦开始才去分离就晚了（一窗约 7 s）。
-   * 这里在播放过程中就一直把「当前窗 + 后 3 窗」排进宿主队列，
-   * 同时把队列里的下一首按 0 s 预排一窗——用户切歌前它就绪。
+   *
+   * 2026-12-07 维护者反馈「进推荐式界面用一会，整机鼠标开始拖」。实测本方法每 12 s
+   * 就把「当前曲 + 后 3 窗 + 下一首 2 窗」共 5 条 /api/stems 排进宿主队列，宿主在
+   * 老调度策略下用 12 条 ABOVE_NORMAL 热线程连续分离，系统 CPU 常驻 55%、输入被挤住。
+   *
+   * 改成「只在真的要换手之前预热」：
+   *   - 只剩 ≤ 45 s 才开始（进阶过渡在曲尾 8~12 s 才起，5 条窗口有这个时间算完）；
+   *   - 页面不可见时不预热（后台/最小化时没有换手可看）；
+   *   - 正在播放才预热（暂停时把队列塞满纯属白烧 CPU）；
+   *   - 同一窗 90 s 内只排一次：宿主单 worker，第一次还在算的时候再排只会拿到 503
+   *     （日志里 150 s 内 14 次 /api/stems、一半是 busy），排队重试除了加压什么都不加。
    */
   private warmAdvancedStems(): void {
     try {
       // 只有旧的分轨路径需要预热；v2 零分轨，切到 v2 时不该再花 CPU 去分离。
       if (!wantsStemSwap(readMixTransitionMode())) return;
+      if (document.visibilityState !== 'visible') return;
       const state = playerState();
+      if (!state.playing) return;
       const element = activeAudioElement();
       const track = state.track;
-      if (track) {
-        prefetchStemWindows(track, element ? element.currentTime : state.positionMs / 1000, 3);
-      }
+      if (!track) return;
+      const duration = state.durationMs;
+      const remainingMs = duration > 0 ? duration - state.positionMs : 0;
+      if (duration > 0 && remainingMs > 45_000) return;
+      const positionSec = element ? element.currentTime : state.positionMs / 1000;
+      this.warmStemOnce(track, positionSec, 2);
       const next = state.queue[state.index + 1];
-      if (next && next.id !== track?.id) prefetchStemWindows(next, 0, 2);
+      if (next && next.id !== track.id) this.warmStemOnce(next, 0, 1);
     } catch {
       // 预热是尽力而为：失败不能影响播放。
     }
+  }
+
+  /** 同一 (曲目, 起始窗) 在 90 s 内只让宿主排一次队；跨越到下一个 30 s 窗才算新窗口。 */
+  private warmStemOnce(track: OnlineTrack, positionSec: number, ahead: number): void {
+    const now = Date.now();
+    const base = Math.floor((Number.isFinite(positionSec) ? positionSec : 0) / 30);
+    const key = `${track.id}|${base}`;
+    const last = this.stemWarmAt.get(key) ?? 0;
+    if (now - last < 90_000) return;
+    // 顺手清掉过期条目，避免长时间播放后这张表无限长大。
+    if (this.stemWarmAt.size > 64) {
+      for (const [k, at] of this.stemWarmAt) {
+        if (now - at > 600_000) this.stemWarmAt.delete(k);
+      }
+    }
+    this.stemWarmAt.set(key, now);
+    prefetchStemWindows(track, positionSec, ahead);
   }
 
   private async refreshStemPlayback(force = false): Promise<void> {
@@ -13743,7 +14029,6 @@ export class App {
     }
   }
 
-  /** 同步歌词页右上角收起按钮的显隐，让它跟底部整组控件一起进退。 */
   private setLyricsChromeHidden(hidden: boolean): void {
     this.lyrics?.root.classList.toggle('is-chrome-hidden', hidden);
   }
@@ -13764,6 +14049,8 @@ export class App {
   /** 只在「歌词页开着 + 非默认歌词效果 + 有歌」时安排整组底部控件空闲隐藏。 */
   private schedulePlayerbarAutoHide(): void {
     if (!this.playerbarWrap) return;
+    // 导览正指着播放条时别把它收走。
+    if (document.querySelector('.guide-layer')) return;
     if (this.playerbarAutoHideTimer) {
       window.clearTimeout(this.playerbarAutoHideTimer);
       this.playerbarAutoHideTimer = 0;
@@ -13810,14 +14097,22 @@ export class App {
       this.pbSource.textContent = '';
       this.pbPlayBtn.textContent = '';
       this.pbPlayBtn.append(icon('play', 20));
-      this.pbFill.style.width = '0%';
-      this.pbCur.textContent = '00:00';
-      this.pbDur.textContent = '00:00';
+      this.pbFill.style.transform = 'scaleX(0)';
+      this.pbLoaded.style.transform = 'scaleX(0)';
+      this.pbFillRatio = 0;
+      this.pbLoadedRatio = 0;
+      this.pbLoadedPct = -1;
+      this.pbTrackEl.title = '点击或拖动跳转';
+      this.pbCurText = '00:00';
+      this.pbDurText = '00:00';
+      this.pbCur.textContent = this.pbCurText;
+      this.pbDur.textContent = this.pbDurText;
       this.pbMiniTime.textContent = '0:00 / 0:00';
       this.pbMiniNext.textContent = '';
       this.pbMiniNext.classList.add('is-empty');
       this.pbClimaxKey = '';
       this.pbClimaxRange = null;
+      this.pbMarksKey = '';
       this.paintProgressMarks(null);
       this.pbLikeBtn.textContent = '';
       this.pbLikeBtn.append(icon('heart'));
@@ -13882,10 +14177,39 @@ export class App {
       this.pbPlayBtn.replaceChildren(icon(state.playing ? 'pause' : 'play', 20));
     }
     const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
-    this.pbFill.style.width = `${(ratio * 100).toFixed(2)}%`;
+    // 用 transform 而不是 width：进度每帧都在走，改 width 会让整个播放条参与排版，
+    // 卡片页有几百张图时会把主线程拖死。scaleX 只走合成。
+    // 0.1% 的粒度对 300px 进度条不到 0.3px，不必每帧写 style：
+    // 卡片页有 5000+ 节点时，每帧一次 style 失效就是一次全页样式重算。
+    const fillRatio = Math.round(ratio * 1000) / 1000;
+    if (fillRatio !== this.pbFillRatio) {
+      this.pbFillRatio = fillRatio;
+      this.pbFill.style.transform = `scaleX(${fillRatio})`;
+    }
+    // 加载底色：已缓冲到的位置；比播放进度短就说明网络/读取跟不上。
+    const loadedRatio =
+      state.durationMs > 0 ? Math.min(1, Math.max(0, state.loadedMs / state.durationMs)) : 0;
+    const loadedFill = Math.round(loadedRatio * 1000) / 1000;
+    if (loadedFill !== this.pbLoadedRatio) {
+      this.pbLoadedRatio = loadedFill;
+      this.pbLoaded.style.transform = `scaleX(${loadedFill})`;
+    }
+    const loadedPct = Math.round(loadedRatio * 100);
+    if (loadedPct !== this.pbLoadedPct) {
+      this.pbLoadedPct = loadedPct;
+      this.pbTrackEl.title = `点击或拖动跳转 · 已加载 ${loadedPct}%`;
+    }
     this.paintProgressMarks(state);
-    this.pbCur.textContent = fmtTime(state.positionMs);
-    this.pbDur.textContent = fmtTime(state.durationMs);
+    const curText = fmtTime(state.positionMs);
+    if (curText !== this.pbCurText) {
+      this.pbCurText = curText;
+      this.pbCur.textContent = curText;
+    }
+    const durText = fmtTime(state.durationMs);
+    if (durText !== this.pbDurText) {
+      this.pbDurText = durText;
+      this.pbDur.textContent = durText;
+    }
     this.paintMiniMeta(state);
     if (trackChanged || this.pbLikeBtn.classList.contains('is-liked') !== state.liked) {
       this.pbLikeBtn.replaceChildren(icon(state.liked ? 'heartFill' : 'heart'));
@@ -14524,6 +14848,20 @@ export class App {
       debug.fadeStartPosMs > 0 &&
       debug.fadeMs > 0 &&
       debug.fadeStartPosMs < duration;
+    const climax = ready ? this.pbClimaxRange : null;
+    const loop = ready ? getBarLoop() : null;
+    const cues = ready ? getHotCues() : [];
+    // 这些标记只随「曲目/分析/循环/热 cue」变，不随播放位置变；逐帧重写 style
+    // 会让整个播放条反复失效，卡片页几百张图时就是鼠标延迟的来源。
+    const marksKey = [
+      ready, duration,
+      mergeable, debug.fadeStartPosMs, debug.fadeMs,
+      climax?.from ?? -1, climax?.to ?? -1,
+      loop?.startMs ?? -1, loop?.endMs ?? -1,
+      ...cues,
+    ].join('|');
+    if (marksKey === this.pbMarksKey) return;
+    this.pbMarksKey = marksKey;
     this.pbMergeMark.classList.toggle('is-off', !mergeable);
     if (mergeable) {
       const from = debug.fadeStartPosMs / duration;
@@ -14531,7 +14869,6 @@ export class App {
       this.pbMergeMark.style.left = `${(from * 100).toFixed(2)}%`;
       this.pbMergeMark.style.width = `${Math.max(0.5, (to - from) * 100).toFixed(2)}%`;
     }
-    const climax = ready ? this.pbClimaxRange : null;
     const showClimax = Boolean(climax) && climax!.from >= 0 && climax!.from < duration;
     this.pbClimaxBand.classList.toggle('is-off', !showClimax);
     this.pbClimaxMark.classList.toggle('is-off', !showClimax);
@@ -14542,7 +14879,6 @@ export class App {
       this.pbClimaxBand.style.width = `${Math.max(0.6, (to - from) * 100).toFixed(2)}%`;
       this.pbClimaxMark.style.left = `${(from * 100).toFixed(2)}%`;
     }
-    const loop = ready ? getBarLoop() : null;
     const showLoop = Boolean(loop) && loop!.endMs > loop!.startMs;
     this.pbLoopBand.classList.toggle('is-off', !showLoop);
     if (showLoop && loop) {
@@ -14551,7 +14887,6 @@ export class App {
       this.pbLoopBand.style.left = `${(from * 100).toFixed(2)}%`;
       this.pbLoopBand.style.width = `${Math.max(0.6, (to - from) * 100).toFixed(2)}%`;
     }
-    const cues = ready ? getHotCues() : [];
     this.pbCueMarks.forEach((mark, slot) => {
       const ms = cues[slot] ?? -1;
       const show = ready && ms >= 0 && ms < duration;
@@ -14660,6 +14995,7 @@ export class App {
 
   private openLyrics(): void {
     this.closeUpNext();
+    if (this.quickPanelOpen) this.closeQuick();
     this.closeSearchDock();
     this.navBefore();
     if (this.lyrics) return;
@@ -14687,6 +15023,7 @@ export class App {
     syncPageWallpaperClass();
     this.wallShortcuts?.classList.remove('is-visible');
     view.bindSeek();
+    window.setTimeout(() => guidePageEntered('lyrics'), 900);
   }
 
   private closeLyrics(): void {

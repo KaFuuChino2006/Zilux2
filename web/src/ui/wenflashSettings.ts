@@ -7,7 +7,7 @@ export type WenflashBackdropMode = 'cover' | 'custom' | 'black' | 'white';
 export type WenflashLyrics = 'whole' | 'split' | 'mixed';
 export type WenflashArrangement = 'horizontal' | 'vertical' | 'mixed' | 'graphic';
 export type WenflashGraphicShape = 'ring' | 'wave' | 'burst';
-export type WenflashLinePlacement = 'follow' | 'direction' | 'random';
+export type WenflashLinePlacement = 'follow' | 'direction' | 'random' | 'shuffle' | 'timed-direction';
 export type WenflashLineDirection = 'south' | 'southeast' | 'east' | 'northeast'
   | 'north' | 'northwest' | 'west' | 'southwest';
 export type WenflashLineDirectionMode = 'fixed' | 'rotate' | 'random';
@@ -55,6 +55,7 @@ export interface WenflashSettings {
   renderFps: number;
   /** 上一句从开始散开到完全消失的时长；文闪独立于重合。 */
   exitSeconds: number;
+  exitOrder: 'together' | 'sequential' | 'random' | 'shuffle';
   /** How the overlap's per-glyph entrance is combined with the wenflash size ramp. */
   entryStyle: WenflashEntryStyle;
   /** Seconds to wait after a glyph starts before its size ramp begins. */
@@ -109,6 +110,12 @@ export interface WenflashSettings {
   lineDirection: WenflashLineDirection;
   /** How the 8-way direction evolves: fixed, rotate 45° per line, or seeded random per line. */
   lineDirectionMode: WenflashLineDirectionMode;
+  /** `shuffle`: seconds a direction-chain span lasts, randomly picked between min and max. */
+  lineShuffleDirMin: number;
+  lineShuffleDirMax: number;
+  /** `shuffle`: seconds a random-screen span lasts, randomly picked between min and max. */
+  lineShuffleRandMin: number;
+  lineShuffleRandMax: number;
   /** Seconds after the whole shot has landed before its sung blur starts. */
   blurDelay: number;
   /** Sung blur strength in percent of the font-derived maximum; 0 turns it off. */
@@ -146,6 +153,7 @@ export interface WenflashSettings {
   invertFlashDark: number;
   /** Persistent offset plates behind each glyph; 0 keeps a single plate. */
   ghostLayers: number;
+  ghostChance: number;
   /** Offset between successive plates, in pixels. */
   ghostOffset: number;
   /** Opacity of each plate, in percent. */
@@ -318,6 +326,7 @@ export const defaultWenflashSettings = (): WenflashSettings => ({
   cameraSteps: 0,
   renderFps: 0,
   exitSeconds: 0.8,
+  exitOrder: 'together',
   entryStyle: 'both',
   entryDelay: 0.1,
   entryZoom: 1,
@@ -346,6 +355,10 @@ export const defaultWenflashSettings = (): WenflashSettings => ({
   linePlacement: 'follow',
   lineDirection: 'northeast',
   lineDirectionMode: 'random',
+  lineShuffleDirMin: 3,
+  lineShuffleDirMax: 6,
+  lineShuffleRandMin: 3,
+  lineShuffleRandMax: 6,
   blurDelay: 0.8,
   blurAmount: 73,
   glowStrength: 91,
@@ -368,6 +381,7 @@ export const defaultWenflashSettings = (): WenflashSettings => ({
   invertFlashWindow: 0.2,
   invertFlashDark: 45,
   ghostLayers: 4,
+  ghostChance: 50,
   ghostOffset: 9,
   ghostAlpha: 26,
   glyphDecor: true,
@@ -487,6 +501,7 @@ function readSettings(): WenflashSettings {
       cameraZoomOverlap: readNumber(value?.cameraZoomOverlap, fallback.cameraZoomOverlap, 0, 2),
       cameraSteps: readInt(value?.cameraSteps, fallback.cameraSteps, 0, 24),
       renderFps: readInt(value?.renderFps, fallback.renderFps, 0, 30),
+      exitOrder: value?.exitOrder === 'sequential' || value?.exitOrder === 'random' || value?.exitOrder === 'shuffle' ? value.exitOrder : 'together',
       exitSeconds: readNumber(value?.exitSeconds, fallback.exitSeconds, 0, 5),
       entryStyle: value?.entryStyle === 'wenflash' ? 'wenflash'
         : value?.entryStyle === 'overlap' ? 'overlap' : 'both',
@@ -520,11 +535,23 @@ function readSettings(): WenflashSettings {
           : value?.arrangement === 'graphic' ? 'graphic' : 'horizontal',
       graphicShape: value?.graphicShape === 'wave' ? 'wave'
         : value?.graphicShape === 'burst' ? 'burst' : 'ring',
-      linePlacement: value?.linePlacement === 'random' ? 'random'
-        : value?.linePlacement === 'direction' ? 'direction' : 'follow',
+      linePlacement: value?.linePlacement === 'timed-direction' ? 'timed-direction'
+        : value?.linePlacement === 'shuffle' ? 'shuffle'
+        : value?.linePlacement === 'random' ? 'random'
+          : value?.linePlacement === 'direction' ? 'direction' : 'follow',
       lineDirection: readLineDirection(value?.lineDirection),
       lineDirectionMode: value?.lineDirectionMode === 'rotate' ? 'rotate'
         : value?.lineDirectionMode === 'random' ? 'random' : 'fixed',
+      lineShuffleDirMin: readNumber(value?.lineShuffleDirMin, fallback.lineShuffleDirMin, 0.5, 20),
+      lineShuffleDirMax: Math.max(
+        readNumber(value?.lineShuffleDirMin, fallback.lineShuffleDirMin, 0.5, 20),
+        readNumber(value?.lineShuffleDirMax, fallback.lineShuffleDirMax, 0.5, 20),
+      ),
+      lineShuffleRandMin: readNumber(value?.lineShuffleRandMin, fallback.lineShuffleRandMin, 0.5, 20),
+      lineShuffleRandMax: Math.max(
+        readNumber(value?.lineShuffleRandMin, fallback.lineShuffleRandMin, 0.5, 20),
+        readNumber(value?.lineShuffleRandMax, fallback.lineShuffleRandMax, 0.5, 20),
+      ),
       blurDelay: readNumber(value?.blurDelay, fallback.blurDelay, 0, 8),
       blurAmount: readNumber(value?.blurAmount, fallback.blurAmount, 0, 100),
       glowStrength: readNumber(value?.glowStrength, fallback.glowStrength, 0, 200),
@@ -551,6 +578,7 @@ function readSettings(): WenflashSettings {
       invertFlashCount: Math.round(readNumber(value?.invertFlashCount, fallback.invertFlashCount, 1, 8)),
       invertFlashWindow: readNumber(value?.invertFlashWindow, fallback.invertFlashWindow, 0.05, 2),
       invertFlashDark: readNumber(value?.invertFlashDark, fallback.invertFlashDark, 0, 100),
+      ghostChance: readNumber(value?.ghostChance, fallback.ghostChance, 0, 100),
       ghostLayers: Math.round(readNumber(value?.ghostLayers, fallback.ghostLayers, 0, 4)),
       ghostOffset: readNumber(value?.ghostOffset, fallback.ghostOffset, 0, 40),
       ghostAlpha: readNumber(value?.ghostAlpha, fallback.ghostAlpha, 0, 100),
@@ -662,12 +690,17 @@ function apply(value: WenflashSettings) {
     || settings.linePlacement !== value.linePlacement
     || settings.lineDirection !== value.lineDirection
     || settings.lineDirectionMode !== value.lineDirectionMode
+    || settings.lineShuffleDirMin !== value.lineShuffleDirMin
+    || settings.lineShuffleDirMax !== value.lineShuffleDirMax
+    || settings.lineShuffleRandMin !== value.lineShuffleRandMin
+    || settings.lineShuffleRandMax !== value.lineShuffleRandMax
     || settings.textColorMode !== value.textColorMode
     || settings.textColor !== value.textColor
     || settings.textColorChance !== value.textColorChance
     || settings.textColorCount !== value.textColorCount
     || settings.invertDark !== value.invertDark
     || settings.invertLight !== value.invertLight
+    || settings.ghostChance !== value.ghostChance
     || settings.ghostLayers !== value.ghostLayers
     || settings.backdropMode !== value.backdropMode
     || settings.backdropColor !== value.backdropColor
@@ -710,6 +743,20 @@ export function wenflashLineDirection(): WenflashLineDirection {
 }
 export function wenflashLineDirectionMode(): WenflashLineDirectionMode {
   return settings.lineDirectionMode;
+}
+/** 随机切换档的时长范围（秒）：方向链一段、画面随机一段各自随机取时长，到点就换另一种。 */
+export function wenflashLineShuffleRanges(): {
+  direction: {min: number; max: number};
+  random: {min: number; max: number};
+} {
+  const pair = (minValue: number, maxValue: number) => {
+    const min = Math.max(0.5, Math.min(20, minValue));
+    return {min, max: Math.max(min, Math.min(20, maxValue))};
+  };
+  return {
+    direction: pair(settings.lineShuffleDirMin, settings.lineShuffleDirMax),
+    random: pair(settings.lineShuffleRandMin, settings.lineShuffleRandMax),
+  };
 }
 export function wenflashEntryStyle(): WenflashEntryStyle {
   return settings.entryStyle;
@@ -819,6 +866,9 @@ export function wenflashInvertFlashWindow(): number {
 }
 export function wenflashInvertFlashDark(): number {
   return Math.max(0, Math.min(1, settings.invertFlashDark / 100));
+}
+export function wenflashGhostChance(): number {
+  return unit(settings.ghostChance / 100);
 }
 export function wenflashGhostLayers(): number {
   return Math.round(settings.ghostLayers);
@@ -1097,6 +1147,9 @@ export function wenflashCameraZoomOverlap(): number {
   return settings.cameraZoomOverlap;
 }
 /** 文闪上一句散开退场的时长，独立于重合的 exitSeconds。 */
+export function wenflashExitOrder(): WenflashSettings['exitOrder'] {
+  return settings.exitOrder;
+}
 export function wenflashExitSeconds(): number {
   return settings.exitSeconds;
 }
@@ -1130,5 +1183,22 @@ export function currentWenflashSettings() {
   return {...settings, curve: [...settings.curve], cameraCurve: [...settings.cameraCurve], cameraZoomCurve: [...settings.cameraZoomCurve]};
 }
 export function previewWenflashSettings(value: typeof settings) { apply(value); }
-export function saveWenflashSettings() { localStorage.setItem(key, JSON.stringify(settings)); }
+
+/** Run one preview render against a draft without touching the live stage's settings. */
+export function withWenflashSettings<T>(value: typeof settings, run: () => T): T {
+  const previous = settings;
+  settings = {...value, curve: [...value.curve], cameraCurve: [...value.cameraCurve], cameraZoomCurve: [...value.cameraZoomCurve]};
+  revision += 1;
+  try {
+    return run();
+  } finally {
+    settings = previous;
+  }
+}
+
+export function saveWenflashSettings(value: typeof settings = settings) {
+  const next = {...value, curve: [...value.curve], cameraCurve: [...value.cameraCurve], cameraZoomCurve: [...value.cameraZoomCurve]};
+  localStorage.setItem(key, JSON.stringify(next));
+  apply(next);
+}
 export function restoreWenflashSettings() { apply(readSettings()); }

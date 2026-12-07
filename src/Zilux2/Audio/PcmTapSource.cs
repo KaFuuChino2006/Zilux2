@@ -14,7 +14,7 @@ namespace Zilux2.Audio;
 /// </summary>
 internal sealed class PcmTapSource : IAirPlayAudioSource
 {
-    private const int MaxBufferedMilliseconds = 260;
+    private const int MaxBufferedMilliseconds = 800;
 
     private readonly object _sync = new();
     private readonly Queue<float> _queue = new();
@@ -22,6 +22,19 @@ internal sealed class PcmTapSource : IAirPlayAudioSource
     private int _channels = 2;
     private long _pushedSamples;
     private long _droppedSamples;
+    private long _lastPushTicks;
+    private long _maxPushGapTicks;
+    private long _pushCount;
+
+    /// <summary>Blocks accepted since the last <see cref="ResetPushStats"/>.</summary>
+    public long PushCount => Interlocked.Read(ref _pushCount);
+
+    /// <summary>Longest gap between two pushes since the last reset, in milliseconds.</summary>
+    public double MaxPushGapMilliseconds =>
+        Interlocked.Read(ref _maxPushGapTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>Restarts gap measurement so each reported second stands alone.</summary>
+    public void ResetPushStats() => Interlocked.Exchange(ref _maxPushGapTicks, 0);
 
     public int SampleRate
     {
@@ -72,6 +85,20 @@ internal sealed class PcmTapSource : IAirPlayAudioSource
     /// <summary>Queues interleaved float samples; the oldest audio is dropped on overrun.</summary>
     public void Push(ReadOnlySpan<float> samples)
     {
+
+        var nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        var lastTicks = Interlocked.Read(ref _lastPushTicks);
+        if (lastTicks != 0)
+        {
+            var gap = nowTicks - lastTicks;
+            if (gap > Interlocked.Read(ref _maxPushGapTicks))
+            {
+                Interlocked.Exchange(ref _maxPushGapTicks, gap);
+            }
+        }
+
+        Interlocked.Exchange(ref _lastPushTicks, nowTicks);
+        Interlocked.Increment(ref _pushCount);
         if (samples.IsEmpty)
         {
             return;

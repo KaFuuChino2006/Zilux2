@@ -1,4 +1,4 @@
-﻿<Window x:Class="Zilux2.SystemAudioOsdWindow"
+<Window x:Class="Zilux2.SystemAudioOsdWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Zilux2 系统音频"
@@ -37,7 +37,7 @@
                     Width="452"
                     Height="46"
                     CornerRadius="23"
-                    Background="#F7F4EC"
+                    Background="#FFFFFF"
                     BorderBrush="Transparent"
                     BorderThickness="0"
                     SizeChanged="OnShellSizeChanged" />

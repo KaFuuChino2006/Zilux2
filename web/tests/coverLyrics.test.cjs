@@ -69,8 +69,8 @@ test('封面歌词：正在唱那句按词连续流动亮起（相邻词共用�
   assert.match(cover, /private syncFill\(positionMs: number\): void/, '流动亮起要有独立方法');
   assert.match(cover, /this\.syncFill\(position\);/, '每帧同步填充进度');
   assert.match(cover, /this\.sweeps\.get\(this\.activeSlot\)/, '扫光按词记录起止时间');
-  assert.match(cover, /word\.classList\.toggle\('is-lifted', positionMs >= from\)/, '唱到哪个词，哪个词抬起来');
-  assert.match(cover, /const value = \(100 \* progress\)\.toFixed\(2\) \+ '%';/, '每个词只有一个百分比');
+  assert.match(cover, /const lifted = positionMs >= from;[\s\S]{0,180}word\.classList\.toggle\('is-lifted', lifted\)/, '唱到哪个词，哪个词抬起来；状态没变不重写');
+  assert.match(cover, /const value = \(100 \* progress\)\.toFixed\(1\) \+ '%';/, '每个词只有一个百分比（0.1% 精度足够）');
   assert.match(cover, /if \(word\.style\.getPropertyValue\('--fx-lyric-fill'\) !== value\) word\.style\.setProperty\('--fx-lyric-fill', value\);/, '值没变就不写样式，省掉无谓的重绘');
   assert.match(cover, /const boundary = 2 \* left\.speed \* right\.speed \/ \(left\.speed \+ right\.speed\);/, '相邻词按调和平均速度接上，扫光不断档');
   assert.match(cover, /left\.exit = boundary \/ left\.speed;/, '前一个词按边界速度收尾');

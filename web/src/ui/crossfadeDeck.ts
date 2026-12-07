@@ -52,6 +52,9 @@ import { trackRate, wrapBeatError } from '../core/beatPll';
 import { buildTimeline } from './transitionTimeline';
 import {
   isAutomixV2,
+  MIX_TRANSITION_HINTS,
+  MIX_TRANSITION_LABELS,
+  MIX_TRANSITION_UI_ORDER,
   readMixTransitionEngine,
   readMixTransitionMode,
   readMixTransitionTemplate,
@@ -491,6 +494,30 @@ function normalizeAlignment(value: unknown): CrossfadeAlignment {
     : DEFAULT_SETTINGS.alignment;
 }
 
+/**
+ * 两套引擎各自的设置桶。
+ *
+ * 维护者要的是「进阶和标准是两套独立的过渡，设置不共用，切换谁就显示谁的设置」。
+ * 所以可调项存进 `per.standard` / `per.v2`，全局项（开关、预告）留在顶层；
+ * 老版本只有扁平的顶层字段，读取时先铺顶层再叠当前桶，桶里没有就自然沿用旧值。
+ *
+ * auto 归到 v2 桶：自动档在绝大多数曲对上都走 v2，把编辑写进 v2 才符合「改了就生效」。
+ */
+export type CrossfadeEngineKey = 'standard' | 'v2';
+
+export function crossfadeEngineKey(): CrossfadeEngineKey {
+  return effectiveMode() === 'standard' ? 'standard' : 'v2';
+}
+
+/** 当前引擎桶里显式存过的键（用于面板判断「这组设置属于谁」）。 */
+function readEngineBucket(record: Record<string, unknown>): Record<string, unknown> {
+  const per = record.per;
+  if (typeof per !== 'object' || per === null) return record;
+  const entry = (per as Record<string, unknown>)[crossfadeEngineKey()];
+  if (typeof entry !== 'object' || entry === null) return record;
+  return { ...record, ...(entry as Record<string, unknown>) };
+}
+
 /** 读取无缝衔接设置；坏值 / 无值一律回退默认（开启 + auto + 自动风格 + 两者兼顾）。 */
 export function readCrossfadeSettings(): CrossfadeSettings {
   try {
@@ -498,7 +525,7 @@ export function readCrossfadeSettings(): CrossfadeSettings {
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null) return { ...DEFAULT_SETTINGS };
-    const record = parsed as Record<string, unknown>;
+    const record = readEngineBucket(parsed as Record<string, unknown>);
     const length = readLengthSettings(record);
     return {
       enabled: typeof record.enabled === 'boolean' ? record.enabled : DEFAULT_SETTINGS.enabled,
@@ -590,7 +617,36 @@ export function writeCrossfadeSettings(patch: Partial<CrossfadeSettings>): Cross
       : writeMixTransitionMode(patch.mixTransitionMode),
   };
   try {
-    localStorage.setItem(CROSSFADE_STORAGE_KEY, JSON.stringify(next));
+    // 只把「可调项」写进当前引擎的桶里，顶层扁平键原样保留（当别的引擎还没有自己的值时兜底）。
+    let base: Record<string, unknown> = {};
+    try {
+      const raw = localStorage.getItem(CROSSFADE_STORAGE_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object') base = parsed as Record<string, unknown>;
+    } catch {
+      base = {};
+    }
+    const per: Record<string, unknown> =
+      base.per && typeof base.per === 'object' ? { ...(base.per as Record<string, unknown>) } : {};
+    per[crossfadeEngineKey()] = {
+      lengthMode: next.lengthMode,
+      lengthValue: next.lengthValue,
+      alignment: next.alignment,
+      style: next.style,
+      handoff: next.handoff,
+      preset: next.preset,
+      cueMode: next.cueMode,
+      bars: next.bars,
+      bassSwap: next.bassSwap,
+      loudnessMatch: next.loudnessMatch,
+      tempoRange: next.tempoRange,
+      vocalAnchor: next.vocalAnchor,
+      mixFloor: next.mixFloor,
+    };
+    localStorage.setItem(
+      CROSSFADE_STORAGE_KEY,
+      JSON.stringify({ ...base, enabled: next.enabled, showPreview: next.showPreview, per }),
+    );
   } catch {
     /* localStorage 不可用：忽略，仅本次会话生效 */
   }
@@ -610,6 +666,11 @@ export function writeCrossfadeSettings(patch: Partial<CrossfadeSettings>): Cross
 
 /** 单曲或歌单级的过渡覆盖；只存需要覆盖全局设置的字段。 */
 export interface CrossfadeOverride {
+  /**
+   * 这份覆盖属于哪套引擎。两套过渡的设置互不共用，单曲记忆也不能串：
+   * 旧数据没有这个字段（= 当年只有一套），照旧对两套都生效。
+   */
+  engine?: CrossfadeEngineKey;
   lengthMode?: CrossfadeLengthMode;
   lengthValue?: number;
   alignment?: CrossfadeAlignment;
@@ -750,6 +811,7 @@ export function setPlaylistOverride(
 export function captureCrossfadeOverride(): CrossfadeOverride {
   const settings = readCrossfadeSettings();
   return {
+    engine: crossfadeEngineKey(),
     lengthMode: settings.lengthMode,
     lengthValue: settings.lengthValue,
     alignment: settings.alignment,
@@ -765,6 +827,8 @@ export function captureCrossfadeOverride(): CrossfadeOverride {
 
 function applyOverride(base: CrossfadeSettings, override: CrossfadeOverride | null): CrossfadeSettings {
   if (!override) return base;
+  // 只认自己那套引擎的覆盖，避免「标准档记住的值把进阶档冲掉」。
+  if (override.engine && override.engine !== crossfadeEngineKey()) return base;
   const next: CrossfadeSettings = { ...base };
   if (override.lengthMode !== undefined) {
     next.lengthMode = normalizeLengthMode(override.lengthMode);
@@ -800,6 +864,12 @@ export function effectiveCrossfadeSettings(track?: OnlineTrack | null): Crossfad
   if (own) merged = applyOverride(merged, own);
   return merged;
 }
+
+/* 过渡进行中改设置：plan 已经排进音频线程，这时候改只会听出跳变。
+ * 所以明确告诉用户「这次已锁定」，而不是让人以为设置失灵。 */
+window.addEventListener('zilux:crossfade', () => {
+  if (crossfadeRunning()) toast('过渡进行中：本次已锁定，新设置从下一首生效');
+});
 
 /* ------------------------------------------------------------------ */
 /* 调试状态（给 QA / Lead 用 CDP 观测）                                */
@@ -1608,6 +1678,22 @@ function scheduleBandSwap(plan: ActivePlan, clock: number, options: CrossfadePre
   } catch (err) {
     console.warn('[crossfadeDeck] band swap failed', err);
   }
+}
+
+/**
+ * 同一份 `waiting` 处理器：`removeEventListener` 必须拿到同一个函数引用，
+ * 所以按 plan 记忆，避免每次新建导致解绑失效。
+ */
+const waitingHandlers = new WeakMap<ActivePlan, () => void>();
+function onWaitingFor(plan: ActivePlan): () => void {
+  let fn = waitingHandlers.get(plan);
+  if (!fn) {
+    fn = () => {
+      if (activePlan === plan) cancelCrossfade('b-buffering');
+    };
+    waitingHandlers.set(plan, fn);
+  }
+  return fn;
 }
 
 function scheduleNaturalFade(plan: ActivePlan, clock: number, fromP = 0, spanMs = plan.fadeMs): void {
@@ -2510,6 +2596,15 @@ function pickV2StyleFor(input: {
     } catch {
       forceHardOk = false;
     }
+    // halfTime 默认关闭：它靠「把 B 折成 0.5×」实现，A 76 / B 150 这类近似 2:1
+    // 会被播成 75 BPM，整首歌慢一倍。默认交给 tempoPolicy 按 1 倍速错拍对拍；
+    // 需要半速手法时开 zilux2.dev.halftime=1（与硬切同一套 opt-in）。
+    let halfTimeOk = false;
+    try {
+      halfTimeOk = localStorage.getItem('zilux2.dev.halftime') === '1';
+    } catch {
+      halfTimeOk = false;
+    }
     if (allowCut && forceHardOk && !halfDouble && gapPct > 28 && input.fadeMs >= 8_000 && energyStep >= 0.3) {
       const hardId: TransitionStyleId =
         (a.energy ?? 0) >= 0.6 && (b.energy ?? 0) >= 0.5 ? 'slam' : 'cut';
@@ -2529,6 +2624,10 @@ function pickV2StyleFor(input: {
       const id = row.spec.id;
       if (!V2_PLAYABLE_STYLES.has(id)) {
         skipped.push(`${row.spec.label}（缺 ${row.spec.requires.join('/')} 原语）`);
+        continue;
+      }
+      if (id === 'halfTime' && !halfTimeOk) {
+        skipped.push(`${row.spec.label}（半速折叠需开发者开关 zilux2.dev.halftime=1）`);
         continue;
       }
       if (id === 'cut' || id === 'slam' || id === 'backspin') {
@@ -3722,12 +3821,15 @@ function meanVocalInWindow(analysis: BeatAnalysis, startMs: number, lengthMs: nu
   const aBpm = tempoAtMs(options.current.track, analysis, fadeStartFile) || analysis.bpm;
   const bBpm = tempoAtMs(options.next.track, nextAnalysis, bStartFileMs) || nextAnalysis.bpm;
   // v2 档把可变速率域放宽到 ±15%（设置值更大的话以设置为准）；标准档仍是 ±8%。
-  const tempoRange = isAutomixV2(effectiveMode())
-    ? Math.max(settings.tempoRange, V2_TEMPO_RANGE)
-    : settings.tempoRange;
+  // 0 = 关闭变速，两档都必须尊重；只有「开了」才把 v2 的下限抬到 ±15%。
+  const tempoRange = settings.tempoRange <= 0
+    ? 0
+    : isAutomixV2(effectiveMode())
+      ? Math.max(settings.tempoRange, V2_TEMPO_RANGE)
+      : settings.tempoRange;
   let tempoMeetA = 0;
   let tempoMeet = false;
-  if (isAutomixV2(effectiveMode()) && aBpm >= 40 && bBpm >= 40
+  if (tempoRange > 0 && isAutomixV2(effectiveMode()) && aBpm >= 40 && bBpm >= 40
       && analysis.bpmConfidence >= 0.5 && nextAnalysis.bpmConfidence >= 0.5) {
     // 用户口径：≤25% B 贴 A；25–50% 两侧向中点靠；整倍/半整倍按错拍对齐。
     const policy = planTempoPolicy(aBpm, bBpm);
@@ -3739,7 +3841,12 @@ function meanVocalInWindow(analysis: BeatAnalysis, startMs: number, lengthMs: nu
     } else if (policy.mode === 'b-to-a') {
       tempoRate = policy.bRate;
       tempoInverted = false;
-    } else if (policy.mode === 'octave' || policy.mode === 'same' || policy.mode === 'free') {
+    } else if (policy.mode === 'octave') {
+      // 近似 2:1：B 保持 1 倍速附近（≤3.5% 微调），对齐「每两拍」的网格；
+      // 以前这里强制 1.0，紧接着 halfTime 又把它折成 0.5，150 BPM 就变成了 75。
+      tempoRate = policy.bRate;
+      tempoInverted = false;
+    } else if (policy.mode === 'same' || policy.mode === 'free') {
       tempoRate = 1;
       tempoInverted = false;
     }
@@ -3758,7 +3865,12 @@ function meanVocalInWindow(analysis: BeatAnalysis, startMs: number, lengthMs: nu
   }
   // 歌词衔接时 B 的起播点就是首句，不再做「贴到同拍」的相位微调（会破坏人声对齐）；
   // 结构混音也要保持 B 正好落在乐句边界上。
-  if (!handoff && !vocalAligned && settings.cueMode === 'auto' && analysis.bpmConfidence >= 0.5 && nextAnalysis.bpmConfidence >= 0.5 && Math.abs(aBpm / bBpm / tempoRate - 1) < 0.02) {
+  // 半/倍拍关系要先折到同一八度再判：76.6 vs 150.2（×1.02）折完是 1.0，
+  // 以前直接判 0.51，永远进不来，于是「错拍对拍」从来没有真正对过相位。
+  const tempoRel = aBpm / bBpm / tempoRate;
+  const tempoRelOct = Math.round(Math.log2(tempoRel));
+  const tempoRelFolded = Math.abs(tempoRel / 2 ** tempoRelOct - 1);
+  if (!handoff && !vocalAligned && settings.cueMode === 'auto' && analysis.bpmConfidence >= 0.5 && nextAnalysis.bpmConfidence >= 0.5 && tempoRelFolded < 0.02) {
     const beatA = aBpm >= 40 ? 60_000 / aBpm : beatIntervalOf(analysis);
     const beatB = bBpm >= 40 ? 60_000 / bBpm : beatIntervalOf(nextAnalysis);
     const firstA = currentStartMs + Math.max(0, analysis.firstBeatMs);
@@ -4162,7 +4274,18 @@ function meanVocalInWindow(analysis: BeatAnalysis, startMs: number, lengthMs: nu
       windowScale: autoPolicy.windowScale,
       swapShareBias: autoPolicy.swapShareBias,
       duckScale: autoPolicy.duckScale,
-      lowStartP: lowCorr !== null && lowCorr < -0.5 ? 0.9 : lowCorr !== null && lowCorr < -0.2 ? 0.8 : undefined,
+      // 低频交接（设置里的「低频交接」）在 v2 里原来被完全忽略：
+      // off = 立刻交接（B 一进来就带低频），bar1 = 一小节后，bar2 = 沿用默认两小节。
+      lowStartP:
+        settings.bassSwap === 'off'
+          ? 0
+          : settings.bassSwap === 'bar1'
+            ? Math.min(0.6, Math.max(0.05, barMs / Math.max(1, fadeMs)))
+            : lowCorr !== null && lowCorr < -0.5
+              ? 0.9
+              : lowCorr !== null && lowCorr < -0.2
+                ? 0.8
+                : undefined,
       handoffStartP: tailFadeHandoffP(earlyTailFade, fadeStartFile, fadeMs),
     });
   })();
@@ -4630,7 +4753,11 @@ function applySchedule(plan: ActivePlan, schedule: FadeSchedule): void {
   debug.styleResolved = schedule.style;
   debug.bassHandoffP = schedule.bassHandoffP;
   debug.gainTrimDb = schedule.gainTrimDb;
+  // 必须放在本函数最末：上面几十行还在把 schedule 的手法产物写回 plan/debug，
+  // 插在中间会被后面的赋值冲掉（预告一直显示 2.9 秒就是这个原因）。
 }
+
+
 
 /** 还没等到 loadedmetadata 的 B 起始 seek：过渡取消/重排时要撤掉，避免元素复用时旧监听改位置。 */
 const pendingSeeks = new WeakMap<HTMLAudioElement, () => void>();
@@ -5170,6 +5297,16 @@ function failManualFade(plan: ActivePlan, reason: string): void {
 }
 
 /** tick 里调用：到点就起播 B 并开始淡化。 */
+/** 过渡是否已经真正开始（正在进行中）。设置变更在这期间不该把 plan 拆掉重来。 */
+export function crossfadeRunning(): boolean {
+  return !!activePlan && activePlan.phase === 'fading';
+}
+
+/** 过渡计划是否已经就绪、正在等触发点（这时候改设置应当立刻重算，而不是等下一首）。 */
+export function crossfadePrepared(): boolean {
+  return !!activePlan && activePlan.phase === 'prepared';
+}
+
 export function crossfadeTick(positionMs: number, durationMs: number): void {
   const plan = activePlan;
   if (!plan || plan.phase !== 'prepared' || plan.options.active.paused) return;
@@ -5686,15 +5823,19 @@ function startSplitMix(plan: ActivePlan, clock: number): boolean {
     );
     logEvent('automix-v2-loudtrim', `响度补平 ≤${Math.max(...trimCurve.db).toFixed(1)} dB（${trimCurve.db.length} 点）`);
   }
-  setDeckGraphGain(active,1);
-  setDeckGraphGain(standby,1);
+  setDeckGraphGain(active,1,20);
+  setDeckGraphGain(standby,1,20);
   // 手法可以要求更浅/更深的让位（默认 −6 dB）：按比例缩放，不改变曲线的相对形状。
   const baseDuckScale = Number.isFinite(styleParams?.duckDb ?? NaN)
     ? Math.max(0, Math.min(1, Math.abs(styleParams?.duckDb as number) / 6)) : 1;
   const duckScale = Math.max(0, Math.min(1.2, baseDuckScale * (plan.stylePolicy?.duckScale ?? 1)));
-  if (plan.v2Duck?.length) {
+  if (plan.v2Duck?.length && !plan.vocalOverlay?.enabled) {
     scheduleAutomixV2Duck(a, plan.v2Duck.map((e) => ({ atSec: clock + (e.offsetMs / 1000) * musicToWall, db: Math.max(-15, e.db * duckScale) })), clock + mixSec);
     logEvent('automix-v2-duck', `A 在 B 唱句处让位 ${Math.abs(Math.min(...plan.v2Duck.map((e) => e.db))).toFixed(1)} dB（${plan.v2Duck.length} 点）`);
+  } else if (plan.v2Duck?.length) {
+    // 人声叠加已经把 A 的 duck 节点当成「1.5–4 kHz 存在感」旋钮（scheduleAutomixV2Presence），
+    // 两条曲线写同一个 AudioParam 会互相 cancel：后写的 Presence 会把 A 的让位整条覆盖。
+    logEvent('automix-v2-duck-skip', '人声叠加已占用 A 的 duck 节点，跳过 A 让位曲线');
   }
   // B 的让位只有一条通路能写 `duck.gain`：acapellaOverlay 自己会排 presence 曲线，
   // 若这里再排一遍 bDuck，两条 `setValueAtTime` 序列会互相覆盖（后写的赢，深度和时机都不对）。
@@ -5774,14 +5915,13 @@ function startSplitMix(plan: ActivePlan, clock: number): boolean {
     // 否则听感是「一进过渡旧歌就变糊」。深度也收到 -2 dB、低通只到 6 kHz。
     const pressure = risingPressure(plan.v2Plan?.b ?? { low: [], high: [] }).filter((pt) => pt.p >= 0.85);
     if (pressure.some((pt) => pt.drive > 0.05)) {
-      scheduleAutomixV2Press(a, clock, mixSec, pressure, {
-        pressDb: plan.styleId === 'dropSwap' || plan.styleId === 'doubleDrop' ? -3 : -2,
-        floorHz: 6_000,
-      });
+      const pressDb = plan.styleId === 'dropSwap' || plan.styleId === 'doubleDrop' ? -3 : -2;
+      const floorHz = 6_000;
+      scheduleAutomixV2Press(a, clock, mixSec, pressure, { pressDb, floorHz });
       const peak = pressure.reduce((best, pt) => (pt.drive > best.drive ? pt : best), pressure[0]!);
       logEvent(
         'automix-v2-press',
-        `B 抬升段 ${Math.round(peak.p * 100)}% 处压 A ${Math.round(-5 * peak.drive * 10) / 10} dB · 收到 ${Math.round(20_000 + (1_500 - 20_000) * peak.drive)} Hz`,
+        `B 抬升段 ${Math.round(peak.p * 100)}% 处压 A 最多 ${pressDb} dB（drive ${peak.drive.toFixed(2)}）· 收到 ${floorHz} Hz`,
       );
     }
   } catch { /* 老 deck 没有压音节点 */ }
@@ -6217,9 +6357,7 @@ function beginTimeline(plan: ActivePlan): void {
     }
   }
   // If B underruns, keep A audible instead of fading it into stalled audio.
-  const onWaiting = (): void => {
-    if (activePlan === plan) cancelCrossfade('b-buffering');
-  };
+  const onWaiting = onWaitingFor(plan);
   plan.options.standby.addEventListener('waiting', onWaiting);
   plan.cleanup = () => plan.options.standby.removeEventListener('waiting', onWaiting);
 }
@@ -6247,7 +6385,10 @@ function beatPhaseError(plan: ActivePlan, elapsedMs: number, liveRate: number): 
   const posB = Number.isFinite(elB) && elB > 0 ? elB : plan.bStartFileMs + elapsedMs * liveRate;
 
   if (plan.beatSync) {
-    const phase = (track: BeatAnalysis, at: number, interval: number) => {
+    // 连续拍序号（含小数）。以前比的是「相邻两拍之间的相位」，B 快一倍时
+    // 误差会在 0 / 0.5 之间每拍跳一次，PLL 跟着来回抖（±1% 方波）；
+    // 先折到同一八度再比，斜率一致，误差才是连续的。
+    const beatAt = (track: BeatAnalysis, at: number, interval: number): number => {
       const beats = track.beatsMs ?? [];
       let lo = 0, hi = beats.length;
       while (lo < hi) {
@@ -6256,10 +6397,17 @@ function beatPhaseError(plan: ActivePlan, elapsedMs: number, liveRate: number): 
         else hi = mid;
       }
       if (lo > 0 && lo < beats.length && beats[lo] > beats[lo-1])
-        return (at-beats[lo-1])/(beats[lo]-beats[lo-1]);
-      return mod(at-(track.firstBeatMs ?? 0),interval)/interval;
+        return (lo-1) + (at-beats[lo-1])/(beats[lo]-beats[lo-1]);
+      return (at-(track.firstBeatMs ?? 0))/interval;
     };
-    return wrapBeatError(phase(b,posB,beatB)-phase(a,posA,beatA));
+    const rateA = plan.options.active.playbackRate > 0.1 ? plan.options.active.playbackRate : 1;
+    const rateB = liveRate > 0.1 ? liveRate : 1;
+    // 每墙钟秒的拍数比（B/A）：≈2 表示 B 快一倍，把 B 的拍序号除以 2 再比。
+    const wallRatio = (rateB / beatB) / (rateA / beatA);
+    let foldA = 1, foldB = 1;
+    if (wallRatio >= 1.5) foldB = Math.max(1, Math.round(wallRatio));
+    else if (wallRatio <= 0.67) foldA = Math.max(1, Math.round(1 / wallRatio));
+    return wrapBeatError(beatAt(b,posB,beatB)/foldB - beatAt(a,posA,beatA)/foldA);
   }
   const firstA = a.firstBeatMs ?? 0;
   const firstB = b.firstBeatMs ?? 0;
@@ -6410,6 +6558,9 @@ function fadeStep(): void {
   // 图内增益/滤波已排在音频时间线上；元素回退才需要按时更新音量。
   // 进阶模式的分轨增益同样在音频时钟上，这里一次都不写，避免和自动化打架。
   if (!plan.graphMode && !plan.advanced) applyEqualPowerGains(plan, progress);
+  // 分轨是 AudioBufferSourceNode，不认元素的 playbackRate：PLL / 速率斜坡每步改了
+  // 元素速率，这里必须把同一个值写回四条 stem，否则过渡中段会「越走越偏」。
+
   if (progress >= 1) {
     // A 还有器乐尾巴要铺：先别拆链，等它收干再 finish（元素一直在播）。
     if (!plan.tailBleedArmed && plan.aTailBleedMs && plan.aTailBleedMs > 0) {
@@ -6487,6 +6638,7 @@ function finishFade(plan: ActivePlan): void {
     setAudioTapVolume(plan.baseVolume, true);
     releaseDeckFx(plan.options.active, 0);
     releaseDeckFx(plan.options.standby, 1);
+    // 全轨分轨时 B 仍在四轨上出声，把元素再拉满会和分轨并联（+6 dB）。
     setDeckMixGain(plan.options.standby, 1);
     setDeckGraphTilt(plan.options.active, 0, 0);
     setDeckGraphTilt(plan.options.standby, 0, 0);
@@ -7004,11 +7156,19 @@ export function crossfadeLiveSnapshot(): MixLiveSnapshot {
   const elapsed = plan.phase === 'fading' ? clamp01(debug.progress) * plan.fadeMs : 0;
   const err = beatPhaseError(plan, elapsed, base.tempoRateLive);
   base.phaseErrorBeats = err === null ? null : Math.round(err * 1000) / 1000;
-  const beatMsNow = options.nextAnalysis?.analysis?.beatIntervalMs ?? options.currentAnalysis?.analysis?.beatIntervalMs ?? 0;
+  // 折叠误差的单位是「慢的那一轨」的一拍：B 快一倍时是 A 的拍长，不能拿 B 的拍长去乘。
+  const beatA = options.currentAnalysis?.analysis?.beatIntervalMs ?? 0;
+  const beatB = options.nextAnalysis?.analysis?.beatIntervalMs ?? 0;
+  const beatMsNow = beatA > 0 && beatB > 0 && beatA > beatB * 1.5 ? beatA : (beatB || beatA);
   base.phaseErrorMs = err === null || beatMsNow <= 0 ? null : Math.round(err * beatMsNow);
   if (base.a && base.b && base.a.bpmLive > 0 && base.b.bpmLive > 0) {
-    const effectiveB = base.b.bpmLive * base.tempoRateLive;
-    base.bpmDeltaPct = Math.round(((effectiveB - base.a.bpmLive) / base.a.bpmLive) * 1000) / 10;
+    // 半/倍拍关系先折到同一八度再算偏差：150.2 对 76.6 是「每两拍对一拍」，
+    // 直接拿 153.2 比 76.6 会显示 +100%，看起来像严重错速，实际是同速。
+    const rawB = base.b.bpmLive * base.tempoRateLive;
+    const lg = Math.log2(rawB / base.a.bpmLive);
+    const oct = Math.round(lg);
+    const foldedB = oct !== 0 && Math.abs(lg - oct) < 0.035 ? rawB / 2 ** oct : rawB;
+    base.bpmDeltaPct = Math.round(((foldedB - base.a.bpmLive) / base.a.bpmLive) * 1000) / 10;
   }
   if (plan.vocalAnchor) {
     base.vocalAnchor = {
@@ -7522,24 +7682,13 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
   const mixRow = segmentedControl<MixTransitionMode>({
     qa: 'crossfade-mix-engine',
     dataAttr: 'data-mix-mode',
-    items: [
-      {
-        value: 'auto',
-        label: '自动',
-        title: '按两首的拍点、置信度、速度差、调性与活动度选：够格走进阶 v2，否则退回标准',
-      },
-      {
-        value: 'standard',
-        label: '标准',
-        title: '整轨等功率交叉：与旧版逐样本一致，不做低频换手、不加扫频',
-      },
-      {
-        value: 'automixV2',
-        label: '进阶 v2',
-        title:
-          '按末句、拍点与前奏选择交接位置',
-      },
-    ],
+    // 档位表直接用 core 的单一来源：以前这里只写三档，advanced/advancedSafe
+    // 在别处被选中时面板会「没有任何一项高亮」，看起来像设置丢了。
+    items: MIX_TRANSITION_UI_ORDER.map((value) => ({
+      value,
+      label: MIX_TRANSITION_LABELS[value],
+      title: MIX_TRANSITION_HINTS[value],
+    })),
     onPick: (value) => {
       writeMixTransitionMode(value);
       paint();
@@ -7555,7 +7704,7 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
       h('div', { class: 'field-label', text: '混音过渡' }),
       h('div', {
         class: 'field-hint',
-        text: '智能接歌根据节拍、人声和和声选择自然换曲的位置。',
+        text: '标准与进阶 v2 是两套独立过渡，设置各存一份、互不覆盖；切到哪一档就显示哪一档的设置。',
       }),
     ),
     mixRow.root,
@@ -7663,6 +7812,23 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
         ? '自动 = 跟随场景预设（4 或 8 小节）；固定 4 / 8 / 16 小节适合结构明确的电子 / 舞曲'
         : '已选择手动/按拍过渡时长：结构混音只决定入场点与让位点，淡化时长按上面的长度执行（小节选项暂时不生效）';
     root.dataset.enabled = settings.enabled ? '1' : '0';
+    // 引擎切换就换一套设置：显示当前引擎真正会读的那些项（auto 两套都可能用到，全显示）。
+    // 这里看的是用户选的档位，不是「上一首实际走了哪条」：自动档要两套都显示，
+    // 否则自动判成标准时，进阶那套设置会被藏起来，用户没法提前调。
+    const modeNow = readMixTransitionMode();
+    const engineNow = modeNow === 'auto' ? 'auto' : modeNow === 'standard' ? 'standard' : 'v2';
+    root.querySelectorAll<HTMLElement>('[data-engine]').forEach((node) => {
+      const want = node.getAttribute('data-engine');
+      node.hidden = engineNow !== 'auto' && want !== engineNow;
+    });
+    // 变灰的原因写在提示里：否则「调了没反应」会被当成 bug（其实就是被时长模式锁住了）。
+    const lengthLocked = settings.lengthMode !== 'auto';
+    for (const control of [handoffRow, vocalRow, barsRow]) {
+      const field = control.root.closest('.field') as HTMLElement | null;
+      if (!field) continue;
+      field.title = lengthLocked ? '需要把上面的「过渡时长」设成「自动」才会参与计算' : '';
+      field.dataset.locked = lengthLocked ? '1' : '0';
+    }
   }
 
   const onSettingsChange = (): void => paint();
@@ -7678,6 +7844,8 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
     h(
       'div',
       { class: 'analysis-metronome' },
+      // 过渡引擎选择放在最上面：先定用哪套引擎，下面的设置才谈得上「属于谁」。
+      mixField,
       h(
         'div',
         { class: 'field' },
@@ -7864,13 +8032,19 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
     }),
   );
 
-  root.append(mixField);
   root.append(vocalField);
   root.append(floorField);
 
   // 分段滑块是整行控件：把本区块的字段统一改成「标题/说明在上、滑块在下」，
   // 和快捷设置里的档位选择长得一样，也不再随标签长度而宽窄不一。
   root.querySelectorAll('.field').forEach((field) => field.classList.add('is-stacked'));
+
+  // 只有进阶 v2 会读的项：切到标准档时整块隐藏，免得「调了没反应」。
+  for (const control of [cueRow, barsRow, bassRow, styleRow, presetRow, handoffRow]) {
+    control.root.closest('.field')?.setAttribute('data-engine', 'v2');
+  }
+  vocalField.setAttribute('data-engine', 'v2');
+  floorField.setAttribute('data-engine', 'v2');
 
   paint();
   return root;

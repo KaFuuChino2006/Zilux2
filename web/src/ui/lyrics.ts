@@ -28,6 +28,8 @@ import { createLumiereStage, lumiereMode, lumiereThemeForCover, setLumiereMode, 
 import { createRoomStage, applyRoomStyleSettings, setRoomLyricTintProvider, type RoomStage } from './room';
 import { createVinylStage, applyVinylStyleSettings, setVinylLyricTintProvider, type VinylStage } from './vinyl';
 import { createHuayuStage, type HuayuStage } from './huayu';
+import { createShijianStage } from './shijian';
+import { createTextBetaStage } from './textbeta';
 import { createFlowStage, type FlowStage } from './flow';
 import { perfEvent, perfMark, perfOn } from './perfProbe';
 import { createPoemStage, type PoemStage } from './poem';
@@ -59,10 +61,7 @@ export function applyLyricTextSettings(settings?: LyricTextSettings): void {
 
 /** 「文字设置」预览面板要的当前歌曲；歌词页没开（或还没拿到歌词）时返回 null。 */
 export function lyricPreviewSong(): LumiereSongInput | null {
-  const view = activeLyricsView;
-  if (!view) return null;
-  const song = view.buildLumiereSong();
-  return song.lines.length > 0 ? song : null;
+  return activeLyricsView?.previewSong() ?? null;
 }
 
 /** 歌词页背景：纯色 / 封面色 / 自动渐变。 */
@@ -1442,6 +1441,9 @@ export class LyricsView {
   private flowStage: FlowStage | null = null;
   /** 播放效果（话语）舞台：新字模骨架，画布 2D 逐句出入场 + 逐词点亮。 */
   private huayuStage: HuayuStage | null = null;
+  /** 播放效果（时之狭间）舞台：占位骨架，时钟/逐句出入场/逐字点亮已就位。 */
+  private shijianStage: LumiereStage | null = null;
+  private textBetaStage: LumiereStage | null = null;
   private poemStage: PoemStage | null = null;
   private pressureStage: PressureStage | null = null;
   /** 进页时等画布第一次出像的监听（见 watchStagePaint）。 */
@@ -2143,6 +2145,23 @@ export class LyricsView {
     keys.forEach((key, index) => root.style.setProperty(key, unsungTone(custom, tone[index])));
   }
 
+  /** 把新舞台插到已有舞台之后；按需创建时 DOM 顺序会随切换变化，但同一时刻只有一个舞台可见。 */
+  private mountStage(root: HTMLElement): void {
+    const roots = [
+      this.lumiereText?.root,
+      this.roomStage?.root,
+      this.vinylStage?.root,
+      this.flowStage?.root,
+      this.huayuStage?.root,
+      this.shijianStage?.root,
+      this.textBetaStage?.root,
+      this.poemStage?.root,
+      this.pressureStage?.root,
+    ].filter((item): item is HTMLDivElement => Boolean(item));
+    const anchor = roots.length > 0 ? roots[roots.length - 1] : this.bgEl ?? this.root;
+    anchor.after(root);
+  }
+
   /** 应用播放效果（纯字 / 房间）：切换舞台模式、开关渲染循环、同步歌词文档。 */
   applyLumiereMode(): void {
     if (this.disposed) return;
@@ -2158,31 +2177,73 @@ export class LyricsView {
     const vinylOn = mode === 'vinyl';
     const flowOn = (mode === 'flow' || mode === 'overlap' || mode === 'wenflash');
     const huayuOn = mode === 'huayu';
+    const shijianOn = mode === 'shijian';
+    const textbetaOn = mode === 'textbeta';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || poemOn || pressureOn;
+    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn;
     // 纯字 / 房间 / 唱片都由 canvas 画歌词，DOM 歌词与封面栏让位；什么时候藏由 CSS 的 is-painted 门槛决定，
     // 画布还没出像时默认歌词页仍然可见，不会闪灰。
+    // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
+    // 其它舞台等切到该模式时再补建，下面所有使用处都有 null 守卫。
+    let createdStage = false;
     if (anyOn && !this.lumiereText) {
-      this.lumiereText = createLumiereStage({ textOnly: true });
-      this.roomStage = createRoomStage();
-      this.vinylStage = createVinylStage();
-      this.flowStage = createFlowStage();
-      this.huayuStage = createHuayuStage();
-      this.poemStage = createPoemStage();
-      this.pressureStage = createPressureStage();
-      this.bgEl.nextElementSibling?.after(
-      this.lumiereText.root,
-      this.roomStage.root,
-      this.vinylStage.root,
-      this.flowStage.root,
-      this.huayuStage.root,
-      this.poemStage.root,
-      this.pressureStage.root,
-      );
+      const stage = createLumiereStage({ textOnly: true });
+      this.mountStage(stage.root);
+      this.lumiereText = stage;
       this.lumiereSongDoc = null;
-      this.applyLumiereTheme();
+      createdStage = true;
     }
+    if (roomOn && !this.roomStage) {
+      const stage = createRoomStage();
+      this.mountStage(stage.root);
+      this.roomStage = stage;
+      createdStage = true;
+    }
+    if (vinylOn && !this.vinylStage) {
+      const stage = createVinylStage();
+      this.mountStage(stage.root);
+      this.vinylStage = stage;
+      createdStage = true;
+    }
+    if (flowOn && !this.flowStage) {
+      const stage = createFlowStage();
+      this.mountStage(stage.root);
+      this.flowStage = stage;
+      createdStage = true;
+    }
+    if (huayuOn && !this.huayuStage) {
+      const stage = createHuayuStage();
+      this.mountStage(stage.root);
+      this.huayuStage = stage;
+      createdStage = true;
+    }
+    if (shijianOn && !this.shijianStage) {
+      const stage = createShijianStage();
+      this.mountStage(stage.root);
+      this.shijianStage = stage;
+      createdStage = true;
+    }
+    if (textbetaOn && !this.textBetaStage) {
+      const stage = createTextBetaStage();
+      this.mountStage(stage.root);
+      this.textBetaStage = stage;
+      createdStage = true;
+    }
+    if (poemOn && !this.poemStage) {
+      const stage = createPoemStage();
+      this.mountStage(stage.root);
+      this.poemStage = stage;
+      createdStage = true;
+    }
+    if (pressureOn && !this.pressureStage) {
+      const stage = createPressureStage();
+      this.mountStage(stage.root);
+      this.pressureStage = stage;
+      createdStage = true;
+    }
+    // 新补建的舞台需要继承当前主题 / 调色板；纯字舞台创建时也要走一次。
+    if (createdStage) this.applyLumiereTheme();
     this.root.classList.toggle('is-lumiere', anyOn);
     this.root.classList.toggle('is-lumiere-text', anyOn);
     this.root.classList.toggle('is-lumiere-pure', textOn);
@@ -2190,6 +2251,8 @@ export class LyricsView {
     this.root.classList.toggle('is-vinyl', vinylOn);
     this.root.classList.toggle('is-flow', flowOn);
     this.root.classList.toggle('is-huayu', huayuOn);
+    this.root.classList.toggle('is-shijian', shijianOn);
+    this.root.classList.toggle('is-textbeta', textbetaOn);
     // 重合单独一个类：壁纸在背后时它要保留纸底（不能走 screen 混合，否则纸和字一起被滤掉）。
     this.root.classList.toggle('is-overlap', mode === 'overlap' || mode === 'wenflash');
     this.root.classList.toggle('is-poem', poemOn);
@@ -2203,6 +2266,8 @@ export class LyricsView {
       : mode === 'room' ? '房间'
       : mode === 'vinyl' ? '唱片'
       : mode === 'huayu' ? '话语'
+      : mode === 'shijian' ? '时之狭间'
+      : mode === 'textbeta' ? 'BETA'
       : '歌词';
     this.root.dataset.lumiereHint = anyOn ? `${stageLabel} · 准备中` : '';
     // 播放效果开启/关闭会改变「封面在左」是否生效，切完模式立即重算一次。
@@ -2244,10 +2309,22 @@ export class LyricsView {
       if (huayuOn) huayu.activate();
       else huayu.deactivate();
     }
+    const shijian = this.shijianStage;
+    if (shijian) {
+      shijian.setMode(shijianOn ? 'shijian' : 'off');
+      if (shijianOn) shijian.activate();
+      else shijian.deactivate();
+    }
+    const textbeta = this.textBetaStage;
+    if (textbeta) {
+      textbeta.setMode(textbetaOn ? 'textbeta' : 'off');
+      if (textbetaOn) textbeta.activate();
+      else textbeta.deactivate();
+    }
     const pressure = this.pressureStage;
     if (pressureOn) pressure?.activate();
     else pressure?.deactivate();
-    const stageRoot = pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
+    const stageRoot = pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
     const painted = stageRoot ? stageRoot.classList.contains('is-painted') : false;
     const failed = stageRoot ? stageRoot.classList.contains('is-failed') : false;
     if (anyOn && stageRoot && !painted && !failed) {
@@ -2256,7 +2333,8 @@ export class LyricsView {
     } else {
       this.root.classList.remove('is-lumiere-fresh');
     }
-    if (anyOn) this.syncLumiereSong();
+    // 按需补建的舞台是第一次拿到这首歌，不能命中下面“曲目没变就跳过”的缓存。
+    if (anyOn) this.syncLumiereSong(createdStage);
     else this.restoreDomLyrics();
   }
 
@@ -2334,6 +2412,22 @@ export class LyricsView {
   }
 
   /** 组装交给播放效果舞台的整首歌（歌词页与「文字设置」预览面板共用）。 */
+  private previewDoc: LyricDoc | null = null;
+  private previewInput: LumiereSongInput | null = null;
+
+  previewSong(): LumiereSongInput | null {
+    const state = this.state;
+    const track = state?.track;
+    if (!track || !this.doc.lines.length || this.doc.trackKey !== trackKeyOf(track)) return null;
+    const duration = state.durationMs || track.durationMs || 0;
+    if (this.previewDoc !== this.doc || this.previewInput?.durationMs !== duration
+      || this.previewInput.lyricOffsetMs !== lyricOffsetOf(this.doc.trackKey)) {
+      this.previewDoc = this.doc;
+      this.previewInput = this.buildLumiereSong();
+    }
+    return this.previewInput;
+  }
+
   buildLumiereSong(): LumiereSongInput {
     const track = this.state?.track ?? null;
     const trackKey = this.doc.trackKey || trackKeyOf(track);
@@ -2361,6 +2455,7 @@ export class LyricsView {
     lumierePaletteNow = this.palette ? [...this.palette] : null;
     this.lumiereText?.setTheme(lumiereThemeNow, lumierePaletteNow);
     this.huayuStage?.setTheme(lumiereThemeNow);
+    this.shijianStage?.setTheme(lumiereThemeNow);
     {perfEvent('lyrics.theme.flow');const startedAt=perfOn()?performance.now():0;this.flowStage?.setTheme(lumiereThemeNow);if(startedAt)perfMark('lyrics.theme.flow',startedAt);}
   }
 
@@ -2374,14 +2469,14 @@ export class LyricsView {
     this.pressureStage?.refreshFont();
   }
 
-  /** 把当前歌词文档交给播放效果舞台（整首歌词）。 */
-  private syncLumiereSong(): void {
+  /** 把当前歌词文档交给播放效果舞台（整首歌词）。force：新补建的舞台还没有这首歌。 */
+  private syncLumiereSong(force = false): void {
     const track = this.state?.track ?? null;
     const key = this.doc.trackKey || trackKeyOf(track);
     const duration = this.state?.durationMs || track?.durationMs || 0;
     const offset = lyricOffsetOf(key);
     // onPlayer 在背景场景是 100ms 一次：曲目/歌词/时长都没变就不必重编译整首歌。
-    if (key === this.lumiereSongKey && this.doc === this.lumiereSongDoc && duration === this.lumiereSongDuration && offset === this.lumiereSongOffset) {
+    if (!force && key === this.lumiereSongKey && this.doc === this.lumiereSongDoc && duration === this.lumiereSongDuration && offset === this.lumiereSongOffset) {
       return;
     }
     this.lumiereSongKey = key;
@@ -2394,6 +2489,8 @@ export class LyricsView {
     this.vinylStage?.setSong(input);
     {perfEvent('lyrics.song.flow');const startedAt=perfOn()?performance.now():0;this.flowStage?.setSong(input);if(startedAt)perfMark('lyrics.song.flow',startedAt);}
     this.huayuStage?.setSong(input);
+    this.shijianStage?.setSong(input);
+    this.textBetaStage?.setSong(input);
     this.poemStage?.setSong(input);
     this.pressureStage?.setSong(input);
   }
@@ -3493,6 +3590,10 @@ export class LyricsView {
     this.flowStage = null;
     this.huayuStage?.dispose();
     this.huayuStage = null;
+    this.shijianStage?.dispose();
+    this.shijianStage = null;
+    this.textBetaStage?.dispose();
+    this.textBetaStage = null;
     this.poemStage?.dispose();
     this.poemStage = null;
     this.pressureStage?.dispose();

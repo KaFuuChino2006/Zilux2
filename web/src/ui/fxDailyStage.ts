@@ -164,7 +164,13 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
    * 换封面：新的一层从下沿（或上沿）滑进来，旧的一层往上收缩渐隐。
    * 维护者 2026-11-21 反馈「点歌时封面会突然覆盖整个屏幕再渐隐」——
    * 所以换封面的动效只发生在这条封面带里，绝不铺到整屏。
+   *
+   * 2026-12-07：每一轮换封面（6s 一拍）都 new 两条 fill:'both' 的 WAAPI 动画且从不取消，
+   * 于是 document.getAnimations() 里残留的动画随播放时长无上限增长（实测页面刚进来 3 条，
+   * 播放一小时后上千条），合成器要为这些僵尸动画保留样式与图层。这里把两条动画的句柄留住，
+   * 下一次换封面先 cancel 上一次的 —— 入场/出场/打断三件套，打断就是「先收尾再开新的」。
    */
+  let coverAnims: Animation[] = [];
   const paintCover = (src: string): void => {
     if (!src || src === paintedCover) return;
     paintedCover = src;
@@ -178,22 +184,31 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
 
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce) return;
+    // 打断：上一轮的入场/出场直接收尾并清掉，否则每 6s 净增两条永不结束的动画。
+    for (const anim of coverAnims) {
+      try {
+        anim.cancel();
+      } catch {
+        /* 已经结束的动画 cancel 会抛，忽略 */
+      }
+    }
+    coverAnims = [];
     const fromTop = coverFromTop;
     coverFromTop = !coverFromTop;
-    next.animate(
+    coverAnims.push(next.animate(
       [
         { transform: `translate3d(0, ${fromTop ? '-26%' : '26%'}, 0) scale(1.04)`, opacity: 0 },
         { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
       ],
       { duration: MOTION.slow, easing: MOTION.ease, fill: 'both' },
-    );
-    prev.animate(
+    ));
+    coverAnims.push(prev.animate(
       [
         { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
         { transform: 'translate3d(0, -18%, 0) scale(0.97)', opacity: 0 },
       ],
       { duration: MOTION.fast, easing: MOTION.ease, fill: 'both' },
-    );
+    ));
   };
 
   /* ---------- 1.6 左侧大封面：歌单第一首只在这里露出，不进右侧网格 ---------- */
@@ -366,10 +381,13 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
         deps.play(tracks, index);
         return;
       }
-      const before = captureRects();
       heroIndex = index;
       paintCover(onlineArtwork(track, 900));
-      render({ flipFrom: before });
+      // 只切换「哪张卡被大封面占用」，不再为了一次选歌重建 400 多张卡，
+      // 也不再对整面网格做 FLIP：407 张卡逐个量 rect、逐个上 transition，
+      // 点一次歌就要卡好几百毫秒，越点越明显。
+      applyHeroVisibility();
+      syncHeroCover();
       deps.play(tracks, index);
       scheduleListLayout();
     });
@@ -601,15 +619,6 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   // 有人还在网格上动鼠标/触摸，就别急着切成列表。
   grid.addEventListener('pointerdown', clearLayoutTimer, { passive: true });
 
-  const captureRects = (): Map<string, DOMRect> => {
-    const map = new Map<string, DOMRect>();
-    for (const card of cardNodes) {
-      const key = card.dataset.key;
-      if (key) map.set(key, card.getBoundingClientRect());
-    }
-    return map;
-  };
-
   const flipTimers = new WeakMap<HTMLElement, number>();
 
   /** 切走 / 重新点歌时：把还在跑的 FLIP 全部按当前状态收尾。 */
@@ -647,6 +656,17 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     }
   };
 
+  /**
+   * 大封面那张卡仍然留在网格里（和左侧大封面重复一首很正常），
+   * 只切换高亮。这样切歌既不会重建 400 多张卡，也不会因为隐藏一张卡
+   * 让整面网格重新布局——后者在 377 张卡的喜欢页上同样会拖慢鼠标。
+   */
+  const applyHeroVisibility = (): void => {
+    for (const card of cardNodes) {
+      card.classList.toggle('is-on', Number(card.dataset.index) === heroIndex);
+    }
+  };
+
   const render = (options: { flipFrom?: Map<string, DOMRect> } = {}): void => {
     // 点卡片会让某一首提到左侧大封面，重排后行数变少：不能因此把滚动位置丢掉、跳回顶部。
     const keepScroll = grid.scrollTop;
@@ -657,14 +677,17 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     // 当前选中的那首固定在左侧大封面，不占网格；其余按原顺序铺成四列。
     syncHeroCover(options.flipFrom === undefined);
     for (let index = 0; index < tracks.length; index += 1) {
-      if (index === heroIndex) continue;
       // 单首曲子出问题不能连累整面网格：坏一条就跳过它。
       try {
         const card = buildCard(tracks[index]!, index);
         if (cardsEntering) {
           // 逐个翻：按网格顺序排队，间隔很小，所以整体很快。
+          // 延时封顶：歌曲多时不能让后面的卡片排队十几秒，动画一直挂着会拖慢整页合成。
           card.classList.add('is-entering');
-          card.style.setProperty('--fx-card-delay', `${cardNodes.length * 26}ms`);
+          card.style.setProperty('--fx-card-delay', `${Math.min(520, cardNodes.length * 26)}ms`);
+          card.addEventListener('animationend', (event) => {
+            if (event.animationName === 'fx-card-leaf') card.classList.remove('is-entering');
+          });
         }
         cardNodes.push(card);
         grid.append(card);
@@ -672,6 +695,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
         console.warn('[fx-daily] card build failed', index, err);
       }
     }
+    applyHeroVisibility();
     // 没在播放时（暂停/未播）也要轮换：syncCurrent 早于数据回来时 tracks 还是空的。
     if (tracks.length > 0 && (!currentKey || idleRotating)) startRotate();
     if (keepScroll > 0) {
@@ -903,7 +927,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     if (reduce) return;
     cardNodes.forEach((node, index) => {
       node.classList.remove('is-entering');
-      node.style.setProperty('--fx-card-delay', `${index * 26}ms`);
+      node.style.setProperty('--fx-card-delay', `${Math.min(520, index * 26)}ms`);
     });
     void grid.offsetWidth;
     for (const node of cardNodes) node.classList.add('is-entering');
@@ -1078,11 +1102,9 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     if (member) {
       stopRotate();
       if (heroIndex !== index) {
-        const list = grid.classList.contains('is-list');
-        const before = list ? undefined : captureRects();
         heroIndex = index;
-        if (list) syncHeroCover();
-        else render({ flipFrom: before });
+        applyHeroVisibility();
+        syncHeroCover();
       }
       paintCover(onlineArtwork(member, 900));
       rotateIndex = index + 1;

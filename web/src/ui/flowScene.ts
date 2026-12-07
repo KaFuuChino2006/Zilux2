@@ -1,4 +1,5 @@
 import { FLOW_SETTINGS_EVENT, FLOW_SETTINGS_KEY, flowSettings, flowTuning, normalizeFlowSettings, type FlowSettings } from './flowSettings';
+import { setFxOwner, type FxOwner } from './overlapSettings';
 import type { LumiereSongInput } from './lumiere';
 import { type Line, type Theme } from './lumiere-folia/types';
 import { DEFAULT_THEME } from './lumiere-folia/services/baseThemes';
@@ -18,13 +19,17 @@ import type { TemperaShot } from './lumiere-folia/components/visualizer/tempera/
 import { flowSongSignature } from './flowHandoff';
 import { extractLyricKeywords } from './keywords';
 import { createFlowCountdown } from './flowCountdown';
+import { appendWenflashEndCard } from './wenflashEndCard';
 import { perfEvent, perfMark, perfMarkSlow, perfOn } from './perfProbe';
 import { currentWenflashSettings, wenflashArrangement, wenflashPhraseSize, wenflashRenderFps, type WenflashLyrics } from './wenflashSettings';
 
 type FlowSceneStyle = FlowSettings & { wenflashLayout?: WenflashLyrics };
 
+/** 文闪片尾曲名卡写到屏上后一直留着（换歌才会重建场景），这段时长只是给退场一个上限。 */
+const WENFLASH_CARD_HOLD_SECONDS = 600;
+
 /** Folia v0.7.21 Tempera, with only Zilux's millisecond clock and lyric model adapted. */
-export function createFlowScene(onPainted?: () => void, onError?: (error: unknown) => void, recordUsage = true, fixedStyle?: FlowSceneStyle, glyphsOnly = false) {
+export function createFlowScene(onPainted?: () => void, onError?: (error: unknown) => void, recordUsage = true, fixedStyle?: FlowSceneStyle, glyphsOnly = false, fxOwner: FxOwner = 'flow') {
   const root = document.createElement('div');
   root.className = 'zl-flow-scene';
   root.style.cssText = 'position:absolute;inset:0;overflow:hidden';
@@ -42,8 +47,9 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
   let themeKey=themeSignature(theme);
   let style=fixedStyle ?? flowSettings();
   // 文闪的「整句 / 拆分 / 混合」不进入 FlowSettings（它只影响文闪），随样式一起带进来；
-  // setStyle 会先取这个字段再 normalize，避免 normalize 把扩展字段洗掉。
-  let wenflashLyrics: WenflashLyrics | undefined = fixedStyle?.wenflashLayout;
+  // setStyle 会先取这个字段再 normalize，避免 normalize 把扩展字段洗掉。重合舞台绝不能
+  // 保存这个字段，否则保存过的文闪拆分会在重合场景复用/刷新时串过去。
+  let wenflashLyrics: WenflashLyrics | undefined = glyphsOnly ? fixedStyle?.wenflashLayout : undefined;
   let coverColors:string[]=[];
   // flowTuning() 每次都返回新对象，直接传给 setTuning 等于每次 applySong 都强制重跑整套
   // 调音（重建印刷滤镜链、遍历所有场景换图池、暂停态还要多画一帧）。设置没换就复用同一份。
@@ -92,6 +98,10 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
     if (!fixedStyle && !lines.length && song) {
       for (let i = 0; i < 60; i++) lines.push({ id: `virtual-block-${i}`, startTime: i * 8, endTime: i * 8 + 6, fullText: '♪', words: [], isChorus: false });
     }
+    // 文闪片尾：最后一句唱完 2 秒，歌名与歌手按歌词同一套排版接着写出来（同一个分段/绘制
+    // 路径，不另铺贴图层）。重合与拼合各自有自己的片尾卡，这里只给文闪补。
+    let cardLineStart = -1;
+    if (glyphsOnly && song && lines.length) cardLineStart = appendWenflashEndCard(lines, song.title, song.artist);
     const compileStart = performance.now();
     const lyricsLayout = glyphsOnly
       ? (wenflashLyrics ?? (style.wholeLineLyrics ? 'whole' : 'split'))
@@ -113,12 +123,19 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
       lyrics.forEach((shot, index) => {
         const next = lyrics[index + 2];
         const nextLyric = lyrics[index + 1];
-        // 文闪：当前句唱完后，等下一句真正出现再等 0.5 秒才进入退场；最后一句没有下一句，
-        // 就按自己的 lyricEndTime 再等 0.5 秒。holdUntil 与 exitAt 对齐，保证旧舞台在
-        // 这 0.5 秒等待期间仍然可见，退场闪烁和淡出也有足够时间播完。
-        const exitAt = nextLyric
-          ? Math.max(shot.lyricEndTime, nextLyric.startTime + 0.5)
-          : shot.lyricEndTime + 0.5;
+        const isCard = cardLineStart >= 0 && shot.slices.every(slice => slice.lineIndex >= cardLineStart);
+        // 片尾卡是新一屏（自己的段落/场景），前面最后一句不能为了等它而留在台上，否则旧舞台
+        // 会被运行时判成「还没退完」，和曲名卡同时出现在画面上。
+        const nextReal = nextLyric && !(cardLineStart >= 0 && nextLyric.slices.every(slice => slice.lineIndex >= cardLineStart))
+          ? nextLyric
+          : undefined;
+        // 片尾曲名卡是最后一屏：写完就留在台上（等价于不再退场），普通句子仍按下一句进场的
+        // 节奏走。holdUntil 与 exitAt 对齐，退场闪烁只有在超长留屏后才可能播到。
+        const exitAt = isCard
+          ? shot.lyricEndTime + WENFLASH_CARD_HOLD_SECONDS
+          : nextReal
+            ? Math.max(shot.lyricEndTime, nextReal.startTime + 0.5)
+            : shot.lyricEndTime + 0.5;
         shot.holdUntil = glyphsOnly
           ? exitAt
           : next?.startTime ?? lyrics[lyrics.length - 1].lyricEndTime;
@@ -197,6 +214,8 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
   function flush() {
     if (scheduled) { window.cancelAnimationFrame(scheduled); scheduled = 0; }
     if (disposed || !dirty) return;
+    // 编译/换场这一路也会读重合影棚参数：先把自己这一档的取值登记上，别读成别人的。
+    setFxOwner(fxOwner);
     dirty = false;
     context = compile();
     if (runtime) void applySong().catch(fail);
@@ -223,12 +242,29 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
       appliedRevision=revision;
     }
   }
+  async function preloadThemeFont(theme: Theme): Promise<void> {
+    const family = theme.fontFamily?.trim();
+    if (!family || typeof document === 'undefined' || !document.fonts?.load) return;
+    const weight = Number.isFinite(theme.fontWeight) ? theme.fontWeight : 600;
+    const quoted = `"${family.replace(/["\\]/g, '\\$&')}"`;
+    try {
+      await Promise.race([
+        document.fonts.load(`${weight} 64px ${quoted}`, '歌词Aa'),
+        new Promise<void>(resolve => window.setTimeout(resolve, 1200)),
+      ]);
+    } catch {
+      // A bad family string only costs this preload; the renderer's own fallback still applies.
+    }
+  }
   function start(): Promise<void> {
     if (starting) return starting;
     if (disposed || !root.isConnected) return Promise.resolve();
+    // 建运行时这一路会按重合影棚参数搭装饰/镜头：先登记这一档的归属。
+    setFxOwner(fxOwner);
     if (dirty) { dirty = false; context = compile(); }
     const createdRevision = revision;
     starting = (async () => {
+      await preloadThemeFont(context.theme);
       await document.fonts.ready;
       if (disposed) return;
       const created = await TemperaPixiRuntime.create({
@@ -249,7 +285,7 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
     return starting;
   }
   const setStyle=(next:FlowSceneStyle)=>{
-    if (next.wenflashLayout) wenflashLyrics = next.wenflashLayout;
+    if (glyphsOnly && next.wenflashLayout) wenflashLyrics = next.wenflashLayout;
     style=normalizeFlowSettings(next);
     if (glyphsOnly) runtime?.setCameraFollow?.(wenflashArrangement() !== 'graphic');
     invalidate();
@@ -271,6 +307,8 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
     resize() { void start(); },
     update(positionMs: number) {
       if (disposed) return;
+      // 每帧开头登记一次归属：主舞台、设置面板预览可能同时在跑，谁画这一帧谁读自己那份参数。
+      setFxOwner(fxOwner);
       if(recordUsage&&positionMs<500&&lastTime>2000){
         runSeed=String(crypto.getRandomValues(new Uint32Array(1))[0]);history=readFlowHistory();shownShots.clear();
         invalidate();

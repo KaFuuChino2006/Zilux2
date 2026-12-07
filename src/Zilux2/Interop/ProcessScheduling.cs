@@ -3,31 +3,59 @@ using System.Runtime.InteropServices;
 namespace Zilux2.Interop;
 
 /// <summary>
-/// 主屏开游戏时副屏掉帧的进程侧补救。
+/// 进程调度策略（2026-12-07 起改为「不抢系统」档）。
 ///
-/// 根因不在页面代码，而是三层调度：
-///   1) WDDM 按进程调度 GPU 队列。游戏（尤其独占全屏 / 开了「窗口化游戏优化」）跑满 GPU 后，
-///      桌面窗口与普通应用的提交优先级低，DWM 合成被挤压，副屏的 Present 被拖到个位数帧；
-///   2) Windows 11 的 EcoQoS（Power Throttling）会把判定为「后台」的进程降到低功耗状态，
-///      CPU/GPU 一起限频；
-///   3) Chromium / WebView2 自己也有一套后台降级（遮挡计算、renderer backgrounding、EcoQoS）。
+/// 历史：本类原本是「主屏开游戏时副屏掉帧」的进程侧补救 —— 宿主与整棵 WebView2 子进程树
+/// 提 ABOVE_NORMAL、D3DKMTSetProcessSchedulingPriorityClass(ABOVE_NORMAL) 提 GPU 队列、
+/// timeBeginPeriod(1) 把**全系统**定时器精度压到 0.5ms，并且每秒重写一遍。
 ///
-/// 第 3 层已经由 WebViewHost.BrowserArguments 关掉；本类补第 1、2 层，并且只影响本进程树，
-/// 强度是 ABOVE_NORMAL（游戏通常仍是 HIGH），不会反过来抢游戏的帧。
+/// 维护者 2026-12-07 反馈「进推荐式界面用一会，整个系统的鼠标都开始拖、点击延迟」。
+/// 实测（24 线程机器，页面停在推荐式界面）：系统 CPU 54.8%，本进程树 wpf-host 222% /
+/// renderer 127% / gpu 62%，私有内存 3.7GB。此时上述三条把「本进程的重活」放到了
+/// 桌面合成器（DWM）、输入栈（Win32k/鼠标消息）**之前**：分轨分离这类多线程重活一跑，
+/// 系统范围内所有进程的输入与呈现都被挤后，表现就是鼠标越来越拖。
 ///
-/// 具体动作：
-///   - 宿主进程 CPU 优先级 ABOVE_NORMAL；
-///   - 关闭宿主 EcoQoS（EXECUTION_SPEED / IGNORE_TIMER_RESOLUTION）；
-///   - D3DKMTSetProcessSchedulingPriorityClass(ABOVE_NORMAL) 提升 GPU 队列优先级；
-///   - timeBeginPeriod(1)：WPF 逐帧补间/歌词动画不再被 15.6ms 的默认定时器量化；
-///   - 对 WebView2 的后代进程（browser / gpu / renderer）重复前三条。GPU 进程有独立的
-///     调度上下文，只提宿主进程不够。
+/// 现在的动作（只做「不让系统降级我」，不再「我要比系统优先」）：
+///   - 关闭进程级 EcoQoS：避免最小化/后台被判低功耗而降频（无系统副作用）；
+///   - CPU 优先级保持 NORMAL：不再抢时间片；
+///   - 不再调用 D3DKMTSetProcessSchedulingPriorityClass：GPU 队列与 DWM 同级；
+///   - 不再调用 timeBeginPeriod(1)：不让全系统定时器为我们的动画让路；
+///   - 不再每秒扫描进程表并纠正优先级：没有需要持续维护的优先级了。
+/// 结果是本进程比桌面里任何别的窗口都不更「凶」，重活（分轨分离）由
+/// <see cref="Zilux2.Stems.HtdemucsSession"/> 自身限线程数来控制。
 /// </summary>
 internal static class ProcessScheduling
 {
     private const uint ProcessSetInformation = 0x0200;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int AboveNormalPriorityClass = 0x00008000;
+
+    /// <summary>
+    /// 是否把宿主/子进程提到 ABOVE_NORMAL。默认关：不抢桌面合成与输入。
+    /// 想临时回到旧行为（排查用）可以设环境变量 <c>ZILUX2_SCHED_CPU=1</c>。
+    /// </summary>
+    private static readonly bool RaiseCpuPriority = ReadFlag("ZILUX2_SCHED_CPU");
+
+    /// <summary>
+    /// 是否把 GPU 队列提到 DWM 之上。默认关：那是全系统呈现变慢的直接原因。
+    /// 排查开关：<c>ZILUX2_SCHED_GPU=1</c>。
+    /// </summary>
+    private static readonly bool RaiseGpuPriority = ReadFlag("ZILUX2_SCHED_GPU");
+
+    /// <summary>
+    /// 是否用 timeBeginPeriod(1) 提高**全系统**定时器精度。默认关：副作用覆盖全机器。
+    /// 排查开关：<c>ZILUX2_SCHED_TIMER=1</c>。
+    /// </summary>
+    private static readonly bool RaiseGlobalTimerResolution = ReadFlag("ZILUX2_SCHED_TIMER");
+
+    private static bool ReadFlag(string name)
+    {
+        var raw = Environment.GetEnvironmentVariable(name);
+        return raw is "1" or "true" or "True" or "TRUE";
+    }
+
+    /// <summary>是否需要 1s 一拍的优先级纠偏。三项都关时没有可维护的状态，定时器不必存在。</summary>
+    private static bool NeedsWatchdog => RaiseCpuPriority || RaiseGpuPriority;
     private const uint Th32csSnapProcess = 0x00000002;
     private const int D3dKmtPriorityAboveNormal = 3;
     private const int ProcessPowerThrottlingClass = 4;
@@ -51,12 +79,17 @@ internal static class ProcessScheduling
 
     private readonly record struct KnownProcess(uint Pid, string Name);
 
-    /// <summary>进程启动时调用一次；之后由定时器跟进 WebView2 后建的 GPU/renderer 子进程。</summary>
+    /// <summary>进程启动时调用一次；只有需要持续纠偏优先级时才开 1s 心跳。</summary>
     public static void Apply(string reason)
     {
         if (Interlocked.Exchange(ref _selfApplied, 1) == 0)
         {
             ApplyToCurrentProcess(reason);
+        }
+
+        if (!NeedsWatchdog)
+        {
+            return;
         }
 
         lock (Gate)
@@ -105,10 +138,26 @@ internal static class ProcessScheduling
 
         try
         {
-            var cpu = SetPriorityClass(handle, AboveNormalPriorityClass);
+            var cpu = false;
+            if (RaiseCpuPriority)
+            {
+                cpu = SetPriorityClass(handle, AboveNormalPriorityClass);
+            }
+
             var eco = DisableEcoQos(handle);
-            var gpu = TrySetGpuPriority(handle);
-            var timer = RaiseTimerResolution();
+
+            var gpu = false;
+            if (RaiseGpuPriority)
+            {
+                gpu = TrySetGpuPriority(handle);
+            }
+
+            var timer = false;
+            if (RaiseGlobalTimerResolution)
+            {
+                timer = RaiseTimerResolution();
+            }
+
             HostLog.Info($"sched.self reason={reason} cpu={cpu} eco={eco} gpu={gpu} timer1ms={timer}");
         }
         finally
@@ -248,14 +297,22 @@ internal static class ProcessScheduling
 
             try
             {
-                if (GetPriorityClass(handle) != AboveNormalPriorityClass &&
+                if (RaiseCpuPriority &&
+                    GetPriorityClass(handle) != AboveNormalPriorityClass &&
                     SetPriorityClass(handle, AboveNormalPriorityClass))
                 {
                     corrected += 1;
                 }
 
-                DisableEcoQos(handle);
-                TrySetGpuPriority(handle);
+                if (RaiseCpuPriority || RaiseGpuPriority)
+                {
+                    DisableEcoQos(handle);
+                }
+
+                if (RaiseGpuPriority)
+                {
+                    TrySetGpuPriority(handle);
+                }
             }
             finally
             {

@@ -471,12 +471,97 @@ export function saveOverlapSettings(settings: OverlapSettings): OverlapSettings 
  */
 let live: OverlapSettings = overlapSettings();
 
+/**
+ * 这套「重合影棚」参数（镜头软度、退场时长、虚影、辉光、纸面颗粒…）以前是全局一份，拼合和
+ * 文闪的运行时都在读它，于是调重合等于顺带把另外两档一起改了。现在按效果分家：每档第一次
+ * 用到时，把重合当时的取值抄一份存进自己的键，之后各读各的，谁也不再跟着别人变。
+ */
+export type FxOwner = 'overlap' | 'flow' | 'wenflash' | 'preview';
+
+const FX_SNAPSHOT_KEYS = {
+  flow: 'zilux2.flow.fxSnapshot.v1',
+  wenflash: 'zilux2.wenflash.fxSnapshot.v1',
+} as const;
+
+const fxSnapshots: Partial<Record<'flow' | 'wenflash', OverlapSettings>> = {};
+let fxOwner: FxOwner = 'overlap';
+let previewFx: OverlapSettings | null = null;
+
+function fxSnapshot(owner: 'flow' | 'wenflash'): OverlapSettings {
+  const cached = fxSnapshots[owner];
+  if (cached) return cached;
+  const key = FX_SNAPSHOT_KEYS[owner];
+  let stored: OverlapSettings | null = null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) stored = normalizeOverlapSettings(JSON.parse(raw));
+  } catch {
+    stored = null;
+  }
+  const value = stored ?? overlapSettings();
+  if (!stored) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // 存档不可写就只在内存里分家，本次运行仍然互不影响。
+    }
+  }
+  fxSnapshots[owner] = value;
+  return value;
+}
+
+/** 面板读取这一档自己的那份参数；返回副本，面板改草稿不会动到正在播的舞台。 */
+export function fxSnapshotSettings(owner: 'flow' | 'wenflash'): OverlapSettings {
+  return { ...fxSnapshot(owner) };
+}
+
+/** 面板保存这一档自己的那份参数：只写自己的键，重合存档一个字节都不碰。 */
+export function saveFxSnapshot(owner: 'flow' | 'wenflash', patch: Partial<OverlapSettings>): OverlapSettings {
+  const value = normalizeOverlapSettings({ ...fxSnapshot(owner), ...patch });
+  fxSnapshots[owner] = value;
+  try {
+    localStorage.setItem(FX_SNAPSHOT_KEYS[owner], JSON.stringify(value));
+  } catch {
+    // 存档不可写就只改内存，本次运行的独立值仍然生效。
+  }
+  return value;
+}
+
+/** 登记「现在是哪一档在读这套参数」；各自舞台建场景、每帧开头会调用。 */
+export function setFxOwner(owner: FxOwner): void {
+  fxOwner = owner;
+}
+
+/** 设置面板的独立预览：把 draft 当成这一档自己的参数，传 null 取消。 */
+export function setPreviewFx(settings: OverlapSettings | null): void {
+  previewFx = settings ? normalizeOverlapSettings(settings) : null;
+}
+
 export function overlapFx(): OverlapSettings {
-  return live;
+  if (fxOwner === 'overlap') return live;
+  if (fxOwner === 'preview') return previewFx ?? live;
+  return fxSnapshot(fxOwner);
 }
 
 export function setOverlapFx(settings: OverlapSettings): void {
   live = normalizeOverlapSettings(settings);
+}
+
+/** Run a preview-only render with the draft values, then restore the live stage settings. */
+export function withOverlapFx<T>(settings: OverlapSettings, run: () => T): T {
+  const previous = live;
+  const previousPreview = previewFx;
+  const previousOwner = fxOwner;
+  live = normalizeOverlapSettings(settings);
+  previewFx = live;
+  fxOwner = 'preview';
+  try {
+    return run();
+  } finally {
+    live = previous;
+    previewFx = previousPreview;
+    fxOwner = previousOwner;
+  }
 }
 
 function cameraCurveSpeed(curve: number[], t: number): number {

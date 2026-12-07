@@ -183,6 +183,11 @@ export function requestExtension(
 /**
  * 轮询到所有 stage 就绪或预算耗尽。
  * 同一首并发调用复用同一个 Promise，避免过渡时打出十几条请求。
+ *
+ * 2026-12-07：维护者反馈整机输入变卡。日志里 `GET /api/analysis/features` 常驻
+ * 每秒 2 条、累计 5000+ 条——每一条都要过宿主 HttpListener + 写一行 host.log。
+ * 这里把基础间隔从 0.9s 放到 3s，并改成「连续两次没有新 stage 就收手」：
+ * 宿主还在算的时候没必要 0.9s 敲一次门，等它算完再取一次就够。
  */
 export function pollFeatures(
   track: OnlineTrack,
@@ -194,17 +199,28 @@ export function pollFeatures(
 
   const stages = options.stages ?? ['stems', 'structure', 'style'];
   const budgetMs = options.budgetMs ?? 20_000;
-  const intervalMs = options.intervalMs ?? 900;
+  const intervalMs = options.intervalMs ?? 3_000;
   const deadline = Date.now() + budgetMs;
 
   const task = (async (): Promise<AnalysisFeatures | null> => {
     let last: AnalysisFeatures | null = null;
+    let idleRounds = 0;
+    let lastPending = -1;
     while (Date.now() < deadline) {
       const raw = await fetchFeatures(track, stages);
       if (!raw || raw.ok === false) return last;
       if (raw.features) last = raw.features;
       const pending = Array.isArray(raw.pending) ? raw.pending : [];
       if (pending.length === 0) return raw.features ?? last;
+      // 待办数量没有变化说明宿主还在算同一批 stage：退到下一轮再看，连续两轮不变就结束，
+      // 让调用方用 DSP 曲线兜底，而不是把请求一直打到预算耗尽。
+      if (pending.length === lastPending) {
+        idleRounds += 1;
+        if (idleRounds >= 2) return last;
+      } else {
+        idleRounds = 0;
+        lastPending = pending.length;
+      }
       await sleep(intervalMs);
     }
     return last;

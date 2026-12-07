@@ -31,7 +31,13 @@ class ZiluxTapProcessor extends AudioWorkletProcessor {
     this.left = new Float32Array(this.block);
     this.right = new Float32Array(this.block);
     this.filled = 0;
+    this.stopped = false;
     this.port.onmessage = (event) => {
+      if (event.data && event.data.stop) {
+        // 返回 false 让引擎彻底回收这个 processor：即便节点还挂在图上（时序竞态），也不再送数据。
+        this.stopped = true;
+        return;
+      }
       const next = Number(event.data && event.data.block);
       if (Number.isFinite(next) && next >= 128 && next <= 8192 && next !== this.block) {
         this.block = Math.round(next);
@@ -43,6 +49,7 @@ class ZiluxTapProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs) {
+    if (this.stopped) return false;
     const input = inputs[0];
     if (!input || input.length === 0) return true;
     const left = input[0];
@@ -130,6 +137,16 @@ const deckTaps = new WeakMap<HTMLAudioElement, {
 }>();
 let workletNode: AudioWorkletNode | null = null;
 let processor: ScriptProcessorNode | null = null;
+/**
+ * 所有曾经接上图的取流节点。`workletNode` 只是「当前这一个」的指针，创建/拆除时序一乱
+ * （await 模块加载期间 stop，再 start）就会有节点既不在指针上、也没被 disconnect，之后一直
+ * 往宿主 postMessage —— 每多一个，宿主收到的 PCM 就多一倍，听感是歌曲混着沙沙的爆音。
+ * 这里保留完整集合，拆除时一个不漏；新建前也先清空，保证任何时刻最多一个在跑。
+ */
+const tapNodes = new Set<AudioWorkletNode>();
+const tapProcessors = new Set<ScriptProcessorNode>();
+// 每个取流节点一个递增编号：宿主只接收「最新一个」的块，旧节点即使还活着也不会叠进去。
+let tapSeq = 0;
 let silentGain: GainNode | null = null;
 let analyser: AnalyserNode | null = null;
 let analyserSink: GainNode | null = null;
@@ -158,6 +175,13 @@ let loudnessGain: GainNode | null = null;
 let nightCompressor: DynamicsCompressorNode | null = null;
 /** 母线真峰值限幅：threshold −1.5 dBFS、ratio 20、attack 1 ms、release 100 ms。 */
 let masterLimiter: DynamicsCompressorNode | null = null;
+/**
+ * 投送取流专用的旁路限幅与汇点：EQ 最多 +12 dB，直接取 nightCompressor 的样点会超过 0 dBFS，
+ * 转 int16 时被硬削 → 接收端听到的就是「爆音」。这里与母线同参限幅，且刻意放在本地音量与
+ * 母闸之前：接收端自己有音量，测听分轨把母闸压到 0 时也不该把投送一起静音。
+ */
+let airplayLimiter: DynamicsCompressorNode | null = null;
+let airplayBus: GainNode | null = null;
 /** 0=正常，1=最大程度压低伴奏；由 player.ts 在淡出时推动。 */
 let vocalFadeAmount = 0;
 /** 低频/高频最大衰减量（dB），只压伴奏不碰中频人声。 */
@@ -548,6 +572,16 @@ export function scheduleElementEntry(element: HTMLAudioElement, start: number, e
   param.linearRampToValueAtTime(0.3,end);
   param.linearRampToValueAtTime(1,end+recovery);
 }
+
+/**
+ * 元素支路上的可调延迟。
+ *
+ * 分轨（`AudioBufferSourceNode`）与元素（`MediaElementAudioSourceNode`）进同一张图时
+ * 相位并不齐：谁在前取决于浏览器给媒体元素留的缓冲。把延迟加在需要「往后挪」的那一支上，
+ * 换手时内容位置才能对上，不会有可听的时间跳。
+ *
+ * 幂等：重复调用复用同一个节点，只改时间。
+ */
 
 export function setDeckStemGain(element: HTMLAudioElement, value: number, rampMs = 0): void {
   const node = deckNodes.get(element);
@@ -1119,7 +1153,13 @@ export async function startAudioTap(): Promise<void> {
       return;
     }
     const tapReady = await ensureTapGraph(ctx);
-    if (!wantRunning) return;
+    if (!wantRunning) {
+      // stopAudioTap() 可能在 worklet 模块加载期间就跑了：那一轮 teardown 早于节点创建，
+      // 节点会在之后接上并持续 postMessage。每个投送会话漏一个，宿主就会收到 N 倍速的 PCM，
+      // 环缓冲一直被裁剪，听感就是连续的爆音。这里补一次清理，确保取消后不留节点。
+      teardownTapNodes();
+      return;
+    }
     if (!tapReady) {
       reportCaptureFailure('AudioWorklet 与 ScriptProcessor 均不可用');
       return;
@@ -1197,21 +1237,35 @@ export function stopAudioTap(): void {
  * Leaving the nodes connected keeps the worklet/processor running for nothing.
  */
 function teardownTapNodes(): void {
-  try {
-    workletNode?.disconnect();
-  } catch {
-    // already disconnected
-  }
-  workletNode = null;
-  if (processor) {
+  for (const node of tapNodes) {
     try {
-      processor.disconnect();
+      node.port.postMessage({ stop: true });
+    } catch {
+      // port 已关闭
+    }
+    try {
+      node.port.onmessage = null;
+    } catch {
+      // already detached
+    }
+    try {
+      node.disconnect();
     } catch {
       // already disconnected
     }
-    processor.onaudioprocess = null;
-    processor = null;
   }
+  tapNodes.clear();
+  workletNode = null;
+  for (const proc of tapProcessors) {
+    try {
+      proc.onaudioprocess = null;
+      proc.disconnect();
+    } catch {
+      // already disconnected
+    }
+  }
+  tapProcessors.clear();
+  processor = null;
   try {
     silentGain?.disconnect();
   } catch {
@@ -1331,6 +1385,7 @@ function buildLocalGraph(ctx: AudioContext): boolean {
     vocalHigh.frequency.value = 4200;
     vocalHigh.gain.value = 0;
     // 串起来：deckMix → 10 段 EQ → 人声保留搁架 → 分轨闸 → 总音量 → 夜间压缩 → 本地增益 → 母闸 → 真峰值限幅 → 输出。
+    // 投送从夜间压缩之后另起一路：→ 旁路限幅 → 取流 bus（不经过本地增益与母闸）。
     let tail: AudioNode = deckMix;
     for (const filter of eqFilters) {
       tail.connect(filter);
@@ -1354,6 +1409,18 @@ function buildLocalGraph(ctx: AudioContext): boolean {
     stemMonitorMute.connect(loudnessGain);
     loudnessGain.connect(nightCompressor);
     nightCompressor.connect(localGain);
+    // 投送旁路：nightCompressor → 限幅 → 取流 bus。只由取流节点（静音下拉链）拉取，
+    // 不接 destination，所以本地播放链一级都不改，也不会被本地音量/母闸影响。
+    airplayLimiter = ctx.createDynamicsCompressor();
+    airplayLimiter.threshold.value = -1.5;
+    airplayLimiter.knee.value = 0;
+    airplayLimiter.ratio.value = 20;
+    airplayLimiter.attack.value = 0.001;
+    airplayLimiter.release.value = 0.1;
+    airplayBus = ctx.createGain();
+    airplayBus.gain.value = 1;
+    nightCompressor.connect(airplayLimiter);
+    airplayLimiter.connect(airplayBus);
     masterGate = ctx.createGain();
     masterGate.gain.value = stemMonitorActive ? 0 : 1;
     localGain.connect(masterGate);
@@ -1393,7 +1460,7 @@ function buildLocalGraph(ctx: AudioContext): boolean {
 
 /** 建取流链路：优先 AudioWorklet，失败回退 ScriptProcessor。 */
 async function ensureTapGraph(ctx: AudioContext): Promise<boolean> {
-  if (workletNode || processor) return true;
+  if (workletNode || processor || tapNodes.size > 0 || tapProcessors.size > 0) return true;
   if (await ensureWorklet(ctx)) return true;
   return ensureScriptProcessor(ctx);
 }
@@ -1405,6 +1472,8 @@ async function ensureWorklet(ctx: AudioContext): Promise<boolean> {
   try {
     url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'application/javascript' }));
     await ctx.audioWorklet.addModule(url);
+    // 建新节点前先把旧的全拆掉：并发 start 不可能留下两个在跑的节点。
+    teardownTapNodes();
     const node = new AudioWorkletNode(ctx, 'zilux-tap', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
@@ -1413,14 +1482,25 @@ async function ensureWorklet(ctx: AudioContext): Promise<boolean> {
       channelCountMode: 'explicit',
       channelInterpretation: 'speakers',
     });
-    node.port.onmessage = handleWorkletBlock;
+    // 只有「当前节点」的块才转发：被替换掉的旧节点就算还活着，也进不了宿主。
+    const tapId = ++tapSeq;
+    node.port.onmessage = (event: MessageEvent) => {
+      if (node !== workletNode) return;
+      handleWorkletBlock(event, tapId);
+    };
+    tapNodes.add(node);
     node.port.postMessage({ type: 'setBlock', block: BLOCK_FRAMES });
     silentGain = ctx.createGain();
     silentGain.gain.value = 0;
-    (eqOutput() ?? mediaSource).connect(node);
+    (airplayBus ?? eqOutput() ?? mediaSource).connect(node);
     node.connect(silentGain);
     silentGain.connect(ctx.destination);
     workletNode = node;
+    if (!wantRunning) {
+      // 模块加载期间被取消：别把刚接好的节点留在图里（否则它会一直往页面外送重复音频）。
+      teardownTapNodes();
+      return false;
+    }
     return true;
   } catch (err) {
     console.warn('[audioTap] AudioWorklet unavailable, falling back to ScriptProcessor', err);
@@ -1433,13 +1513,24 @@ async function ensureWorklet(ctx: AudioContext): Promise<boolean> {
 function ensureScriptProcessor(ctx: AudioContext): boolean {
   if (!mediaSource) return false;
   try {
-    processor = ctx.createScriptProcessor(BLOCK_FRAMES, 2, 2);
-    processor.onaudioprocess = handleProcess;
+    teardownTapNodes();
+    const proc = ctx.createScriptProcessor(BLOCK_FRAMES, 2, 2);
+    const tapId = ++tapSeq;
+    proc.onaudioprocess = (event: AudioProcessingEvent) => {
+      if (proc !== processor) return;
+      handleProcess(event, tapId);
+    };
+    processor = proc;
+    tapProcessors.add(proc);
     silentGain = ctx.createGain();
     silentGain.gain.value = 0;
-    (eqOutput() ?? mediaSource).connect(processor);
-    processor.connect(silentGain);
+    (airplayBus ?? eqOutput() ?? mediaSource).connect(proc);
+    proc.connect(silentGain);
     silentGain.connect(ctx.destination);
+    if (!wantRunning) {
+      teardownTapNodes();
+      return false;
+    }
     return true;
   } catch (err) {
     console.warn('[audioTap] ScriptProcessor unavailable', err);
@@ -1499,7 +1590,7 @@ function applyVocalFade(): void {
   }
 }
 
-function handleWorkletBlock(event: MessageEvent): void {
+function handleWorkletBlock(event: MessageEvent, tapId: number): void {
   if (!running || !context) return;
   const data = event.data as { pcm?: Int16Array } | null;
   const pcm = data?.pcm;
@@ -1510,11 +1601,12 @@ function handleWorkletBlock(event: MessageEvent): void {
     action: 'push',
     rate: context.sampleRate,
     channels: 2,
+    tap: tapId,
     data: encodeBase64(pcm),
   });
 }
 
-function handleProcess(event: AudioProcessingEvent): void {
+function handleProcess(event: AudioProcessingEvent, tapId: number): void {
   if (!running || !context) return;
   const input = event.inputBuffer;
   const frames = input.length;
@@ -1535,6 +1627,7 @@ function handleProcess(event: AudioProcessingEvent): void {
     action: 'push',
     rate: context.sampleRate,
     channels,
+    tap: tapId,
     data: encodeBase64(pcm),
   });
 }

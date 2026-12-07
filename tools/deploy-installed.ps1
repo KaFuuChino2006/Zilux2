@@ -41,6 +41,13 @@ if (-not $DryRun) {
     Copy-Item (Join-Path $webSource 'index.html') (Join-Path $webTarget 'index.html') -Force
 }
 
+# 根目录的独立演示页（public\*.html，如 glass-lab.html）一并同步，不动 index.html 与既有页面。
+$extraPages = Get-ChildItem $webSource -File -Filter '*.html' | Where-Object { $_.Name -ne 'index.html' }
+if ($extraPages) {
+    Step ("sync {0} standalone page(s): {1}" -f $extraPages.Count, ($extraPages.Name -join ', '))
+    if (-not $DryRun) { $extraPages | Copy-Item -Destination $webTarget -Force }
+}
+
 # 旧 bundle 已无引用：只删装机版 assets 里不在新集合中的文件。
 $keep = $newAssets.Name
 $stale = Get-ChildItem (Join-Path $webTarget 'assets') -File | Where-Object { $keep -notcontains $_.Name }

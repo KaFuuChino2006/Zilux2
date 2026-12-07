@@ -117,6 +117,19 @@ internal sealed class Ap2AudioConnection : IAirPlayConnection
     public void Flush() => _connection.Flush();
 
     /// <inheritdoc />
+    public void SetMetadata(AirPlayTrackMetadata metadata) => _connection.SetMetadata(metadata);
+
+    /// <inheritdoc />
+    public void SetProgress(TimeSpan position, TimeSpan duration) =>
+        _connection.SetProgress(position, duration);
+
+    /// <inheritdoc />
+    public void SetArtwork(byte[] jpeg) => _connection.SetArtwork(jpeg);
+
+    /// <inheritdoc />
+    public AirPlayConnectionSnapshot Snapshot() => _connection.Snapshot();
+
+    /// <inheritdoc />
     public void Teardown() => _connection.Teardown();
 
     /// <inheritdoc />

@@ -84,10 +84,46 @@ internal sealed class AirPlayService : IDisposable
     private int _volumePercent = 70;
     private bool _disposed;
 
+    /// <summary>Latest now-playing snapshot reported by the page; pushed to receivers on change.</summary>
+    private AirPlayTrackMetadata? _metadata;
+    private DateTime _lastProgressUtc = DateTime.MinValue;
+    private TimeSpan _lastProgressPosition = TimeSpan.Zero;
+    private byte[]? _artwork;
+    private string? _artworkKey;
+
+    /// <summary>Sender-side jitter buffer target (ms) handed to new streamers.</summary>
+    private int _bufferTargetMilliseconds = 120;
+    private bool _autoBufferTarget = true;
+
+    /// <summary>Latency requested from AirPlay 2 receivers when a session is opened (per device override below).</summary>
+    private int _latencyMilliseconds = 300;
+    private readonly Dictionary<string, int> _deviceLatency = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _passwords = new(StringComparer.Ordinal);
+
+    /// <summary>Background reconnect loops, one per receiver that dropped while others kept playing.</summary>
+    private readonly Dictionary<string, CancellationTokenSource> _reconnects = new(StringComparer.Ordinal);
+    private int _reconnectAttempts;
+
     /// <summary>
-    /// Receiver buffer latency (ms) requested from AirPlay 2 receivers in new sessions. Read by the
-    /// transport factories in <c>App.xaml.cs</c>, so a change only affects the next connection.
-    /// 300 ms absorbs WiFi jitter; lower values feel snappier but may crackle on a noisy network.
+    /// Lifetime token of the current streaming session. Cancelled when the user stops casting, so a
+    /// reconnect loop scheduled by a late ConnectionLost cannot resurrect the session.
+    /// </summary>
+    private CancellationTokenSource? _sessionCts;
+
+    /// <summary>Debounced latency re-negotiations, one per receiver (or "*" for every receiver).</summary>
+    private readonly Dictionary<string, CancellationTokenSource> _latencyApplies = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Receivers whose session is being rebuilt on purpose (latency re-negotiation). A drop reported
+    /// by the old connection must not be treated as a fault: no error banner, no auto-reconnect.
+    /// </summary>
+    private readonly Dictionary<string, long> _hotLatencyUntil = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Receiver buffer latency (ms) requested from AirPlay 2 receivers in new sessions. Kept for
+    /// the transport factories in <c>App.xaml.cs</c> as the process-wide default; per-connection
+    /// values come from <see cref="LatencyForDevice"/>. 300 ms absorbs WiFi jitter; lower values
+    /// feel snappier but may crackle on a noisy network.
     /// </summary>
     private static int _defaultLatencyMilliseconds = 300;
 
@@ -97,8 +133,37 @@ internal sealed class AirPlayService : IDisposable
         set => Volatile.Write(ref _defaultLatencyMilliseconds, Math.Clamp(value, 100, 600));
     }
 
-    /// <summary>Latency (ms) that will be requested by the next AirPlay 2 connection.</summary>
-    public int LatencyMilliseconds => DefaultLatencyMilliseconds;
+    /// <summary>Latency (ms) that will be requested by the next connection.</summary>
+    public int LatencyMilliseconds
+    {
+        get { lock (_gate) return _latencyMilliseconds; }
+    }
+
+    /// <summary>Sender-side jitter buffer target (40–400 ms) applied to the running stream.</summary>
+    public int BufferTargetMilliseconds
+    {
+        get { lock (_gate) return _bufferTargetMilliseconds; }
+    }
+
+    /// <summary>True while the streamer raises/lowers the water mark on its own.</summary>
+    public bool AutoBufferTarget
+    {
+        get { lock (_gate) return _autoBufferTarget; }
+    }
+
+    /// <summary>Estimated end-to-end delay of the running session (sender buffer + receiver buffer).</summary>
+    public int EstimatedLatencyMilliseconds
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _streamer is { } streamer
+                    ? streamer.EstimatedLatencyMilliseconds
+                    : _bufferTargetMilliseconds + LatencyForDevice(null);
+            }
+        }
+    }
 
     /// <param name="discovery">mDNS browser, or null when sockets could not be created.</param>
     /// <param name="encoderFactory">Creates a fresh ALAC encoder per session.</param>
@@ -357,6 +422,14 @@ internal sealed class AirPlayService : IDisposable
         }
 
         CancelConnect();
+        CancelAutoReconnect(deviceId);
+        if (!string.IsNullOrEmpty(password))
+        {
+            lock (_gate)
+            {
+                _passwords[deviceId] = password;
+            }
+        }
 
         var cts = new CancellationTokenSource();
         _connectCts = cts;
@@ -416,18 +489,38 @@ internal sealed class AirPlayService : IDisposable
             return;
         }
 
+        HostLog.Info("[airplay] disconnect requested (all receivers)");
         CancelConnect();
+        CancelAutoReconnect();
+        CancelLatencyApplies();
         AirPlayStreamer? streamer;
+        CancellationTokenSource? session;
         lock (_gate)
         {
             streamer = _streamer;
             _streamer = null;
             _actives.Clear();
+            // 先把会话生命周期作废：收尾线程稍后报的 ConnectionLost 就不会再触发重连。
+            session = _sessionCts;
+            _sessionCts = null;
             // A disconnect is a user-visible return to idle, even after an error: the error
             // banner must not survive the teardown that the user just requested.
             _state = AirPlayState.Idle;
             _code = null;
             _error = null;
+        }
+
+        if (session is not null)
+        {
+            try
+            {
+                session.Cancel();
+                session.Dispose();
+            }
+            catch
+            {
+                // ignored: cancellation never affects the teardown below
+            }
         }
 
         // Publish before the blocking teardown so the UI leaves "streaming" immediately.
@@ -515,6 +608,8 @@ internal sealed class AirPlayService : IDisposable
             return;
         }
 
+        HostLog.Info($"[airplay] disconnect requested device={deviceId}");
+        CancelAutoReconnect(deviceId);
         AirPlayStreamer? streamer;
         var remaining = 0;
         lock (_gate)
@@ -671,18 +766,706 @@ internal sealed class AirPlayService : IDisposable
     }
 
     /// <summary>
-    /// Changes the requested AirPlay 2 output latency (100–600 ms, clamped). Existing sessions keep
-    /// the latency they negotiated, so this applies from the next connection on.
+    /// Changes the requested AirPlay 2 output latency (100–600 ms, clamped). The receiver buffer is
+    /// negotiated in the stream SETUP, so a live session cannot be retuned in place: when the value
+    /// changes while that receiver is streaming, its session is rebuilt after a short debounce and
+    /// the new latency is negotiated (roughly one second of silence). Changes for a receiver that is
+    /// not streaming simply apply on its next connect. Passing a device id stores a per-device
+    /// override (the settings panel exposes this per row); without one the process-wide default is
+    /// updated and every streaming receiver is rebuilt.
     /// </summary>
-    public void SetLatency(int milliseconds)
+    public void SetLatency(int milliseconds, string? deviceId = null)
     {
         var value = Math.Clamp(milliseconds, 100, 600);
-        var previous = DefaultLatencyMilliseconds;
-        DefaultLatencyMilliseconds = value;
+        int previous;
+        bool streaming;
+        lock (_gate)
+        {
+            if (string.IsNullOrEmpty(deviceId))
+            {
+                previous = _latencyMilliseconds;
+                _latencyMilliseconds = value;
+            }
+            else
+            {
+                previous = _deviceLatency.TryGetValue(deviceId, out var stored) ? stored : _latencyMilliseconds;
+                _deviceLatency[deviceId] = value;
+            }
+
+            streaming = _state == AirPlayState.Streaming;
+        }
+
         if (value != previous)
         {
-            HostLog.Info($"[airplay] latency {previous}ms -> {value}ms (applies on next connect)");
+            var mode = streaming ? "re-negotiating live session" : "applies on next connect";
+            HostLog.Info($"[airplay] latency {previous}ms -> {value}ms device={deviceId ?? "default"} ({mode})");
         }
+
+        Publish();
+
+        if (value != previous && streaming)
+        {
+            ScheduleLatencyApply(deviceId);
+        }
+    }
+
+    /// <summary>
+    /// Keeps a group aligned: a receiver joining while others already stream inherits the largest
+    /// latency in the group. Mismatched buffers make the same track leave different speakers at
+    /// different moments, which is exactly what a multi-room setup must avoid.
+    /// </summary>
+    private int AlignLatencyForGroup(string deviceId)
+    {
+        int own, groupMax;
+        lock (_gate)
+        {
+            own = _deviceLatency.TryGetValue(deviceId, out var stored) ? stored : _latencyMilliseconds;
+            groupMax = own;
+            foreach (var active in _actives)
+            {
+                if (string.Equals(active.Id, deviceId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                groupMax = Math.Max(
+                    groupMax,
+                    _deviceLatency.TryGetValue(active.Id, out var other) ? other : _latencyMilliseconds);
+            }
+
+            if (groupMax > own)
+            {
+                _deviceLatency[deviceId] = groupMax;
+            }
+        }
+
+        if (groupMax > own)
+        {
+            HostLog.Info($"[airplay] latency aligned device={deviceId} {own}ms -> {groupMax}ms (group)");
+        }
+
+        return groupMax;
+    }
+
+    /// <summary>
+    /// Bumps the stored latency of a receiver that just lost its session, so the next connect asks
+    /// for a larger receiver buffer. Capped at 600 ms and only logged when it actually changes.
+    /// </summary>
+    private void RaiseLatencyAfterLoss(string deviceId)
+    {
+        int previous, raised;
+        lock (_gate)
+        {
+            previous = _deviceLatency.TryGetValue(deviceId, out var stored) ? stored : _latencyMilliseconds;
+            raised = Math.Min(600, previous + 40);
+            if (raised > previous)
+            {
+                _deviceLatency[deviceId] = raised;
+            }
+        }
+
+        if (raised > previous)
+        {
+            HostLog.Info($"[airplay] latency raised for unstable device={deviceId} {previous}ms -> {raised}ms (next connect)");
+        }
+    }
+
+    /// <summary>Latency that the next connection to <paramref name="deviceId"/> will request.</summary>
+    public int LatencyForDevice(string? deviceId)
+    {
+        lock (_gate)
+        {
+            if (!string.IsNullOrEmpty(deviceId) && _deviceLatency.TryGetValue(deviceId, out var stored))
+            {
+                return stored;
+            }
+
+            return _latencyMilliseconds;
+        }
+    }
+
+    /// <summary>
+    /// Sets the sender-side jitter buffer target (40–400 ms) of the running stream. Lower trades
+    /// drop-out tolerance for latency; the change is immediate (the capture loop trims to it).
+    /// </summary>
+    public void SetBufferTarget(int milliseconds)
+    {
+        var value = Math.Clamp(milliseconds, 40, 400);
+        AirPlayStreamer? streamer;
+        int previous;
+        lock (_gate)
+        {
+            previous = _bufferTargetMilliseconds;
+            _bufferTargetMilliseconds = value;
+            _autoBufferTarget = false;
+            streamer = _streamer;
+        }
+
+        if (streamer is not null)
+        {
+            // Manual wins over automatic: the streamer stops adapting until the panel turns it back on.
+            streamer.AutoBufferTarget = false;
+            streamer.BufferTargetMilliseconds = value;
+        }
+
+        if (value != previous)
+        {
+            HostLog.Info($"[airplay] buffer target {previous}ms -> {value}ms (manual)");
+        }
+
+        Publish();
+    }
+
+    /// <summary>
+    /// Turns adaptive buffering on or off. When on, the streamer keeps the configured value as a
+    /// starting point and moves it by ±10–20 ms against measured underruns.
+    /// </summary>
+    public void SetAutoBuffer(bool enabled)
+    {
+        AirPlayStreamer? streamer;
+        bool previous;
+        lock (_gate)
+        {
+            previous = _autoBufferTarget;
+            _autoBufferTarget = enabled;
+            streamer = _streamer;
+        }
+
+        if (streamer is not null)
+        {
+            streamer.AutoBufferTarget = enabled;
+        }
+
+        if (previous != enabled)
+        {
+            HostLog.Info($"[airplay] adaptive buffer {(enabled ? "on" : "off")}");
+        }
+
+        Publish();
+    }
+
+    /// <summary>
+    /// Forwards a now-playing snapshot from the page. Metadata is pushed when the track changes and
+    /// the playhead at most once per second (or immediately after a seek), so the 5 Hz media report
+    /// never floods the RTSP session.
+    /// </summary>
+    public void UpdateNowPlaying(AirPlayTrackMetadata metadata)
+    {
+        if (!metadata.HasTrack)
+        {
+            return;
+        }
+
+        AirPlayStreamer? streamer;
+        bool trackChanged;
+        bool progressDue;
+        var now = DateTime.UtcNow;
+        lock (_gate)
+        {
+            var previous = _metadata;
+            trackChanged = previous is null || !previous.SameTrack(metadata);
+            progressDue = trackChanged
+                          || (now - _lastProgressUtc).TotalSeconds >= 1.0
+                          || Math.Abs((metadata.Position - _lastProgressPosition).TotalSeconds) > 3.0;
+            _metadata = metadata;
+            if (progressDue)
+            {
+                _lastProgressUtc = now;
+                _lastProgressPosition = metadata.Position;
+            }
+
+            streamer = _streamer;
+        }
+
+        if (streamer is null)
+        {
+            return;
+        }
+
+        if (trackChanged)
+        {
+            HostLog.Info($"[airplay] now playing \"{metadata.Title}\" — {metadata.Artist}");
+            streamer.BroadcastMetadata(metadata);
+        }
+
+        if (progressDue)
+        {
+            streamer.BroadcastProgress(metadata.Position, metadata.Duration);
+        }
+    }
+
+    /// <summary>
+    /// Pushes cover art to every receiver. <paramref name="key"/> deduplicates the host's artwork
+    /// pipeline (normally the source URL), so the JPEG is only re-sent when the cover changes.
+    /// </summary>
+    public void PushArtwork(string key, byte[] jpeg)
+    {
+        if (jpeg.Length == 0)
+        {
+            return;
+        }
+
+        AirPlayStreamer? streamer;
+        lock (_gate)
+        {
+            if (_artwork is not null && string.Equals(_artworkKey, key, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _artworkKey = key;
+            _artwork = jpeg;
+            streamer = _streamer;
+        }
+
+        streamer?.BroadcastArtwork(jpeg);
+    }
+
+    /// <summary>Re-pushes the cached metadata/artwork/playhead after a receiver joins or reconnects.</summary>
+    private void PushNowPlaying()
+    {
+        AirPlayStreamer? streamer;
+        AirPlayTrackMetadata? metadata;
+        byte[]? artwork;
+        lock (_gate)
+        {
+            streamer = _streamer;
+            metadata = _metadata;
+            artwork = _artwork;
+        }
+
+        if (streamer is null)
+        {
+            return;
+        }
+
+        if (metadata is not null)
+        {
+            // 连接前就已在播放的曲目不会有「换歌」日志（第 962 行只在推流中记），这里补一条，
+            // 否则 host.log 里看不到接收端实际拿到了什么。
+            HostLog.Info($"[airplay] now playing \"{metadata.Title}\" — {metadata.Artist}");
+            streamer.BroadcastMetadata(metadata);
+            streamer.BroadcastProgress(metadata.Position, metadata.Duration);
+        }
+
+        if (artwork is not null)
+        {
+            streamer.BroadcastArtwork(artwork);
+        }
+    }
+
+    /// <summary>Sender/receiver counters for the "投送诊断" block (host.log gets the same numbers).</summary>
+    public AirPlayStats GetStats()
+    {
+        AirPlayStreamer? streamer;
+        string state;
+        int latency;
+        int buffer;
+        int attempts;
+        lock (_gate)
+        {
+            streamer = _streamer;
+            state = _state.ToString().ToLowerInvariant();
+            latency = _latencyMilliseconds;
+            buffer = _bufferTargetMilliseconds;
+            attempts = Volatile.Read(ref _reconnectAttempts);
+        }
+
+        return streamer?.CreateStats(state, latency, attempts)
+               ?? new AirPlayStats
+               {
+                   State = state,
+                   LatencyMilliseconds = latency,
+                   BufferMilliseconds = buffer,
+                   ReconnectAttempts = attempts,
+               };
+    }
+
+    /// <summary>
+    /// Cancels a scheduled auto-reconnect (and returns true when one was pending) so an explicit
+    /// disconnect or reconnect never races the background retry loop.
+    /// </summary>
+    private bool CancelAutoReconnect(string? deviceId = null)
+    {
+        CancellationTokenSource[] pending;
+        lock (_gate)
+        {
+            if (_reconnects.Count == 0)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(deviceId))
+            {
+                if (!_reconnects.Remove(deviceId, out var one))
+                {
+                    return false;
+                }
+
+                pending = new[] { one };
+            }
+            else
+            {
+                pending = _reconnects.Values.ToArray();
+                _reconnects.Clear();
+            }
+        }
+
+        // The owning loop observes cancellation and disposes its own source; disposing here could
+        // race its pending Task.Delay registration.
+        foreach (var cts in pending)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Debounces a latency change into one session rebuild per receiver. Slider drags fire several
+    /// updates in a row; only the last value should cost a handshake, so an older pending rebuild is
+    /// cancelled and replaced.
+    /// </summary>
+    private void ScheduleLatencyApply(string? deviceId)
+    {
+        var key = deviceId ?? "*";
+        CancellationTokenSource cts;
+        lock (_gate)
+        {
+            if (_latencyApplies.Remove(key, out var previous))
+            {
+                // The owning task observes cancellation and disposes its own source.
+                try { previous.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            cts = new CancellationTokenSource();
+            _latencyApplies[key] = cts;
+        }
+
+        _ = Task.Run(() => ApplyLatencyAsync(deviceId, key, cts));
+    }
+
+    /// <summary>Cancels every pending latency rebuild (disconnect, dispose, explicit reconnect).</summary>
+    private void CancelLatencyApplies()
+    {
+        CancellationTokenSource[] pending;
+        lock (_gate)
+        {
+            if (_latencyApplies.Count == 0)
+            {
+                return;
+            }
+
+            pending = _latencyApplies.Values.ToArray();
+            _latencyApplies.Clear();
+        }
+
+        foreach (var cts in pending)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    /// <summary>True while a receiver's session is being rebuilt for a latency change.</summary>
+    private bool IsHotLatency(string deviceId)
+    {
+        lock (_gate)
+        {
+            if (!_hotLatencyUntil.TryGetValue(deviceId, out var until))
+            {
+                return false;
+            }
+
+            if (until > Environment.TickCount64)
+            {
+                return true;
+            }
+
+            _hotLatencyUntil.Remove(deviceId);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the sessions of the affected receivers so the new latency reaches their SETUP. The
+    /// old connection is torn down first (a second session to the same device would play twice);
+    /// the streamer is only stopped when the last receiver goes away.
+    /// </summary>
+    private async Task ApplyLatencyAsync(string? deviceId, string key, CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(500), token).ConfigureAwait(false);
+
+            List<string> targets;
+            lock (_gate)
+            {
+                if (_disposed || _state != AirPlayState.Streaming)
+                {
+                    return;
+                }
+
+                targets = deviceId is null
+                    ? _actives.Select(active => active.Id).ToList()
+                    : _actives
+                        .Where(active => string.Equals(active.Id, deviceId, StringComparison.Ordinal))
+                        .Select(active => active.Id)
+                        .ToList();
+            }
+
+            foreach (var id in targets)
+            {
+                token.ThrowIfCancellationRequested();
+
+                string? password;
+                int latency;
+                lock (_gate)
+                {
+                    _passwords.TryGetValue(id, out password);
+                    latency = _deviceLatency.TryGetValue(id, out var stored) ? stored : _latencyMilliseconds;
+                    _hotLatencyUntil[id] = Environment.TickCount64 + 20_000;
+                }
+
+                HostLog.Info($"[airplay] applying latency {latency}ms device={id}: rebuilding session");
+                DisconnectDevice(id);
+                Connect(id, password);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer value or by an explicit disconnect.
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] latency apply failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_latencyApplies.TryGetValue(key, out var current) && ReferenceEquals(current, cts))
+                {
+                    _latencyApplies.Remove(key);
+                }
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Schedules a bounded auto-reconnect for one receiver. Skipped when the device disappeared from
+    /// discovery, is already streaming, or a retry loop for it is still running. The loop rebuilds a
+    /// streamer when the dropped receiver was the last one, otherwise it re-attaches to the live one.
+    /// </summary>
+    private void ScheduleAutoReconnect(string deviceId)
+    {
+        if (_disposed || string.IsNullOrEmpty(deviceId))
+        {
+            return;
+        }
+
+        CancellationTokenSource cts;
+        CancellationToken sessionToken;
+        lock (_gate)
+        {
+            if (_disposed || _reconnects.ContainsKey(deviceId))
+            {
+                return;
+            }
+
+            if (!_devices.Any(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal))
+                || _actives.Any(active => string.Equals(active.Id, deviceId, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            if (_sessionCts is null)
+            {
+                // 没有进行中的会话（用户刚点了停止，收尾线程晚一步才报 ConnectionLost）：不重连。
+                HostLog.Info($"[airplay] auto-reconnect skipped: no live session id={deviceId}");
+                return;
+            }
+
+            sessionToken = _sessionCts.Token;
+            cts = new CancellationTokenSource();
+            _reconnects[deviceId] = cts;
+        }
+
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, sessionToken);
+        HostLog.Info($"[airplay] auto-reconnect scheduled id={deviceId}");
+        _ = Task.Run(() => ReconnectLoopAsync(deviceId, cts, linked));
+    }
+
+    private async Task ReconnectLoopAsync(string deviceId, CancellationTokenSource cts, CancellationTokenSource linked)
+    {
+        var token = linked.Token;
+        var delaysSeconds = new[] { 1, 2, 4, 8, 15 };
+        try
+        {
+            for (var attempt = 0; attempt < delaysSeconds.Length; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaysSeconds[attempt]), token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+
+                AirPlayDeviceInfo? device;
+                lock (_gate)
+                {
+                    device = _devices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal));
+                    if (_actives.Any(active => string.Equals(active.Id, deviceId, StringComparison.Ordinal)))
+                    {
+                        HostLog.Info($"[airplay] auto-reconnect stopped: device is streaming again id={deviceId}");
+                        return;
+                    }
+                }
+
+                if (device is null)
+                {
+                    HostLog.Info($"[airplay] auto-reconnect stopped: device is gone id={deviceId}");
+                    return;
+                }
+
+                Interlocked.Increment(ref _reconnectAttempts);
+                HostLog.Info($"[airplay] reconnect attempt {attempt + 1}/{delaysSeconds.Length} device={device.Name}");
+                try
+                {
+                    await ReconnectOnceAsync(device, token).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    HostLog.Warn($"[airplay] reconnect failed device={device.Name}: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+
+            HostLog.Warn($"[airplay] auto-reconnect gave up id={deviceId}");
+            bool stillStreaming;
+            lock (_gate)
+            {
+                stillStreaming = _state == AirPlayState.Streaming;
+            }
+
+            if (stillStreaming)
+            {
+                SetTransientError("network", "设备已断开，自动重连未能恢复");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            HostLog.Info($"[airplay] auto-reconnect cancelled id={deviceId}");
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_reconnects.TryGetValue(deviceId, out var current) && ReferenceEquals(current, cts))
+                {
+                    _reconnects.Remove(deviceId);
+                }
+            }
+
+            cts.Dispose();
+            linked.Dispose();
+        }
+    }
+
+    private Task ReconnectOnceAsync(AirPlayDeviceInfo device, CancellationToken token)
+    {
+        string? password;
+        bool hasSession;
+        lock (_gate)
+        {
+            _passwords.TryGetValue(device.Id, out password);
+            hasSession = _sessionCts is { IsCancellationRequested: false };
+        }
+
+        if (!hasSession)
+        {
+            HostLog.Info($"[airplay] reconnect aborted: session ended device={device.Name}");
+            return Task.CompletedTask;
+        }
+
+        var target = new RaopTarget
+        {
+            Name = device.Name,
+            Host = device.Host,
+            Port = device.Port,
+            RequiresPassword = device.RequiresPassword,
+        };
+        var options = new RaopOptions
+        {
+            Password = string.IsNullOrEmpty(password) ? null : password,
+            ReceiverLatencyMilliseconds = AlignLatencyForGroup(device.Id),
+        };
+
+        var connection = ConnectTransport(device, target, options, token);
+        if (token.IsCancellationRequested)
+        {
+            connection.Dispose();
+            throw new OperationCanceledException(token);
+        }
+
+        AirPlayStreamer? existing;
+        lock (_gate)
+        {
+            existing = _streamer;
+        }
+
+        if (existing is { IsRunning: true })
+        {
+            existing.AddConnection(device.Id, connection);
+            existing.ReceiverLatencyMilliseconds = Math.Max(
+                existing.ReceiverLatencyMilliseconds,
+                options.ReceiverLatencyMilliseconds);
+        }
+        else
+        {
+            var encoder = connection is Ap2AudioConnection && _airPlay2EncoderFactory is not null
+                ? _airPlay2EncoderFactory()
+                : _encoderFactory();
+            var streamer = new AirPlayStreamer(encoder)
+            {
+                BufferTargetMilliseconds = BufferTargetMilliseconds,
+                AutoBufferTarget = AutoBufferTarget,
+                ReceiverLatencyMilliseconds = options.ReceiverLatencyMilliseconds,
+            };
+            streamer.Faulted += OnStreamerFaulted;
+            streamer.ConnectionLost += OnConnectionLost;
+            streamer.VolumePercent = Volatile.Read(ref _volumePercent);
+            _audioTap.Reset();
+            streamer.Start(new[] { new AirPlayConnectionTarget(device.Id, connection) }, _audioTap);
+            connection = null; // owned by the streamer
+
+            lock (_gate)
+            {
+                _streamer = streamer;
+            }
+        }
+
+        lock (_gate)
+        {
+            if (!_actives.Any(active => string.Equals(active.Id, device.Id, StringComparison.Ordinal)))
+            {
+                _actives.Add((device.Id, device.Name, Volatile.Read(ref _volumePercent)));
+            }
+
+            _state = AirPlayState.Streaming;
+            _code = null;
+            _error = null;
+        }
+
+        HostLog.Info($"[airplay] reconnect succeeded device={device.Name}");
+        Publish();
+        PushNowPlaying();
+        return Task.CompletedTask;
     }
 
     public void Dispose()
@@ -693,6 +1476,8 @@ internal sealed class AirPlayService : IDisposable
         }
 
         _disposed = true;
+        CancelAutoReconnect();
+        CancelLatencyApplies();
         if (_discovery is not null)
         {
             _discovery.DevicesChanged -= OnDevicesChanged;
@@ -730,12 +1515,28 @@ internal sealed class AirPlayService : IDisposable
         }
 
         AirPlayStreamer? streamer;
+        CancellationTokenSource? session;
         lock (_gate)
         {
             streamer = _streamer;
             _streamer = null;
             _actives.Clear();
             _state = AirPlayState.Idle;
+            session = _sessionCts;
+            _sessionCts = null;
+        }
+
+        if (session is not null)
+        {
+            try
+            {
+                session.Cancel();
+                session.Dispose();
+            }
+            catch
+            {
+                // ignored: process is exiting
+            }
         }
 
         if (streamer is not null)
@@ -794,7 +1595,12 @@ internal sealed class AirPlayService : IDisposable
                 Port = device.Port,
                 RequiresPassword = device.RequiresPassword,
             };
-            var options = new RaopOptions { Password = string.IsNullOrEmpty(password) ? null : password };
+            var options = new RaopOptions
+            {
+                Password = string.IsNullOrEmpty(password) ? null : password,
+                ReceiverLatencyMilliseconds = AlignLatencyForGroup(device.Id),
+            };
+
 
             HostLog.Info($"[airplay] connect {device.Host}:{device.Port} name={device.Name} ap2={device.SupportsAirPlay2}");
             connection = ConnectTransport(device, target, options, token);
@@ -815,6 +1621,9 @@ internal sealed class AirPlayService : IDisposable
                 // Another receiver is already streaming: attach to the same capture pipeline and
                 // packet timeline so every device plays the exact same audio.
                 existing.AddConnection(device.Id, connection);
+                existing.ReceiverLatencyMilliseconds = Math.Max(
+                    existing.ReceiverLatencyMilliseconds,
+                    LatencyForDevice(device.Id));
                 connection = null; // owned by the streamer from here on
                 lock (_gate)
                 {
@@ -830,6 +1639,7 @@ internal sealed class AirPlayService : IDisposable
 
                 HostLog.Info($"[airplay] receiver added device={device.Name} actives={Status.ActiveCount}");
                 Publish();
+                PushNowPlaying();
                 return;
             }
 
@@ -843,6 +1653,9 @@ internal sealed class AirPlayService : IDisposable
             streamer.Faulted += OnStreamerFaulted;
             streamer.ConnectionLost += OnConnectionLost;
             streamer.VolumePercent = Volatile.Read(ref _volumePercent);
+            streamer.BufferTargetMilliseconds = BufferTargetMilliseconds;
+            streamer.AutoBufferTarget = AutoBufferTarget;
+            streamer.ReceiverLatencyMilliseconds = LatencyForDevice(device.Id);
             // The page starts tapping as soon as we enter "connecting" and keeps pushing in real
             // time while the handshake runs; that stale audio is roughly the handshake duration of
             // extra latency, so throw it away right before the streamer starts pulling.
@@ -860,6 +1673,10 @@ internal sealed class AirPlayService : IDisposable
                     _actives.Add((device.Id, device.Name, Volatile.Read(ref _volumePercent)));
                     _code = null;
                     _error = null;
+
+                    // 新会话：旧的停止信号作废，后续掉线重连都挂在这条生命周期上。
+                    _sessionCts?.Dispose();
+                    _sessionCts = new CancellationTokenSource();
                 }
             }
 
@@ -871,6 +1688,7 @@ internal sealed class AirPlayService : IDisposable
 
             HostLog.Info($"[airplay] streaming started device={device.Name} volume={_volumePercent}");
             Publish();
+            PushNowPlaying();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -988,6 +1806,14 @@ internal sealed class AirPlayService : IDisposable
 
     private void OnConnectionLost(string deviceId, Exception exception)
     {
+        if (IsHotLatency(deviceId))
+        {
+            // Expected teardown of the old session while the new latency is negotiated: neither an
+            // error nor a reconnect. The rebuild path re-adds the receiver on success.
+            HostLog.Info($"[airplay] old session closed for latency change id={deviceId}");
+            return;
+        }
+
         var remaining = 0;
         lock (_gate)
         {
@@ -996,6 +1822,10 @@ internal sealed class AirPlayService : IDisposable
         }
 
         HostLog.Warn($"[airplay] device dropped from stream id={deviceId}: {exception.GetType().Name}: {exception.Message}");
+
+        // A receiver that just lost its session is usually the flaky one: next connect asks for a
+        // bigger buffer instead of dropping the same way again.
+        RaiseLatencyAfterLoss(deviceId);
 
         if (remaining == 0)
         {
@@ -1013,10 +1843,13 @@ internal sealed class AirPlayService : IDisposable
             {
                 _teardownTask = Task.Run(() => StopStreamer(streamer));
             }
+
+            ScheduleAutoReconnect(deviceId);
             return;
         }
 
         SetTransientError("network", $"设备已断开：{exception.Message}");
+        ScheduleAutoReconnect(deviceId);
     }
 
     private void OnStreamerFaulted(Exception exception)
@@ -1302,7 +2135,7 @@ internal sealed class AirPlayService : IDisposable
             text.Contains("AirPlay 2", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("pairing", StringComparison.OrdinalIgnoreCase))
         {
-            return ("unsupported", "该设备需要 AirPlay 2 配对认证，当前版本暂不支持");
+            return ("unsupported", "该设备拒绝连接：请在 Mac 上开启「隔空播放接收器」，或换一台支持 AirPlay 的音箱");
         }
 
         if (text.Contains("401", StringComparison.Ordinal) ||

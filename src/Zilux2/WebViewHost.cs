@@ -1,13 +1,18 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Zilux2.AirPlay;
+using Zilux2.AirPlay.Audio;
+using Zilux2.AirPlay.Protocol;
 using Zilux2.Audio;
 using Zilux2.Local;
 using Zilux2.Media;
@@ -211,6 +216,16 @@ internal sealed class WebViewHost : IDisposable
     private readonly UpdateService? _updates;
     private const int OnlineRetryIntervalMs = 500;
     private const int OnlineRetryLimit = 40;
+
+    // Cover art for AirPlay: fetched from the page's loopback URL, downscaled to 300 px and sent as
+    // JPEG (application/x-dmap-tagged). One shared client, short timeout, failures are non-fatal.
+    private static readonly HttpClient AirPlayArtworkClient = new() { Timeout = TimeSpan.FromSeconds(6) };
+    private string? _airplayArtworkKey;
+    private int _airplayArtworkGeneration;
+
+    // 页面取流节点编号：同一页面上可能残留多个节点同时送 PCM，只认最新的一个。
+    private int _airplayTapId = -1;
+    private long _airplayTapIdStamp;
     private bool _disposed;
     private bool _trayParked;
     private bool _pageReady;
@@ -502,24 +517,10 @@ internal sealed class WebViewHost : IDisposable
             }
 
             HostLog.Info("webview2 initialized");
-            // 音频输出选择依赖 Chromium 的 enumerateDevices 完整列表：只有拿到麦克风权限后，
-            // 页面才会列出全部播放设备与名称（否则只有一条「默认值」）。这里先授权；页面平时
-            // 不调 getUserMedia，只有用户主动开启「麦克风混音」时才会真正采集麦克风。
-            try
-            {
-                var origin = new Uri(_plan.NavigationUrl).GetLeftPart(UriPartial.Authority);
-                await core.Profile.SetPermissionStateAsync(
-                    CoreWebView2PermissionKind.Microphone,
-                    origin,
-                    CoreWebView2PermissionState.Allow);
-                HostLog.Info($"webview2.microphonePermission granted origin={origin}");
-            }
-            catch (Exception exception)
-            {
-                HostLog.Warn($"webview2.microphonePermission failed: {exception.Message}");
-            }
-
+            // 先导航：麦克风授权只影响 enumerateDevices 的完整列表，不该挡首屏。
+            // 授权完成后 Chromium 会发 devicechange，页面会自己重新枚举设备。
             core.Navigate(_plan.NavigationUrl);
+            _ = GrantMicrophonePermissionAsync(core, _plan.NavigationUrl);
         }
         catch (Exception exception)
         {
@@ -529,6 +530,27 @@ internal sealed class WebViewHost : IDisposable
                 "无法启动 WebView2 运行时。\n" +
                 $"{exception.GetType().Name}: {exception.Message}\n\n" +
                 "请安装 Microsoft Edge WebView2 Runtime 后重新启动 Zilux2。");
+        }
+    }
+
+    /// <summary>
+    /// 导航后再授权麦克风：页面平时不调 getUserMedia，只有主动开启「麦克风混音」才会采集；
+    /// 但 enumerateDevices 需要权限才能列出完整播放设备。放到导航后，省掉首屏前的一次往返。
+    /// </summary>
+    private static async Task GrantMicrophonePermissionAsync(CoreWebView2 core, string navigationUrl)
+    {
+        try
+        {
+            var origin = new Uri(navigationUrl).GetLeftPart(UriPartial.Authority);
+            await core.Profile.SetPermissionStateAsync(
+                CoreWebView2PermissionKind.Microphone,
+                origin,
+                CoreWebView2PermissionState.Allow);
+            HostLog.Info($"webview2.microphonePermission granted origin={origin}");
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"webview2.microphonePermission failed: {exception.Message}");
         }
     }
 
@@ -1468,6 +1490,133 @@ internal sealed class WebViewHost : IDisposable
         _window.NotifyPlaybackState(state.Playing);
         // 后台切歌时用系统音频那条胶囊报一下曲目（前台有完整播放条，内部会自己让路）。
         _window.NotifyMediaTrack(state);
+        // AirPlay Now Playing：曲目 DMAP、每秒一次播放进度、封面（按 URL 去重）。
+        UpdateAirPlayNowPlaying(state);
+    }
+
+    /// <summary>
+    /// Feeds the current page track into the AirPlay receivers (DMAP metadata + progress). The
+    /// service throttles progress itself, so this is safe to call at the page's 5 Hz cadence.
+    /// </summary>
+    private void UpdateAirPlayNowPlaying(MediaState state)
+    {
+        var airplay = _airplay;
+        if (airplay is null)
+        {
+            return;
+        }
+
+        try
+        {
+            airplay.UpdateNowPlaying(new AirPlayTrackMetadata
+            {
+                Title = state.Title,
+                Artist = state.Artist,
+                Album = state.Album,
+                Duration = TimeSpan.FromMilliseconds(Math.Max(0, state.DurationMs)),
+                Position = TimeSpan.FromMilliseconds(Math.Max(0, state.PositionMs)),
+                Playing = state.Playing,
+            });
+            QueueAirPlayArtwork(state.CoverUrl);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[airplay] now playing update failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    /// <summary>Fetches the page cover once per URL and hands a 300 px JPEG to the AirPlay service.</summary>
+    private void QueueAirPlayArtwork(string? coverUrl)
+    {
+        if (_airplay is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(coverUrl))
+        {
+            _airplayArtworkKey = null;
+            return;
+        }
+
+        if (string.Equals(coverUrl, _airplayArtworkKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _airplayArtworkKey = coverUrl;
+        var generation = Interlocked.Increment(ref _airplayArtworkGeneration);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var response = await AirPlayArtworkClient.GetAsync(coverUrl).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    HostLog.Warn($"[airplay] artwork fetch HTTP {(int)response.StatusCode}");
+                    return;
+                }
+
+                var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if (bytes.Length == 0 || generation != Volatile.Read(ref _airplayArtworkGeneration))
+                {
+                    return;
+                }
+
+                // BitmapImage is a Freezable but decoding on the UI thread keeps WPF's imaging
+                // pipeline on its owning dispatcher; the payload is small (≤300 px).
+                _ = _window.Dispatcher.BeginInvoke(new Action(() => PushAirPlayArtwork(coverUrl, bytes, generation)));
+            }
+            catch (Exception exception)
+            {
+                HostLog.Warn($"[airplay] artwork fetch failed: {exception.GetType().Name}: {exception.Message}");
+            }
+        });
+    }
+
+    private void PushAirPlayArtwork(string key, byte[] bytes, int generation)
+    {
+        var airplay = _airplay;
+        if (airplay is null || generation != Volatile.Read(ref _airplayArtworkGeneration))
+        {
+            return;
+        }
+
+        try
+        {
+            var jpeg = DownscaleArtwork(bytes);
+            if (jpeg is { Length: > 0 })
+            {
+                airplay.PushArtwork(key, jpeg);
+            }
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[airplay] artwork decode failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private static byte[]? DownscaleArtwork(byte[] bytes)
+    {
+        using var input = new MemoryStream(bytes, writable: false);
+        var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        if (decoder.Frames.Count == 0)
+        {
+            return null;
+        }
+
+        BitmapSource frame = decoder.Frames[0];
+        if (frame.PixelWidth > 300)
+        {
+            var scale = 300.0 / frame.PixelWidth;
+            frame = new TransformedBitmap(frame, new ScaleTransform(scale, scale));
+        }
+
+        var encoder = new JpegBitmapEncoder { QualityLevel = 80 };
+        encoder.Frames.Add(BitmapFrame.Create(frame));
+        using var output = new MemoryStream();
+        encoder.Save(output);
+        return output.ToArray();
     }
 
     private void PostSettingsSnapshot()
@@ -1587,10 +1736,19 @@ internal sealed class WebViewHost : IDisposable
         switch (ReadString(root, "action"))
         {
             case "config":
-                airplay.ConfigureAudioTap(ReadInt(root, "rate", 48000), ReadInt(root, "channels", 2));
-                break;
+                {
+                    var rate = ReadInt(root, "rate", 48000);
+                    var channels = ReadInt(root, "channels", 2);
+                    // 每次页面重建取流都会来这里一次：计数就是「同时有几个取流节点」的线索。
+                    HostLog.Info($"[airplay] audio tap config rate={rate} ch={channels}");
+                    _airplayTapId = -1;
+                    airplay.ConfigureAudioTap(rate, channels);
+                    break;
+                }
 
             case "reset":
+                HostLog.Info("[airplay] audio tap reset");
+                _airplayTapId = -1;
                 airplay.ResetAudioTap();
                 break;
 
@@ -1785,12 +1943,45 @@ internal sealed class WebViewHost : IDisposable
         }
     }
 
-    private static void HandleAudioPush(AirPlayService airplay, JsonElement root)
+    private void HandleAudioPush(AirPlayService airplay, JsonElement root)
     {
         var encoded = ReadString(root, "data");
         if (string.IsNullOrEmpty(encoded))
         {
             return;
+        }
+
+        // 页面可能因为构建/拆除时序留下旧取流节点（每次投送多一个），它们会同时往宿主送同一段
+        // 音乐。只接受「当前节点」的块：块里带自增 tap 序号，只认比当前更大的序号；旧节点
+        // 的块直接丢弃，否则宿主会把音乐叠加 N 次，听感就是歌声混着沙爆声。
+        var tapId = ReadInt(root, "tap", -1);
+        var now = Environment.TickCount64;
+        if (tapId >= 0)
+        {
+            if (_airplayTapId < 0 || tapId > _airplayTapId)
+            {
+                if (_airplayTapId >= 0)
+                {
+                    HostLog.Warn($"[airplay] audio tap switch {_airplayTapId} -> {tapId} (stale source muted)");
+                }
+                else
+                {
+                    HostLog.Info($"[airplay] audio tap source id={tapId}");
+                }
+
+                _airplayTapId = tapId;
+            }
+            else if (tapId < _airplayTapId)
+            {
+                return;
+            }
+
+            _airplayTapIdStamp = now;
+        }
+        else if (_airplayTapId >= 0 && now - _airplayTapIdStamp > 1500)
+        {
+            // 页面版本不带 tap 字段：旧源静音 1.5 秒后允许接收无标记的块。
+            _airplayTapId = -1;
         }
 
         byte[] bytes;
@@ -1858,6 +2049,7 @@ internal sealed class WebViewHost : IDisposable
                 var deviceId = ReadString(root, "deviceId");
                 if (string.IsNullOrWhiteSpace(deviceId))
                 {
+                    HostLog.Info("[airplay] action disconnect device=(all)");
                     _airplay.Disconnect();
                 }
                 else
@@ -1925,14 +2117,39 @@ internal sealed class WebViewHost : IDisposable
 
             case "latency":
             {
-                // Receiver buffer latency for the next AirPlay 2 connection (page stores the value
-                // in localStorage and replays it after a host restart).
+                // Receiver buffer latency for the next AirPlay 2 connection. A deviceId targets one
+                // receiver (P1); the page stores values in localStorage and replays them after restart.
+                var latencyDeviceId = ReadString(root, "deviceId");
                 var milliseconds = ReadInt(root, "value", AirPlayService.DefaultLatencyMilliseconds);
-                HostLog.Info($"[airplay] action latency value={milliseconds}");
-                _airplay.SetLatency(milliseconds);
+                HostLog.Info($"[airplay] action latency value={milliseconds} device={latencyDeviceId ?? "(all)"}");
+                _airplay.SetLatency(milliseconds, latencyDeviceId);
                 PostAirPlayStatus();
                 break;
             }
+
+            case "bufferTarget":
+            {
+                // Local jitter buffer target (how much audio the streamer keeps ahead of the wire).
+                // Applies to the running pump immediately, unlike the receiver latency above.
+                var bufferTarget = ReadInt(root, "value", 120);
+                HostLog.Info($"[airplay] action bufferTarget value={bufferTarget}");
+                _airplay.SetBufferTarget(bufferTarget);
+                PostAirPlayStatus();
+                break;
+            }
+
+            case "autoBuffer":
+            {
+                var autoBuffer = ReadBool(root, "enabled", true);
+                HostLog.Info($"[airplay] action autoBuffer enabled={autoBuffer}");
+                _airplay.SetAutoBuffer(autoBuffer);
+                PostAirPlayStatus();
+                break;
+            }
+
+            case "stats":
+                PostAirPlayStats();
+                break;
 
             default:
                 HostLog.Warn($"[airplay] action ignored: {action ?? "<missing>"}");
@@ -2066,6 +2283,9 @@ internal sealed class WebViewHost : IDisposable
                 ["code"] = status.Code,
                 ["error"] = status.Error,
                 ["latencyMs"] = airplay.LatencyMilliseconds,
+                ["bufferTargetMs"] = airplay.BufferTargetMilliseconds,
+                ["autoBufferTarget"] = airplay.AutoBufferTarget,
+                ["estimatedLatencyMs"] = airplay.EstimatedLatencyMilliseconds,
             };
 
             var message = new JsonObject
@@ -2081,6 +2301,82 @@ internal sealed class WebViewHost : IDisposable
         catch (Exception exception)
         {
             HostLog.Error("[airplay] status push failed", exception);
+        }
+    }
+
+    /// <summary>
+    /// Diagnostic snapshot for the 投送 panel (event "airplayStats"). Read-only: counters come from
+    /// the streamer and the live connections, so the page can show dropouts, retransmits and PTP
+    /// state without opening devtools.
+    /// </summary>
+    private void PostAirPlayStats()
+    {
+        var airplay = _airplay;
+        if (airplay is null || _disposed || !_pageReady)
+        {
+            return;
+        }
+
+        try
+        {
+            var stats = airplay.GetStats();
+            var receivers = new JsonArray();
+            foreach (var receiver in stats.Receivers.Take(32))
+            {
+                var connection = receiver.Connection;
+                receivers.Add(new JsonObject
+                {
+                    ["id"] = receiver.Id,
+                    ["name"] = receiver.Name,
+                    ["host"] = receiver.Host,
+                    ["available"] = connection.Available,
+                    ["encrypted"] = connection.Encrypted,
+                    ["timing"] = connection.TimingProtocol,
+                    ["packetsSent"] = connection.PacketsSent,
+                    ["controlPackets"] = connection.ControlPacketsReceived,
+                    ["resendRequests"] = connection.ResendRequests,
+                    ["resendResponses"] = connection.ResendResponses,
+                    ["history"] = connection.AudioHistoryCount,
+                    ["feedbackRequests"] = connection.FeedbackRequests,
+                    ["lastFeedback"] = connection.LastFeedbackStatus,
+                    ["lastTeardown"] = connection.LastTeardownStatus,
+                    ["lastError"] = connection.LastError,
+                });
+            }
+
+            var payload = new JsonObject
+            {
+                ["state"] = stats.State,
+                ["latencyMs"] = stats.LatencyMilliseconds,
+                ["bufferTargetMs"] = stats.BufferMilliseconds,
+                ["autoBufferTarget"] = stats.AutoBufferTarget,
+                ["bufferedMs"] = stats.BufferedMilliseconds,
+                ["jitterMs"] = stats.JitterMilliseconds,
+                ["estimatedLatencyMs"] = stats.EstimatedLatencyMilliseconds,
+                ["receiverLatencyMs"] = stats.ReceiverLatencyMilliseconds,
+                ["framesSent"] = stats.FramesSent,
+                ["captureReads"] = stats.CaptureReads,
+                ["captureTimeouts"] = stats.CaptureTimeouts,
+                ["encodeFailures"] = stats.EncodeFailures,
+                ["underruns"] = stats.Underruns,
+                ["trimmedSamples"] = stats.TrimmedSamples,
+                ["reconnectAttempts"] = stats.ReconnectAttempts,
+                ["receivers"] = receivers,
+            };
+
+            var message = new JsonObject
+            {
+                ["v"] = 1,
+                ["type"] = "host",
+                ["event"] = "airplayStats",
+                ["payload"] = payload,
+            };
+
+            PostJson(message.ToJsonString());
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("[airplay] stats push failed", exception);
         }
     }
 

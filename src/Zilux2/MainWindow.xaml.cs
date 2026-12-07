@@ -1049,6 +1049,68 @@ public partial class MainWindow : Window
         _desktopLyricsSurface?.UpdateLines(frame);
     }
 
+    /// <summary>
+    /// 把主窗口当前的位置与大小写回设置（DIP）。迷你态保存进入前的还原矩形，
+    /// 避免下次启动恢复成迷你小窗；最大化/最小化时用 RestoreBounds 取正常尺寸。
+    /// </summary>
+    private void PersistMainWindowBounds()
+    {
+        if (_settings is null || _isHiddenToTray)
+        {
+            return;
+        }
+
+        try
+        {
+            double left;
+            double top;
+            double width;
+            double height;
+            if (_miniMode && _miniHasRestoreRect)
+            {
+                var (scaleX, scaleY) = CurrentDpiScale();
+                left = _miniRestoreRect.Left / scaleX;
+                top = _miniRestoreRect.Top / scaleY;
+                width = (_miniRestoreRect.Right - _miniRestoreRect.Left) / scaleX;
+                height = (_miniRestoreRect.Bottom - _miniRestoreRect.Top) / scaleY;
+            }
+            else
+            {
+                var bounds = WindowState == WindowState.Normal
+                    ? new Rect(Left, Top, Width, Height)
+                    : RestoreBounds;
+                left = bounds.Left;
+                top = bounds.Top;
+                width = bounds.Width;
+                height = bounds.Height;
+            }
+
+            if (!double.IsFinite(left) || !double.IsFinite(top) || !double.IsFinite(width) || !double.IsFinite(height) ||
+                width < 200 || height < 120)
+            {
+                return;
+            }
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                general = new
+                {
+                    mainWindowLeft = left,
+                    mainWindowTop = top,
+                    mainWindowWidth = width,
+                    mainWindowHeight = height,
+                },
+            });
+            using var document = JsonDocument.Parse(payload);
+            _settings.Patch(document.RootElement);
+            HostLog.Info($"[settings] main window bounds saved left={left:0} top={top:0} size={width:0}x{height:0}");
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[settings] persist main window bounds failed: {exception.Message}");
+        }
+    }
+
     /// <summary>把桌面歌词最后一次位置写回设置（P3-13）；非有限值直接忽略。</summary>
     private void PersistDesktopLyricsPosition(double left, double top)
     {
@@ -2031,7 +2093,8 @@ public partial class MainWindow : Window
 
         if (_isExiting)
         {
-            // 真退出路径：此时 HWND 还没销毁，先注销全局热键。
+            // 真退出路径：此时 HWND 还没销毁，先记窗口位置，再注销全局热键。
+            PersistMainWindowBounds();
             UnregisterHotkeys();
             return;
         }
@@ -2041,6 +2104,7 @@ public partial class MainWindow : Window
             // 托盘不可用（初始化失败）：隐藏后就没有找回窗口的入口，直接放行关闭，
             // OnClosed 再显式 Shutdown，避免留下无窗口进程。
             HostLog.Warn("tray.unavailable close");
+            PersistMainWindowBounds();
             return;
         }
 
@@ -2063,6 +2127,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        PersistMainWindowBounds();
         _isHiddenToTray = true;
         try
         {

@@ -84,6 +84,7 @@ const FOLLOW_MAX_SHIFT_Y = 0.5;
  * shot camera pans that whole plate by up to ~16% of the frame while the line is sung. Aiming
  * only at the layout anchor left the line sliding off centre as it played. */
 export interface TemperaFollowSource {
+    screenPlacement?: boolean;
     glyphs: readonly {
         baseX: number; baseY: number;
         /** Text node, when the caller has one: used to measure the line's footprint. */
@@ -170,8 +171,21 @@ export function resolveLyricAnchor(
     // Pull the tracked point all the way to the middle. The clamp only stops a pathological
     // layout from throwing the stage.
     const gain = options?.gain ?? overlapFx().followGain;
-    const shiftX = (width * .5 - x) * gain;
-    const shiftY = (height * .5 - y) * gain;
+    // A random screen placement supplies the framing point. Follow the moving
+    // sung glyph relative to that point, with the same zoom as the live camera.
+    let frameX = width / 2, frameY = height / 2;
+    if (source.screenPlacement) {
+        const onset = glyphs.find(glyph => glyph.motion.startTime === first)!;
+        const zoom = Math.max(.01, options?.zoom ?? 1);
+        // Keep the sampled screen position at first exposure, then hand the
+        // framing back to normal lyric tracking, including for one-glyph shots.
+        const pickup = Math.max(.12, Math.min(.42, (onset.motion.settleTime ?? first + .3) - first));
+        const entryWeight = 1 - easeInOut((time - first) / pickup);
+        frameX += entryWeight * (onset.baseX - frameX) / zoom;
+        frameY += entryWeight * (onset.baseY - frameY) / zoom;
+    }
+    const shiftX = (frameX - x) * gain;
+    const shiftY = (frameY - y) * gain;
     if (options?.clamp === false) return {x: shiftX, y: shiftY};
     return {
         x: Math.max(-width * FOLLOW_MAX_SHIFT_X, Math.min(width * FOLLOW_MAX_SHIFT_X, shiftX)),

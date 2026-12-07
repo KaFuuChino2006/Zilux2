@@ -19,6 +19,8 @@ internal sealed class StereoResampler
     private readonly List<float> _right = new(4096);
     private long _consumedFrames;
     private long _nextOutputIndex;
+    private double _position;
+    private double _tuning = 1.0;
 
     public StereoResampler(int inputRate, int outputRate, int taps = DefaultTaps)
     {
@@ -50,6 +52,20 @@ internal sealed class StereoResampler
     public bool IsIdentity => _inputRate == _outputRate;
 
     /// <summary>
+    /// Fine-grained ratio trim used for clock-drift compensation: 1.0 is nominal, values below 1
+    /// consume input slower (the buffer fills), above 1 faster. Clamped to ±0.5 %, far outside any
+    /// real clock difference but small enough to stay inaudible. Position is carried forward, so
+    /// changing the tuning never jumps the read pointer.
+    /// </summary>
+    public void SetTuning(double tuning)
+    {
+        _tuning = Math.Clamp(tuning, 0.98, 1.02);
+    }
+
+    /// <summary>Current tuning factor (1.0 = nominal).</summary>
+    public double Tuning => _tuning;
+
+    /// <summary>
     /// Appends <paramref name="inputFrames"/> stereo frames and writes as many output frames
     /// as the history allows. <paramref name="output"/> must hold at least
     /// <c>ceil(inputFrames / step) + taps</c> stereo frames; the return value is frames written.
@@ -70,7 +86,7 @@ internal sealed class StereoResampler
         var produced = 0;
         while (true)
         {
-            var position = _nextOutputIndex * _step;      // position in absolute input frames
+            var position = _position;                     // absolute input-frame position
             // Keep absolute positions in long: at 44.1 kHz an int would wrap after ~13.5 hours
             // of continuous streaming and the negative center would silence the resampler.
             var center = (long)Math.Floor(position);
@@ -113,6 +129,7 @@ internal sealed class StereoResampler
             output[produced * 2 + 1] = (float)right;
             produced++;
             _nextOutputIndex++;
+            _position += _step * _tuning;
         }
 
         DropConsumedHistory();
@@ -122,7 +139,7 @@ internal sealed class StereoResampler
     /// <summary>Drops input frames that no future output sample can reference.</summary>
     private void DropConsumedHistory()
     {
-        var nextCenter = (long)Math.Floor(_nextOutputIndex * _step);
+        var nextCenter = (long)Math.Floor(_position);
         var keepFrom = nextCenter - _half;
         var drop = keepFrom - _consumedFrames;
         if (drop <= 0)

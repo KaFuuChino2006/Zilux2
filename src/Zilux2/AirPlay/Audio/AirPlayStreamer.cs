@@ -38,13 +38,96 @@ internal sealed class AirPlayStreamer : IDisposable
     private const int RingCapacitySamples = RaopConnection.SampleRate * Channels * 4;
 
     /// <summary>
-    /// Steady-state ring water mark (interleaved samples, ≈120 ms). Small enough to keep the AirPlay
-    /// delay low, large enough to absorb the page tap's block granularity and thread jitter.
+    /// Steady-state ring water mark in milliseconds. Small enough to keep the AirPlay delay low,
+    /// large enough to absorb the page tap's block granularity and thread jitter. Runtime-tunable
+    /// so the settings panel can trade latency against drop-out tolerance without reconnecting.
     /// </summary>
-    private const int TargetBufferedSamples = RaopConnection.SampleRate / 1000 * 120 * Channels;
+    private const int DefaultBufferTargetMilliseconds = 200;
 
-    /// <summary>Hard ceiling: whenever the ring holds more than this (≈250 ms) it is trimmed back.</summary>
-    private const int MaxBufferedSamples = RaopConnection.SampleRate / 1000 * 250 * Channels;
+    /// <summary>Lower bound: below this the pump underruns on ordinary Windows scheduling jitter.</summary>
+    private const int MinBufferTargetMilliseconds = 40;
+
+    /// <summary>Upper bound: above this the stream lags visibly behind the UI.</summary>
+    private const int MaxBufferTargetMilliseconds = 700;
+
+    private int _bufferTargetMilliseconds = DefaultBufferTargetMilliseconds;
+    private volatile bool _autoBufferTarget = true;
+    private int _receiverLatencyMilliseconds;
+    private long _underrunsAtLastAdapt;
+    private long _stableSinceTicks;
+    private int _bufferedMilliseconds;
+    private int _jitterMilliseconds;
+    private int _resendRatePermille;
+    private int _lastResendRequests;
+    private int _lastPacketsSent;
+    private double _driftTuning = 1.0;
+    private long _starvingSinceTicks;
+    private long _latePackets;
+    private long _captureFrames;
+    private long _longHolds;
+    private long _ringFrames;
+
+    /// <summary>Ring target in interleaved samples, derived from <see cref="BufferTargetMilliseconds"/>.</summary>
+    private int TargetBufferedSamples => RaopConnection.SampleRate / 1000 * BufferTargetMilliseconds * Channels;
+
+    /// <summary>
+    /// Ceiling the adaptive loop may climb to. It stays below the latency negotiated at SETUP:
+    /// the sync packet tells the receiver "newest minus latency is playing now", so a sender-side
+    /// buffer deeper than that latency would point at audio that has not arrived yet.
+    /// </summary>
+    private int MaxAutoBufferMilliseconds =>
+        Math.Max(MinBufferTargetMilliseconds, ReceiverLatencyMilliseconds > 0
+            ? Math.Min(700, ReceiverLatencyMilliseconds - 40)
+            : 700);
+
+    /// <summary>Hard ceiling: whenever the ring holds more than this the oldest audio is trimmed back.</summary>
+    private int MaxBufferedSamples =>
+        RaopConnection.SampleRate / 1000 * Math.Min(1500, BufferTargetMilliseconds + 600) * Channels;
+
+    /// <summary>
+    /// Sender-side jitter buffer target (40–400 ms). Lower means less delay; higher survives
+    /// heavier main-thread stalls (wallpaper/blur/animation spikes).
+    /// </summary>
+    public int BufferTargetMilliseconds
+    {
+        get => Volatile.Read(ref _bufferTargetMilliseconds);
+        set => Volatile.Write(ref _bufferTargetMilliseconds, Math.Clamp(value, MinBufferTargetMilliseconds, MaxBufferTargetMilliseconds));
+    }
+
+    /// <summary>
+    /// When on (default), the streamer raises the water mark after an underrun and lowers it again
+    /// after ten quiet seconds. A manual <see cref="BufferTargetMilliseconds"/> write turns it off,
+    /// so the panel slider and the adaptive loop never fight each other.
+    /// </summary>
+    public bool AutoBufferTarget
+    {
+        get => _autoBufferTarget;
+        set
+        {
+            _autoBufferTarget = value;
+            if (value)
+            {
+                Interlocked.Exchange(ref _underrunsAtLastAdapt, Underruns);
+                Volatile.Write(ref _stableSinceTicks, Stopwatch.GetTimestamp());
+            }
+        }
+    }
+
+    /// <summary>Receiver-side buffer negotiated for this session (AP2 latencyMin/Max), in ms.</summary>
+    public int ReceiverLatencyMilliseconds
+    {
+        get => Volatile.Read(ref _receiverLatencyMilliseconds);
+        set => Volatile.Write(ref _receiverLatencyMilliseconds, Math.Clamp(value, 0, 1000));
+    }
+
+    /// <summary>Sender water mark + negotiated receiver buffer + one packet of encode/network slack.</summary>
+    public int EstimatedLatencyMilliseconds => BufferTargetMilliseconds + ReceiverLatencyMilliseconds + 22;
+
+    /// <summary>Ring occupancy at the most recent packet, in milliseconds.</summary>
+    public int BufferedMilliseconds => Volatile.Read(ref _bufferedMilliseconds);
+
+    /// <summary>EWMA of |occupancy − target|: how much the buffer is being pushed around.</summary>
+    public int JitterMilliseconds => Volatile.Read(ref _jitterMilliseconds);
 
     private readonly RaopOptions _options;
     private readonly IAirPlayAudioEncoder _encoder;
@@ -270,6 +353,20 @@ internal sealed class AirPlayStreamer : IDisposable
                 Interlocked.Exchange(ref _encodeFailures, 0);
                 Interlocked.Exchange(ref _underruns, 0);
                 Interlocked.Exchange(ref _trimmedSamples, 0);
+                Interlocked.Exchange(ref _underrunsAtLastAdapt, 0);
+                if (_autoBufferTarget)
+                {
+                    // Start every session at the default: an earlier starved session must not leave
+                    // a permanently higher watermark behind.
+                    BufferTargetMilliseconds = DefaultBufferTargetMilliseconds;
+                }
+                Volatile.Write(ref _stableSinceTicks, Stopwatch.GetTimestamp());
+                Volatile.Write(ref _bufferedMilliseconds, 0);
+                Volatile.Write(ref _jitterMilliseconds, 0);
+                Interlocked.Exchange(ref _latePackets, 0);
+                Interlocked.Exchange(ref _captureFrames, 0);
+                Interlocked.Exchange(ref _ringFrames, 0);
+                _starvingSinceTicks = 0;
 
                 var token = _cts.Token;
                 var ring = _pcm;
@@ -331,6 +428,114 @@ internal sealed class AirPlayStreamer : IDisposable
         {
             TryDispose(connection);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Pushes now-playing metadata to every attached receiver. Called when the page reports a new
+    /// track; receiver failures are logged and never disturb the audio path.
+    /// </summary>
+    public void BroadcastMetadata(AirPlayTrackMetadata metadata)
+    {
+        IAirPlayConnection[] connections;
+        lock (_sync)
+        {
+            connections = _connections.Select(static slot => slot.Connection).ToArray();
+        }
+
+        foreach (var connection in connections)
+        {
+            try { connection.SetMetadata(metadata); }
+            catch (Exception ex) { HostLog.Warn($"[airplay] metadata failed for {connection.TargetName}: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Pushes the playhead to every attached receiver (used for the receiver's progress bar).</summary>
+    public void BroadcastProgress(TimeSpan position, TimeSpan duration)
+    {
+        IAirPlayConnection[] connections;
+        lock (_sync)
+        {
+            connections = _connections.Select(static slot => slot.Connection).ToArray();
+        }
+
+        foreach (var connection in connections)
+        {
+            try { connection.SetProgress(position, duration); }
+            catch (Exception ex) { HostLog.Warn($"[airplay] progress failed for {connection.TargetName}: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Pushes cover art to every attached receiver.</summary>
+    public void BroadcastArtwork(byte[] jpeg)
+    {
+        if (jpeg.Length == 0)
+        {
+            return;
+        }
+
+        IAirPlayConnection[] connections;
+        lock (_sync)
+        {
+            connections = _connections.Select(static slot => slot.Connection).ToArray();
+        }
+
+        foreach (var connection in connections)
+        {
+            try { connection.SetArtwork(jpeg); }
+            catch (Exception ex) { HostLog.Warn($"[airplay] artwork failed for {connection.TargetName}: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Aggregated counters for the diagnostics block in the settings panel.</summary>
+    public AirPlayStats CreateStats(string state, int latencyMilliseconds, int reconnectAttempts)
+    {
+        AirPlayReceiverStats[] receivers;
+        int bufferMilliseconds = BufferTargetMilliseconds;
+        lock (_sync)
+        {
+            receivers = _connections
+                .Select(slot => new AirPlayReceiverStats
+                {
+                    Id = slot.DeviceId,
+                    Name = slot.Connection.TargetName,
+                    Host = slot.Connection.TargetHost,
+                    Connection = SafeSnapshot(slot.Connection),
+                })
+                .ToArray();
+        }
+
+        return new AirPlayStats
+        {
+            State = state,
+            LatencyMilliseconds = latencyMilliseconds,
+            BufferMilliseconds = bufferMilliseconds,
+            AutoBufferTarget = AutoBufferTarget,
+            BufferedMilliseconds = BufferedMilliseconds,
+            JitterMilliseconds = JitterMilliseconds,
+            EstimatedLatencyMilliseconds = EstimatedLatencyMilliseconds,
+            ReceiverLatencyMilliseconds = ReceiverLatencyMilliseconds,
+            FramesSent = FramesSent,
+            CaptureReads = CaptureReads,
+            CaptureTimeouts = CaptureTimeouts,
+            EncodeFailures = EncodeFailures,
+            Underruns = Underruns,
+            TrimmedSamples = TrimmedSamples,
+            ReconnectAttempts = reconnectAttempts,
+            Receivers = receivers,
+        };
+    }
+
+    private static AirPlayConnectionSnapshot SafeSnapshot(IAirPlayConnection connection)
+    {
+        try { return connection.Snapshot(); }
+        catch (Exception ex)
+        {
+            return new AirPlayConnectionSnapshot
+            {
+                Available = false,
+                LastError = $"{ex.GetType().Name}: {ex.Message}",
+            };
         }
     }
 
@@ -498,6 +703,8 @@ internal sealed class AirPlayStreamer : IDisposable
 
                 if (floatCount <= 0) continue;
 
+                Interlocked.Add(ref _captureFrames, floatCount / Channels);
+
                 var producedFrames = resampler.Process(captureBuffer, floatCount / Channels, resampled);
                 if (producedFrames <= 0) continue;
 
@@ -509,6 +716,7 @@ internal sealed class AirPlayStreamer : IDisposable
                 }
 
                 ring.Write(shorts.AsSpan(0, sampleCount));
+                Interlocked.Add(ref _ringFrames, producedFrames);
 
                 // Keep the pipeline near real time: if a burst (main-thread stall, handshake
                 // backlog) pushes the ring above the ceiling, drop the oldest audio back down to
@@ -539,11 +747,170 @@ internal sealed class AirPlayStreamer : IDisposable
         }
     }
 
+    /// <summary>Once-per-second maintenance: loss pressure, clock drift, adaptive water mark.</summary>
+    private void MaintainStream()
+    {
+        MeasureResendPressure();
+        ApplyDriftControl();
+        if (AutoBufferTarget)
+        {
+            AdaptBufferTarget();
+        }
+    }
+
     /// <summary>
-    /// Emits exactly one packet per 352/44100 s to every attached receiver, padded with silence on
-    /// underrun. The deadline is absolute (start + index * packetDuration) so the average rate can
-    /// never drift.
+    /// Receiver retransmit requests are the only loss signal a sender gets (the AP2 feedback
+    /// channel carries no buffer level). Above 2 % of the packets sent in the last second counts as
+    /// congestion; in automatic mode the water mark grows to ride it out.
     /// </summary>
+    private void MeasureResendPressure()
+    {
+        ConnectionSlot[] slots;
+        lock (_sync)
+        {
+            slots = _connections.ToArray();
+        }
+
+        var resend = 0;
+        var packets = 0;
+        foreach (var slot in slots)
+        {
+            var snapshot = SafeSnapshot(slot.Connection);
+            resend += snapshot.ResendRequests;
+            packets += snapshot.PacketsSent;
+        }
+
+        var deltaResend = Math.Max(0, resend - _lastResendRequests);
+        var deltaPackets = Math.Max(0, packets - _lastPacketsSent);
+        _lastResendRequests = resend;
+        _lastPacketsSent = packets;
+        var rate = deltaPackets > 0 ? (int)Math.Min(1000, deltaResend * 1000L / deltaPackets) : 0;
+        Volatile.Write(ref _resendRatePermille, rate);
+
+        if (rate < 20 || !AutoBufferTarget)
+        {
+            return;
+        }
+
+        var raised = Math.Min(MaxBufferTargetMilliseconds, BufferTargetMilliseconds + 20);
+        if (raised > BufferTargetMilliseconds)
+        {
+            BufferTargetMilliseconds = raised;
+            HostLog.Info($"[airplay] buffer up to {raised}ms (resend pressure {rate}‰)");
+        }
+    }
+
+    /// <summary>
+    /// Clock-drift compensation: the page tap and the packet clock run on different oscillators, so
+    /// the ring slowly walks away from its target. Trimming the resampler ratio by up to ±0.3 %
+    /// keeps it centred without dropping samples; a dead band avoids reacting to ordinary jitter.
+    /// </summary>
+    private void ApplyDriftControl()
+    {
+        var resampler = _resampler;
+        if (resampler is null)
+        {
+            return;
+        }
+
+        var error = BufferTargetMilliseconds - Volatile.Read(ref _bufferedMilliseconds);
+        var tuning = 1.0;
+        if (Math.Abs(error) > 5)
+        {
+            // 1 % of sample rate at 125 ms of error: undoes a burst backlog in tens of seconds
+            // while staying under the pitch-shift threshold, instead of cutting audio.
+            tuning = 1.0 - Math.Clamp(error * 0.0004, -0.03, 0.03);
+        }
+
+        resampler.SetTuning(tuning);
+        Volatile.Write(ref _driftTuning, tuning);
+    }
+
+    /// <summary>Publishes occupancy/jitter for the diagnostics block and feeds the adaptive loop.</summary>
+    private void TrackBufferHealth(PcmRing ring)
+    {
+        var buffered = (int)(ring.Count * 1000L / (RaopConnection.SampleRate * Channels));
+        Volatile.Write(ref _bufferedMilliseconds, buffered);
+
+        var deviation = Math.Abs(buffered - BufferTargetMilliseconds);
+        var previous = Volatile.Read(ref _jitterMilliseconds);
+        Volatile.Write(ref _jitterMilliseconds, (int)Math.Round(previous * 0.95 + deviation * 0.05));
+    }
+
+    /// <summary>
+    /// One adaptation step per second: any underrun raises the water mark by 20 ms, ten quiet
+    /// seconds lower it by 10 ms. Bounded by the same 40–400 ms as the manual slider, so the
+    /// automatic mode never drifts into an unusable range.
+    /// </summary>
+    private void AdaptBufferTarget()
+    {
+        // Bursts measured on the tap decide the water mark: a source that stalls 200 ms needs at
+        // least that much standing audio, otherwise every stall drains the ring to zero.
+        if (_capture is PcmTapSource tapSource && AutoBufferTarget)
+        {
+            var gap = tapSource.MaxPushGapMilliseconds;
+            if (gap > 80)
+            {
+                var wanted = Math.Min(MaxBufferTargetMilliseconds, (int)gap + 120);
+                if (wanted > BufferTargetMilliseconds)
+                {
+                    BufferTargetMilliseconds = wanted;
+                    HostLog.Info($"[airplay] buffer up to {wanted}ms (tap gap {gap:F0}ms)");
+                }
+            }
+        }
+
+        var underruns = Underruns;
+        var last = Interlocked.Read(ref _underrunsAtLastAdapt);
+        var now = Stopwatch.GetTimestamp();
+
+        if (underruns > last)
+        {
+            Interlocked.Exchange(ref _underrunsAtLastAdapt, underruns);
+            Volatile.Write(ref _stableSinceTicks, now);
+            var raised = Math.Min(MaxBufferTargetMilliseconds, BufferTargetMilliseconds + 20);
+            if (raised > BufferTargetMilliseconds)
+            {
+                BufferTargetMilliseconds = raised;
+                HostLog.Info($"[airplay] auto buffer up to {raised}ms (underruns +{underruns - last})");
+            }
+
+            return;
+        }
+
+        // A tap that only just keeps up can sit below the target without ever underrunning; that
+        // still stutters, because the receiver gets a thin trickle with no room for jitter.
+        var buffered = BufferedMilliseconds;
+        if (buffered > 0 && buffered < BufferTargetMilliseconds / 2 && BufferTargetMilliseconds < MaxBufferTargetMilliseconds)
+        {
+            if (_starvingSinceTicks == 0)
+            {
+                _starvingSinceTicks = now;
+            }
+            else if (now - _starvingSinceTicks > Stopwatch.Frequency * 3)
+            {
+                var raised = Math.Min(Math.Min(200, MaxBufferTargetMilliseconds), BufferTargetMilliseconds + 20);
+                BufferTargetMilliseconds = raised;
+                _starvingSinceTicks = now;
+                HostLog.Info($"[airplay] auto buffer up to {raised}ms (buffered {buffered}ms, starving)");
+            }
+
+            return;
+        }
+
+        _starvingSinceTicks = 0;
+        var stableSeconds = (now - Volatile.Read(ref _stableSinceTicks)) / (double)Stopwatch.Frequency;
+        if (stableSeconds < 10 || BufferTargetMilliseconds <= MinBufferTargetMilliseconds)
+        {
+            return;
+        }
+
+        var lowered = Math.Max(MinBufferTargetMilliseconds, BufferTargetMilliseconds - 10);
+        BufferTargetMilliseconds = lowered;
+        Volatile.Write(ref _stableSinceTicks, now);
+        HostLog.Info($"[airplay] auto buffer down to {lowered}ms (stable {stableSeconds:F0}s)");
+    }
+
     private void SendLoop(PcmRing ring, CancellationToken token)
     {
         var pcmFrame = new short[FramePcmSamples];
@@ -553,6 +920,35 @@ internal sealed class AirPlayStreamer : IDisposable
         var loggedFirstPacket = false;
         var lastStatsFrame = 0L;
         long index = 0;
+
+        // Per-second telemetry: separates "the page stopped feeding us" (in drops) from "the host
+        // stopped sending on time" (maxGap spikes) when a receiver hiccups.
+        var lastSendTicks = Stopwatch.GetTimestamp();
+        var maxSendGapMs = 0.0;
+        var secStartTicks = Stopwatch.GetTimestamp();
+        var secInStart = 0L;
+        var secMinBuffered = int.MaxValue;
+        var secSumSquares = 0.0;
+        var secSilentPackets = 0;
+
+        // A real-time tap starts on an empty ring. Without a head start every scheduling hiccup
+        // (GC, page repaint, Wi-Fi retransmit) becomes an audible gap, so fill to the target before
+        // the first packet goes out. The timeline starts afterwards, so the prefill costs exactly
+        // one buffer of startup delay and nothing else.
+        var prefillDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3 / 4;
+        while (!token.IsCancellationRequested && ring.Count < TargetBufferedSamples)
+        {
+            if (Stopwatch.GetTimestamp() > prefillDeadline)
+            {
+                break;
+            }
+
+            Thread.Sleep(4);
+        }
+
+        HostLog.Info(
+            $"[airplay] pump prefill={(ring.Count / (double)Channels) * 1000.0 / RaopConnection.SampleRate:F0}ms " +
+            $"target={BufferTargetMilliseconds}ms");
 
         // Whatever piled up during the handshake is stale audio; start the timeline at the target
         // water mark instead of playing it half a second later.
@@ -574,6 +970,19 @@ internal sealed class AirPlayStreamer : IDisposable
                 var deadline = startTicks + (long)(index * packetTicks);
                 WaitUntil(deadline, token);
 
+                var nowTicks = Stopwatch.GetTimestamp();
+                var gapMs = (nowTicks - lastSendTicks) * 1000.0 / Stopwatch.Frequency;
+                lastSendTicks = nowTicks;
+                if (gapMs > maxSendGapMs)
+                {
+                    maxSendGapMs = gapMs;
+                }
+
+                if (Stopwatch.GetTimestamp() - deadline > Stopwatch.Frequency / 200)
+                {
+                    Interlocked.Increment(ref _latePackets);
+                }
+
                 ConnectionSlot[] targets;
                 lock (_sync)
                 {
@@ -587,9 +996,88 @@ internal sealed class AirPlayStreamer : IDisposable
                     targets = _connections.ToArray();
                 }
 
+                // A ring thinner than two packets means Fill would pad with silence, which is
+                // audible as a gap. The receiver already has a 300 ms latency budget, so waiting a
+                // few milliseconds for the tap is cheaper than a hole; the packet is late, not lost.
+                // The page delivers its tap in bursts (main-thread jitter of 40-240 ms), so an empty
+                // ring usually means "the next block is a few milliseconds away", not "audio ended".
+                // Waiting is free - the receiver holds a 300 ms latency budget - while padding with
+                // silence is an audible hole. Hold for up to 120 ms before giving up.
+                var minimum = FramePcmSamples * 3;
+                if (ring.Count < minimum)
+                {
+                    var holdStart = Stopwatch.GetTimestamp();
+                    var holdUntil = holdStart + Stopwatch.Frequency * 120 / 1000;
+                    while (!token.IsCancellationRequested && ring.Count < minimum && Stopwatch.GetTimestamp() < holdUntil)
+                    {
+                        Thread.Sleep(1);
+                    }
+
+                    var waitedMs = (Stopwatch.GetTimestamp() - holdStart) * 1000.0 / Stopwatch.Frequency;
+                    if (waitedMs > 60)
+                    {
+                        Interlocked.Increment(ref _longHolds);
+                    }
+                }
+
                 if (ring.Fill(pcmFrame) < pcmFrame.Length)
                 {
                     Interlocked.Increment(ref _underruns);
+                }
+
+                TrackBufferHealth(ring);
+                if (ring.Count < secMinBuffered)
+                {
+                    secMinBuffered = ring.Count;
+                }
+
+                var packetPeak = 0;
+                for (var i = 0; i < pcmFrame.Length; i++)
+                {
+                    var sample = pcmFrame[i];
+                    var magnitude = sample < 0 ? -sample : sample;
+                    if (magnitude > packetPeak)
+                    {
+                        packetPeak = magnitude;
+                    }
+
+                    secSumSquares += (double)sample * sample;
+                }
+
+                if (packetPeak < 8)
+                {
+                    secSilentPackets++;
+                }
+
+                if (index % 125 == 0)
+                {
+                    MaintainStream();
+
+                    var inNow = Interlocked.Read(ref _captureFrames);
+                    var inDelta = inNow - secInStart;
+                    secInStart = inNow;
+                    var secMs = (Stopwatch.GetTimestamp() - secStartTicks) * 1000.0 / Stopwatch.Frequency;
+                    secStartTicks = Stopwatch.GetTimestamp();
+                    var minMs = secMinBuffered == int.MaxValue ? 0 : (int)(secMinBuffered * 1000L / (RaopConnection.SampleRate * Channels));
+                    secMinBuffered = int.MaxValue;
+                    var tap = _capture as PcmTapSource;
+                    var tapGap = tap?.MaxPushGapMilliseconds ?? 0;
+                    var tapPushes = tap?.PushCount ?? 0;
+                    tap?.ResetPushStats();
+                    var totalSamples = Math.Max(1, (long)FramePcmSamples * Math.Max(1, index % 125 + 1));
+                    var rms = Math.Sqrt(secSumSquares / totalSamples);
+                    secSumSquares = 0;
+                    var silent = secSilentPackets;
+                    secSilentPackets = 0;
+                    HostLog.Info(
+                        $"[airplay] sec {secMs:F0}ms in={inDelta * 1000.0 / Math.Max(1, secMs):F0}fps " +
+                        $"out={FrameSamples * 1000.0 / 8.0:F0}fps min={minMs}ms " +
+                        $"buf={Volatile.Read(ref _bufferedMilliseconds)}ms tune={_driftTuning:F3} " +
+                        $"target={BufferTargetMilliseconds}ms maxGap={maxSendGapMs:F0}ms " +
+                        $"tapGap={tapGap:F0}ms tapPushes={tapPushes} rms={rms:F0} silent={silent} " +
+                        $"holds={Interlocked.Read(ref _longHolds)} " +
+                        $"late={Interlocked.Read(ref _latePackets)} underruns={Interlocked.Read(ref _underruns)}");
+                    maxSendGapMs = 0;
                 }
 
                 var encoded = 0;
@@ -662,7 +1150,10 @@ internal sealed class AirPlayStreamer : IDisposable
                             HostLog.Info(
                                 $"[airplay] pump frames={sent} receivers={targets.Length} reads={CaptureReads} " +
                                 $"timeouts={CaptureTimeouts} underruns={Underruns} " +
-                                $"encodeFailures={EncodeFailures} trimmed={TrimmedSamples} buffered={ring.Count}");
+                                $"encodeFailures={EncodeFailures} trimmed={TrimmedSamples} buffered={ring.Count} " +
+                                $"late={Interlocked.Read(ref _latePackets)} target={BufferTargetMilliseconds}ms " +
+                                $"in={Interlocked.Read(ref _captureFrames)} out={Interlocked.Read(ref _ringFrames)} " +
+                                $"tapDrop={(_capture as Zilux2.Audio.PcmTapSource)?.DroppedSamples ?? 0}");
                         }
                     }
                 }

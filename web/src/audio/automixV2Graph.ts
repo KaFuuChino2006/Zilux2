@@ -744,17 +744,34 @@ export function scheduleAutomixV2BTrim(
   const param = deck.bTrim.gain;
   const now = deck.bTrim.context.currentTime;
   const at = Math.max(now, atSec);
+  const spanSec = Math.max(0.2, Math.max(0, points[points.length - 1]!.offsetMs) / 1000);
+  // 首点是「过渡起点」的目标值，但 1 → 首点不能是 0 时长：B 前奏当窗口时
+  // B 在 p=0 已经可闻，原来 setValueAtTime(1) 与首条 ramp 落在同一时刻，
+  // 听感是「B 一进来就抬 1.5–3 dB」。给首段一个 lead-in，让补偿跟着 B 的
+  // 淡入一起爬；lead 内的中间点由这一段斜坡吸收。
+  const leadSec = Math.min(1.2, Math.max(0.35, spanSec * 0.08));
+  const gainOf = (db: number): number => Math.pow(10, Math.max(-6, Math.min(9, db)) / 20);
   try {
-    param.cancelScheduledValues(now);
-    param.setValueAtTime(1, now);
+    const hold = (param as AudioParam & { cancelAndHoldAtTime?: (when: number) => AudioParam })
+      .cancelAndHoldAtTime;
+    if (typeof hold === 'function') hold.call(param, now);
+    else {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(1, now);
+    }
+    param.linearRampToValueAtTime(gainOf(points[0]!.db), at + leadSec);
   } catch {
-    /* 忽略 */
+    return;
   }
-  for (const point of points) {
+  let lastDb = points[0]!.db;
+  for (let index = 1; index < points.length; index += 1) {
+    const point = points[index]!;
+    if (point.offsetMs / 1000 <= leadSec + 0.001) continue;
+    if (Math.abs(point.db - lastDb) < 0.05) continue;
+    lastDb = point.db;
     const seconds = at + Math.max(0, point.offsetMs) / 1000;
-    const gain = Math.pow(10, Math.max(-6, Math.min(9, point.db)) / 20);
     try {
-      param.linearRampToValueAtTime(gain, seconds);
+      param.linearRampToValueAtTime(gainOf(point.db), seconds);
     } catch {
       return;
     }
@@ -900,20 +917,19 @@ export function scheduleAutomixV2Unfade(
   }
   const first = points[0];
   const start = Math.max(0, startSec);
-  // 起手不能是「一步跳上去」：+6 dB 的阶跃听起来就是「突然变亮、像加了混响」。
-  // 从 1（0 dB）在 250 ms 内爬到头一个目标值，之后按点走。
+  // 曲线本身通常由 clipLift 生成：首点 0 dB、250 ms 后到应有值，已经带起手斜坡。
+  // 这里只负责「首点非 0 时补一段 lead」，不再乘 envelope ——
+  // 之前用 `min(1,(at-start)/0.6)` 把前 600 ms 的 lift 压掉，
+  // 听感是 A 刚开始渐隐就掉下去、600 ms 后又突然抬回来（先降后升）。
   const firstTarget = toGain(first.liftDb);
+  const firstAt = first.liftDb > 0.002 ? start + 0.25 : start;
   param.setValueAtTime(1, start);
-  // 起手斜坡按「渐隐段总长」的 15% 算（最少 0.8 s）：缓速补偿，不是一步跳上去。
-  const spanMs = Math.max(600, (points[points.length - 1]?.ms ?? first.ms) - first.ms);
-  const leadSec = Math.max(0.8, Math.min(3.5, (spanMs / 1000) * 0.15));
-  if (firstTarget > 1.002) param.linearRampToValueAtTime(firstTarget, start + leadSec);
+  if (firstAt > start) param.linearRampToValueAtTime(firstTarget, firstAt);
 
   for (const point of points.slice(1)) {
     const at = startSec + (point.ms - first.ms) / 1000;
-    if (!(at > startSec)) continue;
-    const envelope = Math.min(1,(at-start)/0.6);
-    param.linearRampToValueAtTime(toGain(point.liftDb*envelope), at);
+    if (!(at > firstAt + 0.001)) continue;
+    param.linearRampToValueAtTime(toGain(point.liftDb), at);
   }
 }
 

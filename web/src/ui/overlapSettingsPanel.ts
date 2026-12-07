@@ -1,4 +1,5 @@
 import { h, icon, toast } from './dom';
+import { installSettingsSections } from './settingsSections';
 import type { LumiereSongInput } from './lumiere';
 import { lyricPreviewSong } from './lyrics';
 import { createFlowScene } from './flowScene';
@@ -11,10 +12,18 @@ import {
   overlapSettings,
   overlapStyleOf,
   saveOverlapSettings,
-  setOverlapFx,
-  OVERLAP_SETTINGS_EVENT,
+  setPreviewFx,
+  withOverlapFx,
   type OverlapSettings,
 } from './overlapSettings';
+
+const OVERLAP_SECTIONS = [
+  {id: 'preset', label: '预设', titles: ['风格预设', '配色']},
+  {id: 'text', label: '文字', titles: ['文字', '字间动效', '装饰']},
+  {id: 'camera', label: '镜头', titles: ['运镜', '镜头', '旋转', '落点']},
+  {id: 'exit', label: '旧句', titles: ['旧句', '高级设置']},
+  {id: 'print', label: '画质', titles: ['印刷与画质']},
+];
 
 const PRESETS: {name: string; patch: Partial<OverlapSettings>}[] = [
   {name: '青瓷', patch: {...OVERLAP_DEFAULTS, followCover: false}},
@@ -48,8 +57,6 @@ export function openOverlapSettingsSheet(): void {
   let pending = 0;
 
   const rows = h('div', {class: 'ts-groups'});
-  const saved = overlapSettings();
-  setOverlapFx(draft);
   // Same shape as the other effect sheets: a small fixed-style scene with its own clock.
   const stage = h('div', {class: 'ts-preview-stage'});
   const song = lyricPreviewSong() ?? overlapPreviewSong();
@@ -63,15 +70,21 @@ export function openOverlapSettingsSheet(): void {
     class: 'ts-range', type: 'range', min: String(start), max: String(end), step: '10',
     value: String(start), 'aria-label': '预览进度',
   }) as HTMLInputElement;
-  seek.oninput = () => {position = Number(seek.value); scene?.update(position);};
+  seek.oninput = () => {position = Number(seek.value); paintPreview(position);};
   const pause = h('button', {class: 'ts-btn', text: '暂停预览'});
   pause.onclick = () => {playing = !playing; pause.textContent = playing ? '暂停预览' : '继续预览';};
   const restart = h('button', {class: 'ts-btn is-quiet', text: '从头预览'});
-  restart.onclick = () => {position = start; seek.value = String(start); scene?.update(position);};
+  restart.onclick = () => {position = start; seek.value = String(start); paintPreview(position);};
   let raf = 0;
   let last = performance.now();
   let lastSeekUpdate = 0;
   const previewStyle = () => ({...overlapStyleOf(draft), textureResolution: 1});
+  const paintPreview = (at: number) => {
+    if (!scene) return;
+    // 面板预览登记成 preview 归属：它读的永远是手里的 draft，不会去动播放器那一份。
+    setPreviewFx(draft);
+    withOverlapFx(draft, () => scene?.update(at));
+  };
   const frame = (now: number) => {
     if (disposed) return;
     const step = now - last;
@@ -79,7 +92,7 @@ export function openOverlapSettingsSheet(): void {
     if (playing) {
       position += step;
       if (position > end) position = start;
-      scene?.update(position);
+      paintPreview(position);
       if (now - lastSeekUpdate >= 100) {
         lastSeekUpdate = now;
         seek.value = String(Math.round(position));
@@ -90,19 +103,15 @@ export function openOverlapSettingsSheet(): void {
   const startPreview = () => {
     if (disposed || scene) return;
     // Build only once the stage is laid out; otherwise Pixi sizes its canvas from a zero box.
-    scene = createFlowScene(undefined, error => {
+    setPreviewFx(draft);
+    scene = withOverlapFx(draft, () => createFlowScene(undefined, error => {
       status.textContent = `预览不可用：${error instanceof Error ? error.message : String(error)}`;
-    }, false, previewStyle());
+    }, false, previewStyle(), false, 'preview'));
     stage.append(scene.root);
     paintBackdrop();
     scene.setSong(song);
-    scene.update(position);
+    paintPreview(position);
     raf = requestAnimationFrame(frame);
-  };
-  // No separate preview: every change is pushed to the running stage, so what plays behind the
-  // sheet is the preview.
-  const push = () => {
-    window.dispatchEvent(new CustomEvent<OverlapSettings>(OVERLAP_SETTINGS_EVENT, {detail: draft}));
   };
 
   const curve = h('canvas', {class: 'ts-curve'}) as HTMLCanvasElement;
@@ -197,13 +206,11 @@ export function openOverlapSettingsSheet(): void {
 
   const update = () => {
     draft = normalizeOverlapSettings(draft);
-    setOverlapFx(draft);
     paintBackdrop();
     clearTimeout(pending);
     pending = window.setTimeout(() => {
       if (disposed) return;
-      scene?.setStyle(previewStyle());
-      push();
+      withOverlapFx(draft, () => scene?.setStyle(previewStyle()));
     }, 90);
   };
 
@@ -432,19 +439,20 @@ export function openOverlapSettingsSheet(): void {
         if (hint) section.append(h('div', {class: 'ts-hint', text: hint}));
       }
     }
+    installSettingsSections(rows, OVERLAP_SECTIONS);
     requestAnimationFrame(drawCurve);
   }
 
   const root = h('div', {class: 'sheet text-sheet vinyl-sheet flow-sheet overlap-sheet', id: 'overlap-settings'});
   const restore = () => {
-    setOverlapFx(saved);
-    window.dispatchEvent(new CustomEvent<OverlapSettings>(OVERLAP_SETTINGS_EVENT, {detail: saved}));
+    // The live stage was never switched to the draft; nothing to roll back there.
   };
   const close = () => {
     if (disposed) return;
     disposed = true;
     clearTimeout(pending);
     cancelAnimationFrame(raf);
+    setPreviewFx(null);
     scene?.dispose();
     document.removeEventListener('keydown', key, true);
     root.remove();

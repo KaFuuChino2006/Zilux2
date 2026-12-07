@@ -107,6 +107,13 @@ export function writeMixTransitionMode(mode: MixTransitionMode): MixTransitionMo
   } catch {
     /* 隐私模式下 localStorage 可能抛错，忽略：本次会话仍按返回值生效 */
   }
+  // 模式就是「用哪套过渡设置」：切了必须让已经准备好的这次过渡重算，
+  // 否则会出现「曲线按新模式、时长按旧模式」的混搭。
+  try {
+    window.dispatchEvent(new CustomEvent('zilux:crossfade', { detail: null }));
+  } catch {
+    /* 没有 window（单测环境）时忽略 */
+  }
   return next;
 }
 

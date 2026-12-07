@@ -4305,6 +4305,10 @@ internal sealed partial class LocalMusicServer : IDisposable
     {
         var response = context.Response;
         response.Headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges";
+        // Vary 必须无条件写：封面这类资源会先被 CSS/背景用「没有 Origin」的方式取一次进 HTTP 缓存，
+        // 如果那条响应没带 Vary: Origin，之后页面里带 crossOrigin 的 <img>（要拿像素画布/纹理）
+        // 就会命中这条没有 ACAO 的缓存，浏览器按 CORS 失败处理 —— 表现是「图能看，但取不到像素」。
+        response.Headers["Vary"] = "Origin";
         var origin = context.Request.Headers["Origin"];
         if (string.IsNullOrEmpty(origin) || !IsAllowedCorsOrigin(origin))
         {
@@ -4312,7 +4316,6 @@ internal sealed partial class LocalMusicServer : IDisposable
         }
 
         response.Headers["Access-Control-Allow-Origin"] = origin;
-        response.Headers["Vary"] = "Origin";
         // 壁纸 v2 用 PUT/DELETE（编辑素材、删素材、改序列），预检必须放行，否则页面里
         // 的 fetch 会在 OPTIONS 阶段被拒、前端只能看到一个 "无法连接在线源" 的假网络错误。
         response.Headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS";

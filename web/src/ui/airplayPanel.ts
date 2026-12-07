@@ -12,19 +12,27 @@
  */
 
 import {
+  AIRPLAY_BUFFER_MAX,
+  AIRPLAY_BUFFER_MIN,
+  AIRPLAY_BUFFER_STEP,
   AIRPLAY_ERROR_LABEL,
   AIRPLAY_LATENCY_MAX,
   AIRPLAY_LATENCY_MIN,
   AIRPLAY_LATENCY_STEP,
   airplay,
+  airplayAutoBuffer,
+  airplayBufferTargetMs,
   forgetAirplayDeviceVolumes,
   rememberedAirplayDeviceVolume,
   rememberedAirplayVolume,
   rememberAirplayDeviceVolume,
   rememberAirplayVolume,
+  setAirplayAutoBuffer,
+  setAirplayBufferTarget,
   type AirplayActive,
   type AirplayDevice,
   type AirplaySnapshot,
+  type AirplayStats,
 } from '../airplay';
 import { iconHtml } from './dom';
 
@@ -136,6 +144,14 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
       <button class="airplay-latency-step" data-airplay-latency-up type="button" aria-label="增加延迟">+</button>
       <span class="airplay-latency-hint" data-airplay-latency-hint>越小越跟手</span>
     </div>
+    <div class="airplay-latency is-buffer">
+      <span class="airplay-latency-label">本机缓冲</span>
+      <button class="airplay-latency-step" data-airplay-buffer-down type="button" aria-label="减少本机缓冲">−</button>
+      <span class="airplay-latency-value" data-airplay-buffer-value>120 ms</span>
+      <button class="airplay-latency-step" data-airplay-buffer-up type="button" aria-label="增加本机缓冲">+</button>
+      <span class="airplay-latency-hint" data-airplay-buffer-hint>立即生效</span>
+      <button class="airplay-auto" data-airplay-auto type="button" aria-pressed="true" title="按实测欠载自动调整本机缓冲">自动</button>
+    </div>
     <div class="airplay-now" data-airplay-now hidden>
       <div class="airplay-now-main">
         <span class="airplay-now-icon" aria-hidden="true">${iconHtml('airplay', 18)}</span>
@@ -167,7 +183,23 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     </form>
     <ul class="airplay-devices" data-airplay-devices></ul>
     <p class="airplay-empty" data-airplay-empty hidden></p>
+    <details class="airplay-diag" data-airplay-diag>
+      <summary>连接诊断</summary>
+      <dl class="airplay-diag-grid">
+        <div><dt>已发送帧</dt><dd data-airplay-stat="frames">0</dd></div>
+        <div><dt>估算延迟</dt><dd data-airplay-stat="estimated">—</dd></div>
+        <div><dt>当前水位</dt><dd data-airplay-stat="buffered">—</dd></div>
+        <div><dt>抖动</dt><dd data-airplay-stat="jitter">—</dd></div>
+        <div><dt>欠载</dt><dd data-airplay-stat="underruns">0</dd></div>
+        <div><dt>丢样</dt><dd data-airplay-stat="trimmed">0</dd></div>
+        <div><dt>采集超时</dt><dd data-airplay-stat="timeouts">0</dd></div>
+        <div><dt>编码失败</dt><dd data-airplay-stat="encodeFailures">0</dd></div>
+        <div><dt>重连</dt><dd data-airplay-stat="reconnects">0</dd></div>
+      </dl>
+      <ul class="airplay-diag-receivers" data-airplay-stat-receivers></ul>
+    </details>
     <p class="airplay-note">投送后本软件的声音改由 AirPlay 播放，本机静音；其他应用照常从扬声器播放。</p>
+    <p class="airplay-note airplay-note-compat">接收端需要支持 AirPlay：HomePod、Apple TV、Mac 的「隔空播放接收器」，或第三方 AirPlay 音箱；Windows / Android 设备需另装 AirPlay 服务端才能被搜索到。</p>
   `;
 
   const dotEl = query<HTMLElement>(root, '[data-airplay-dot]');
@@ -196,6 +228,23 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
   const latencyUpBtn = query<HTMLButtonElement>(root, '[data-airplay-latency-up]');
   const latencyValueEl = query<HTMLElement>(root, '[data-airplay-latency-value]');
   const latencyHintEl = query<HTMLElement>(root, '[data-airplay-latency-hint]');
+  const bufferDownBtn = query<HTMLButtonElement>(root, '[data-airplay-buffer-down]');
+  const bufferUpBtn = query<HTMLButtonElement>(root, '[data-airplay-buffer-up]');
+  const bufferValueEl = query<HTMLElement>(root, '[data-airplay-buffer-value]');
+  const bufferHintEl = query<HTMLElement>(root, '[data-airplay-buffer-hint]');
+  const autoBufferBtn = query<HTMLButtonElement>(root, '[data-airplay-auto]');
+  const statEls: Record<string, HTMLElement> = {
+    frames: query<HTMLElement>(root, '[data-airplay-stat="frames"]'),
+    estimated: query<HTMLElement>(root, '[data-airplay-stat="estimated"]'),
+    buffered: query<HTMLElement>(root, '[data-airplay-stat="buffered"]'),
+    jitter: query<HTMLElement>(root, '[data-airplay-stat="jitter"]'),
+    underruns: query<HTMLElement>(root, '[data-airplay-stat="underruns"]'),
+    trimmed: query<HTMLElement>(root, '[data-airplay-stat="trimmed"]'),
+    timeouts: query<HTMLElement>(root, '[data-airplay-stat="timeouts"]'),
+    encodeFailures: query<HTMLElement>(root, '[data-airplay-stat="encodeFailures"]'),
+    reconnects: query<HTMLElement>(root, '[data-airplay-stat="reconnects"]'),
+  };
+  const statReceiversEl = query<HTMLElement>(root, '[data-airplay-stat-receivers]');
   const noteEl = query<HTMLElement>(root, '.airplay-note');
 
   const targetDevice = (): AirplayDevice | null =>
@@ -372,22 +421,108 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     }
   };
 
-  /** 延迟调节：显示页面记住的数值，并提示改动只在下次投送时生效。 */
+  /** 延迟调节：接收端缓冲在 SETUP 协商，播放中改动由宿主自动重连再协商。 */
   const paintLatency = (): void => {
     const hostReady = airplay.hostAvailable();
     const value = airplay.latencyMs();
     latencyValueEl.textContent = `${value} ms`;
     latencyDownBtn.disabled = !hostReady || value <= AIRPLAY_LATENCY_MIN;
     latencyUpBtn.disabled = !hostReady || value >= AIRPLAY_LATENCY_MAX;
-    latencyHintEl.textContent =
-      hostReady && current.actives.length > 0 ? '重新投送后生效' : '越小越跟手';
-    latencyHintEl.classList.toggle('is-pending', hostReady && current.actives.length > 0);
+    const live = hostReady && current.actives.length > 0;
+    latencyHintEl.textContent = live ? '自动重连生效（约 1 秒）' : '越小越跟手';
+    latencyHintEl.classList.toggle('is-pending', live);
   };
 
   const stepLatency = (delta: number): void => {
     if (!airplay.hostAvailable()) return;
     airplay.setLatency(airplay.latencyMs() + delta);
     paintLatency();
+  };
+
+  /** 本机缓冲：流式管线自己的水位，改动立即作用到正在投送的会话。 */
+  const paintBuffer = (): void => {
+    const hostReady = airplay.hostAvailable();
+    const value = airplayBufferTargetMs();
+    const auto = airplayAutoBuffer();
+    bufferValueEl.textContent = `${value} ms`;
+    bufferDownBtn.disabled = !hostReady || value <= AIRPLAY_BUFFER_MIN;
+    bufferUpBtn.disabled = !hostReady || value >= AIRPLAY_BUFFER_MAX;
+    bufferHintEl.textContent = auto
+      ? '自动跟随'
+      : hostReady && current.actives.length > 0
+        ? '已生效'
+        : '立即生效';
+    bufferHintEl.classList.toggle('is-pending', false);
+    autoBufferBtn.disabled = !hostReady;
+    autoBufferBtn.setAttribute('aria-pressed', auto ? 'true' : 'false');
+    autoBufferBtn.textContent = auto ? '自动' : '手动';
+  };
+
+  const stepBuffer = (delta: number): void => {
+    if (!airplay.hostAvailable()) return;
+    setAirplayBufferTarget(airplayBufferTargetMs() + delta);
+    paintBuffer();
+  };
+
+  /* ---- 诊断面板 ---- */
+  let statsTimer: number | null = null;
+  let unsubscribeStats: (() => void) | null = null;
+  let diagSignature = '';
+
+  const renderStats = (stats: AirplayStats): void => {
+    statEls.frames.textContent = String(stats.framesSent);
+    statEls.estimated.textContent = `${stats.estimatedLatencyMs} ms`;
+    statEls.buffered.textContent = `${stats.bufferedMs} / ${stats.bufferTargetMs} ms`;
+    statEls.jitter.textContent = `${stats.jitterMs} ms`;
+    statEls.underruns.textContent = String(stats.underruns);
+    statEls.trimmed.textContent = String(stats.trimmedSamples);
+    statEls.timeouts.textContent = String(stats.captureTimeouts);
+    statEls.encodeFailures.textContent = String(stats.encodeFailures);
+    statEls.reconnects.textContent = String(stats.reconnectAttempts);
+
+    const signature = stats.receivers
+      .map((receiver) =>
+        [
+          receiver.id,
+          receiver.name,
+          receiver.timing,
+          receiver.encrypted ? 1 : 0,
+          receiver.packetsSent,
+          receiver.resendRequests,
+          receiver.resendResponses,
+          receiver.lastError ?? '',
+        ].join(':'),
+      )
+      .join('|');
+    if (signature === diagSignature) return;
+    diagSignature = signature;
+    if (stats.receivers.length === 0) {
+      statReceiversEl.innerHTML = '<li class="airplay-diag-empty">还没有活动的接收端</li>';
+      return;
+    }
+    statReceiversEl.innerHTML = stats.receivers
+      .map((receiver) => {
+        const flags = [receiver.timing, receiver.encrypted ? '加密' : ''].filter(Boolean).join(' · ');
+        const error = receiver.lastError ? ` · ${escapeHtml(receiver.lastError)}` : '';
+        return `<li><strong>${escapeHtml(receiver.name)}</strong> · ${escapeHtml(flags)} · 包 ${receiver.packetsSent} · 重传 ${receiver.resendRequests}/${receiver.resendResponses}${error}</li>`;
+      })
+      .join('');
+  };
+
+  const startStatsPolling = (): void => {
+    if (!airplay.hostAvailable() || statsTimer !== null) return;
+    unsubscribeStats = airplay.subscribeStats(renderStats);
+    airplay.requestStats();
+    statsTimer = window.setInterval(() => airplay.requestStats(), 1000);
+  };
+
+  const stopStatsPolling = (): void => {
+    if (statsTimer !== null) {
+      window.clearInterval(statsTimer);
+      statsTimer = null;
+    }
+    unsubscribeStats?.();
+    unsubscribeStats = null;
   };
 
   const render = (): void => {
@@ -478,6 +613,7 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     renderDevices(hostReady);
     restoreVolumes();
     paintLatency();
+    paintBuffer();
 
     // 底部说明跟着投送状态走：投送中提示本机会自动静音并恢复，否则说明默认行为
     noteEl.textContent =
@@ -531,6 +667,13 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
 
   latencyDownBtn.addEventListener('click', () => stepLatency(-AIRPLAY_LATENCY_STEP));
   latencyUpBtn.addEventListener('click', () => stepLatency(AIRPLAY_LATENCY_STEP));
+  bufferDownBtn.addEventListener('click', () => stepBuffer(-AIRPLAY_BUFFER_STEP));
+  bufferUpBtn.addEventListener('click', () => stepBuffer(AIRPLAY_BUFFER_STEP));
+  autoBufferBtn.addEventListener('click', () => {
+    if (!airplay.hostAvailable()) return;
+    setAirplayAutoBuffer(!airplayAutoBuffer());
+    paintBuffer();
+  });
 
   // 事件委托挂到 root：设备行的「投送」与「正在投送」卡片里的「停止」共用一套逻辑
   root.addEventListener('click', (event) => {
@@ -657,15 +800,19 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     activate(): void {
       if (active) return;
       active = true;
-      // 宿主重启后内存里的延迟回到 300ms，面板打开时把页面记住的数值重新下发一次
+      // 宿主重启后内存里的延迟/缓冲回到默认，面板打开时把页面记住的数值重新下发一次
       airplay.syncLatency();
+      airplay.syncBufferTarget();
+      airplay.syncAutoBuffer();
       beginScan();
       armScanWindow();
+      startStatsPolling();
       render();
     },
     deactivate(): void {
       if (!active) return;
       active = false;
+      stopStatsPolling();
       if (scanTimer !== null) {
         window.clearTimeout(scanTimer);
         scanTimer = null;
@@ -683,6 +830,7 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
         active = false;
         endScan();
       }
+      stopStatsPolling();
       if (scanTimer !== null) window.clearTimeout(scanTimer);
       if (volumeTimer !== null) window.clearTimeout(volumeTimer);
       for (const timer of deviceVolumeTimers.values()) window.clearTimeout(timer);

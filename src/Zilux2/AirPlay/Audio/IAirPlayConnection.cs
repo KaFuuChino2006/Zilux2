@@ -31,4 +31,25 @@ internal interface IAirPlayConnection : IDisposable
 
     /// <summary>Ends the RTSP session politely; safe before <see cref="IDisposable.Dispose"/>.</summary>
     void Teardown();
+
+    /// <summary>
+    /// Publishes now-playing metadata (title/artist/album/duration). Cosmetic: transports swallow
+    /// receiver rejections so a picky device can never take the audio stream down.
+    /// </summary>
+    void SetMetadata(Protocol.AirPlayTrackMetadata metadata)
+    {
+    }
+
+    /// <summary>Publishes the playhead so the receiver can render a progress bar.</summary>
+    void SetProgress(TimeSpan position, TimeSpan duration)
+    {
+    }
+
+    /// <summary>Publishes cover art (JPEG bytes) for the current track.</summary>
+    void SetArtwork(byte[] jpeg)
+    {
+    }
+
+    /// <summary>Transport counters for the diagnostics block; may return <see cref="AirPlayConnectionSnapshot.Empty"/>.</summary>
+    AirPlayConnectionSnapshot Snapshot() => AirPlayConnectionSnapshot.Empty;
 }
