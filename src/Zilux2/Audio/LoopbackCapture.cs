@@ -587,7 +587,9 @@ internal sealed class LoopbackCapture : IDisposable, IAirPlayAudioSource
     [ComImport]
     [Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioClient
+    // internal 而不是 private：PerAppLoopbackCapture 也要用同一套 IAudioClient 声明，
+    // 复制一份会导致两处 QI 结果无法互转。只放宽可见性，方法/顺序保持原样。
+    internal interface IAudioClient
     {
         [PreserveSig]
         int Initialize(int shareMode, int streamFlags, long bufferDuration, long periodicity, IntPtr format, IntPtr audioSessionGuid);
@@ -629,7 +631,8 @@ internal sealed class LoopbackCapture : IDisposable, IAirPlayAudioSource
     [ComImport]
     [Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioCaptureClient
+    // 同上：进程级环回复用这份 IAudioCaptureClient 声明。
+    internal interface IAudioCaptureClient
     {
         [PreserveSig]
         int GetBuffer(out IntPtr data, out uint frames, out int flags, out long devicePosition, out long qpcPosition);

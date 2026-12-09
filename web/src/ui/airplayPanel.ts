@@ -29,8 +29,10 @@ import {
   rememberAirplayVolume,
   setAirplayAutoBuffer,
   setAirplayBufferTarget,
+  setAirplayCaptureSource,
   type AirplayActive,
   type AirplayDevice,
+  type AirplayDeviceKind,
   type AirplaySnapshot,
   type AirplayStats,
 } from '../airplay';
@@ -93,9 +95,29 @@ function query<E extends Element>(parent: ParentNode, selector: string): E {
 const ERROR_DOT_STATES: readonly AirplaySnapshot['state'][] = ['error'];
 
 function deviceMetaLine(device: AirplayDevice): string {
-  const parts = [device.host, device.model].filter((part) => part.length > 0);
+  const parts = [device.modelName || device.model, device.host].filter((part) => part.length > 0);
   return parts.join(' · ') || 'AirPlay 设备';
 }
+
+/** 设备类型 → dom.ts 图标名（未知类型退回 airplay 图标）。 */
+const DEVICE_ICON: Record<AirplayDeviceKind, string> = {
+  'homepod': 'homepod',
+  'homepod-mini': 'homepodMini',
+  mac: 'mac',
+  appletv: 'appletv',
+  speaker: 'speaker',
+  unknown: 'airplay',
+};
+
+/** 同类设备的展示名，用于「立体声对」徽标与下拉文案。 */
+const DEVICE_KIND_LABEL: Record<AirplayDeviceKind, string> = {
+  'homepod': 'HomePod',
+  'homepod-mini': 'HomePod mini',
+  mac: 'Mac',
+  appletv: 'Apple TV',
+  speaker: 'AirPlay 音箱',
+  unknown: 'AirPlay 设备',
+};
 
 export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPanelHandle {
   const variant = options.variant ?? 'settings';
@@ -125,81 +147,109 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
   root.innerHTML = `
     <header class="airplay-head">
       <span class="${isPopover ? 'airplay-kicker' : 'settings-kicker'}">投送</span>
+      <span class="airplay-dot" data-airplay-dot aria-hidden="true"></span>
+      <span class="airplay-status-text" data-airplay-status-text aria-live="polite">未投送</span>
       ${
         isPopover
           ? `<button class="airplay-pop-close" data-airplay-close type="button" aria-label="关闭投送">${iconHtml('close', 16)}</button>`
           : ''
       }
     </header>
-    <div class="airplay-status">
-      <span class="airplay-dot" data-airplay-dot aria-hidden="true"></span>
-      <span class="airplay-status-text" data-airplay-status-text aria-live="polite">未投送</span>
-      <button class="airplay-btn is-ghost" data-airplay-refresh type="button">扫描设备</button>
-    </div>
     <p class="airplay-notice" data-airplay-notice hidden></p>
-    <div class="airplay-latency">
-      <span class="airplay-latency-label">接收端延迟</span>
-      <button class="airplay-latency-step" data-airplay-latency-down type="button" aria-label="减少延迟">−</button>
-      <span class="airplay-latency-value" data-airplay-latency-value>300 ms</span>
-      <button class="airplay-latency-step" data-airplay-latency-up type="button" aria-label="增加延迟">+</button>
-      <span class="airplay-latency-hint" data-airplay-latency-hint>越小越跟手</span>
+    <div class="airplay-stack">
+      <section class="airplay-card is-devices">
+        <div class="airplay-card-head">
+          <span class="airplay-card-title">附近的设备</span>
+          <span class="airplay-card-meta" data-airplay-count>0 台</span>
+          <button class="airplay-btn is-ghost is-tiny" data-airplay-refresh type="button">扫描</button>
+        </div>
+        <form class="airplay-password" data-airplay-password hidden>
+          <p class="airplay-password-text" data-airplay-password-text>这台设备需要密码</p>
+          <div class="airplay-password-row">
+            <input class="airplay-input" data-airplay-password-input type="password" autocomplete="off" placeholder="输入设备密码" aria-label="设备密码" />
+            <button class="airplay-btn is-primary" data-airplay-password-ok type="submit">连接</button>
+            <button class="airplay-btn is-ghost" data-airplay-password-cancel type="button">取消</button>
+          </div>
+        </form>
+        <form class="airplay-password airplay-pin" data-airplay-pin hidden>
+          <p class="airplay-password-text" data-airplay-pin-text>请在 Mac 屏幕上查看配对码并输入</p>
+          <div class="airplay-password-row">
+            <input class="airplay-input is-pin" data-airplay-pin-input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" placeholder="4 位配对码" aria-label="Mac 配对码" />
+            <button class="airplay-btn is-primary" data-airplay-pin-ok type="submit">配对</button>
+            <button class="airplay-btn is-ghost" data-airplay-pin-cancel type="button">取消</button>
+          </div>
+        </form>
+        <ul class="airplay-devices" data-airplay-devices></ul>
+        <p class="airplay-empty" data-airplay-empty hidden></p>
+      </section>
+
+      <section class="airplay-card airplay-now" data-airplay-now hidden>
+        <div class="airplay-card-head">
+          <span class="airplay-card-title">正在投送</span>
+          <button class="airplay-btn is-danger is-tiny" data-airplay-disconnect type="button">全部停止</button>
+        </div>
+        <div class="airplay-now-main">
+          <span class="airplay-now-icon" aria-hidden="true">${iconHtml('airplay', 18)}</span>
+          <span class="airplay-now-text"><span data-airplay-now-prefix>正在投送到</span> <strong data-airplay-now-name>—</strong></span>
+        </div>
+        <ul class="airplay-now-list" data-airplay-now-list hidden></ul>
+        <div class="airplay-volume">
+          <span class="airplay-volume-label">音量</span>
+          <input class="airplay-range" data-airplay-volume type="range" min="0" max="100" step="1" value="70" aria-label="投送音量" />
+          <span class="airplay-volume-value" data-airplay-volume-value>70%</span>
+        </div>
+      </section>
+
+      <section class="airplay-card airplay-source">
+        <div class="airplay-card-head">
+          <span class="airplay-card-title">声音来源</span>
+          <span class="airplay-card-meta" data-airplay-source-hint>只投送软件内正在播放的声音</span>
+        </div>
+        <div class="airplay-source-options" role="group" aria-label="投送声音来源">
+          <button class="airplay-source-btn" data-airplay-source="app" type="button" aria-pressed="true" title="只投送 Zilux2 里正在播放的声音">${iconHtml('appWindow', 14)}<span>本软件</span></button>
+          <button class="airplay-source-btn" data-airplay-source="system" type="button" aria-pressed="false" title="把整台电脑的扬声器输出全部投送出去（本机扬声器会静音）">${iconHtml('airplay', 14)}<span>整台电脑</span></button>
+        </div>
+      </section>
+
+      <section class="airplay-card airplay-tuning">
+        <div class="airplay-card-head">
+          <span class="airplay-card-title">延迟与缓冲</span>
+          <button class="airplay-auto" data-airplay-auto type="button" aria-pressed="true" title="按实测欠载自动调整本机缓冲">自动</button>
+        </div>
+        <div class="airplay-latency">
+          <span class="airplay-latency-label">接收端延迟</span>
+          <button class="airplay-latency-step" data-airplay-latency-down type="button" aria-label="减少延迟">−</button>
+          <span class="airplay-latency-value" data-airplay-latency-value>300 ms</span>
+          <button class="airplay-latency-step" data-airplay-latency-up type="button" aria-label="增加延迟">+</button>
+          <span class="airplay-latency-hint" data-airplay-latency-hint>越小越跟手</span>
+        </div>
+        <div class="airplay-latency is-buffer">
+          <span class="airplay-latency-label">本机缓冲</span>
+          <button class="airplay-latency-step" data-airplay-buffer-down type="button" aria-label="减少本机缓冲">−</button>
+          <span class="airplay-latency-value" data-airplay-buffer-value>120 ms</span>
+          <button class="airplay-latency-step" data-airplay-buffer-up type="button" aria-label="增加本机缓冲">+</button>
+          <span class="airplay-latency-hint" data-airplay-buffer-hint>立即生效</span>
+        </div>
+      </section>
+
+      <details class="airplay-diag" data-airplay-diag>
+        <summary>连接诊断</summary>
+        <dl class="airplay-diag-grid">
+          <div><dt>已发送帧</dt><dd data-airplay-stat="frames">0</dd></div>
+          <div><dt>估算延迟</dt><dd data-airplay-stat="estimated">—</dd></div>
+          <div><dt>当前水位</dt><dd data-airplay-stat="buffered">—</dd></div>
+          <div><dt>抖动</dt><dd data-airplay-stat="jitter">—</dd></div>
+          <div><dt>欠载</dt><dd data-airplay-stat="underruns">0</dd></div>
+          <div><dt>丢样</dt><dd data-airplay-stat="trimmed">0</dd></div>
+          <div><dt>采集超时</dt><dd data-airplay-stat="timeouts">0</dd></div>
+          <div><dt>编码失败</dt><dd data-airplay-stat="encodeFailures">0</dd></div>
+          <div><dt>重连</dt><dd data-airplay-stat="reconnects">0</dd></div>
+        </dl>
+        <ul class="airplay-diag-receivers" data-airplay-stat-receivers></ul>
+      </details>
+      <p class="airplay-note">投送后本软件的声音改由 AirPlay 播放，本机静音；选「整台电脑」时会静音本机扬声器，停止投送自动恢复。</p>
+      <p class="airplay-note airplay-note-compat">接收端需要支持 AirPlay：HomePod、Apple TV、Mac 的「隔空播放接收器」，或第三方 AirPlay 音箱；Windows / Android 设备需另装 AirPlay 服务端才能被搜索到。</p>
     </div>
-    <div class="airplay-latency is-buffer">
-      <span class="airplay-latency-label">本机缓冲</span>
-      <button class="airplay-latency-step" data-airplay-buffer-down type="button" aria-label="减少本机缓冲">−</button>
-      <span class="airplay-latency-value" data-airplay-buffer-value>120 ms</span>
-      <button class="airplay-latency-step" data-airplay-buffer-up type="button" aria-label="增加本机缓冲">+</button>
-      <span class="airplay-latency-hint" data-airplay-buffer-hint>立即生效</span>
-      <button class="airplay-auto" data-airplay-auto type="button" aria-pressed="true" title="按实测欠载自动调整本机缓冲">自动</button>
-    </div>
-    <div class="airplay-now" data-airplay-now hidden>
-      <div class="airplay-now-main">
-        <span class="airplay-now-icon" aria-hidden="true">${iconHtml('airplay', 18)}</span>
-        <span class="airplay-now-text"><span data-airplay-now-prefix>正在投送到</span> <strong data-airplay-now-name>—</strong></span>
-        <button class="airplay-btn is-danger" data-airplay-disconnect type="button">全部停止</button>
-      </div>
-      <ul class="airplay-now-list" data-airplay-now-list hidden></ul>
-      <div class="airplay-volume">
-        <span class="airplay-volume-label">音量</span>
-        <input class="airplay-range" data-airplay-volume type="range" min="0" max="100" step="1" value="70" aria-label="投送音量" />
-        <span class="airplay-volume-value" data-airplay-volume-value>70%</span>
-      </div>
-    </div>
-    <form class="airplay-password" data-airplay-password hidden>
-      <p class="airplay-password-text" data-airplay-password-text>这台设备需要密码</p>
-      <div class="airplay-password-row">
-        <input class="airplay-input" data-airplay-password-input type="password" autocomplete="off" placeholder="输入设备密码" aria-label="设备密码" />
-        <button class="airplay-btn is-primary" data-airplay-password-ok type="submit">连接</button>
-        <button class="airplay-btn is-ghost" data-airplay-password-cancel type="button">取消</button>
-      </div>
-    </form>
-    <form class="airplay-password airplay-pin" data-airplay-pin hidden>
-      <p class="airplay-password-text" data-airplay-pin-text>请在 Mac 屏幕上查看配对码并输入</p>
-      <div class="airplay-password-row">
-        <input class="airplay-input is-pin" data-airplay-pin-input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" placeholder="4 位配对码" aria-label="Mac 配对码" />
-        <button class="airplay-btn is-primary" data-airplay-pin-ok type="submit">配对</button>
-        <button class="airplay-btn is-ghost" data-airplay-pin-cancel type="button">取消</button>
-      </div>
-    </form>
-    <ul class="airplay-devices" data-airplay-devices></ul>
-    <p class="airplay-empty" data-airplay-empty hidden></p>
-    <details class="airplay-diag" data-airplay-diag>
-      <summary>连接诊断</summary>
-      <dl class="airplay-diag-grid">
-        <div><dt>已发送帧</dt><dd data-airplay-stat="frames">0</dd></div>
-        <div><dt>估算延迟</dt><dd data-airplay-stat="estimated">—</dd></div>
-        <div><dt>当前水位</dt><dd data-airplay-stat="buffered">—</dd></div>
-        <div><dt>抖动</dt><dd data-airplay-stat="jitter">—</dd></div>
-        <div><dt>欠载</dt><dd data-airplay-stat="underruns">0</dd></div>
-        <div><dt>丢样</dt><dd data-airplay-stat="trimmed">0</dd></div>
-        <div><dt>采集超时</dt><dd data-airplay-stat="timeouts">0</dd></div>
-        <div><dt>编码失败</dt><dd data-airplay-stat="encodeFailures">0</dd></div>
-        <div><dt>重连</dt><dd data-airplay-stat="reconnects">0</dd></div>
-      </dl>
-      <ul class="airplay-diag-receivers" data-airplay-stat-receivers></ul>
-    </details>
-    <p class="airplay-note">投送后本软件的声音改由 AirPlay 播放，本机静音；其他应用照常从扬声器播放。</p>
-    <p class="airplay-note airplay-note-compat">接收端需要支持 AirPlay：HomePod、Apple TV、Mac 的「隔空播放接收器」，或第三方 AirPlay 音箱；Windows / Android 设备需另装 AirPlay 服务端才能被搜索到。</p>
   `;
 
   const dotEl = query<HTMLElement>(root, '[data-airplay-dot]');
@@ -233,6 +283,9 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
   const bufferValueEl = query<HTMLElement>(root, '[data-airplay-buffer-value]');
   const bufferHintEl = query<HTMLElement>(root, '[data-airplay-buffer-hint]');
   const autoBufferBtn = query<HTMLButtonElement>(root, '[data-airplay-auto]');
+  const sourceBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-airplay-source]'));
+  const countEl = query<HTMLElement>(root, '[data-airplay-count]');
+  const sourceHintEl = query<HTMLElement>(root, '[data-airplay-source-hint]');
   const statEls: Record<string, HTMLElement> = {
     frames: query<HTMLElement>(root, '[data-airplay-stat="frames"]'),
     estimated: query<HTMLElement>(root, '[data-airplay-stat="estimated"]'),
@@ -313,15 +366,22 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     const activeIds = new Set(current.actives.map((entry) => entry.id));
     const volumeById = new Map(current.actives.map((entry) => [entry.id, entry.volume] as const));
     const connectingId = current.state === 'connecting' ? current.targetDeviceId ?? '' : '';
+    const queuedIds = new Set(current.queuedIds);
     // signature 含单台音量（P2-50）：否则宿主回推音量变化时整个列表不更新。拖动中的滑块
     // 不能重建 DOM，所以焦点在音量滑块上时先不更新 signature、延到下一次 render 再重建。
     const volumeFocused =
       document.activeElement instanceof HTMLInputElement &&
       document.activeElement.dataset.airplayDeviceVolume !== undefined;
     const signature = [
-      current.devices.map((device) => `${device.id}:${device.name}:${device.host}:${device.model}:${device.requiresPassword ? 1 : 0}:${device.airPlay2 ? 1 : 0}`).join('|'),
+      current.devices
+        .map(
+          (device) =>
+            `${device.id}:${device.name}:${device.host}:${device.model}:${device.modelName}:${device.kind}:${device.groupId ?? ''}:${device.requiresPassword ? 1 : 0}:${device.airPlay2 ? 1 : 0}`,
+        )
+        .join('|'),
       current.actives.map((entry) => `${entry.id}=${entry.volume}`).join('|'),
       connectingId,
+      current.queuedIds.join(','),
       hostReady ? '1' : '0',
     ].join('#');
     if (signature !== devicesSignature && !volumeFocused) {
@@ -335,7 +395,15 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
           .map((device) => {
             const isActive = activeIds.has(device.id);
             const isConnecting = device.id === connectingId;
+            const isQueued = !isActive && queuedIds.has(device.id);
+            // 同 gid 的两台是 HomePod 立体声对：点一台宿主会自动把另一台排进队列。
+            const stereoPartner = device.groupId
+              ? current.devices.find(
+                  (other) => other.id !== device.id && other.groupId === device.groupId,
+                ) ?? null
+              : null;
             const badges = [
+              stereoPartner ? '<span class="airplay-badge is-stereo">立体声对</span>' : '',
               device.requiresPassword ? '<span class="airplay-badge">需要密码</span>' : '',
               device.airPlay2 ? '<span class="airplay-badge">AirPlay 2</span>' : '',
             ].join('');
@@ -344,9 +412,12 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
               action = `<span class="airplay-connected">正在投送</span><button class="airplay-btn is-ghost is-mini" data-airplay-stop="${escapeHtml(device.id)}" type="button">停止</button>`;
             } else if (isConnecting) {
               action = `<button class="airplay-btn is-ghost" data-airplay-connect="${escapeHtml(device.id)}" type="button" disabled>连接中…</button>`;
+            } else if (isQueued) {
+              // 已排进宿主连接队列：前一台连上后自动接力，这里可以取消
+              action = `<span class="airplay-connected">排队中…</span><button class="airplay-btn is-ghost is-mini" data-airplay-stop="${escapeHtml(device.id)}" type="button">取消</button>`;
             } else if (connectingId !== '') {
-              // 宿主一次只能跟一台设备握手：前一台连上之前，其它设备先置灰
-              action = `<button class="airplay-btn is-ghost" data-airplay-connect="${escapeHtml(device.id)}" type="button" disabled title="等前一台设备连上后再点">投送</button>`;
+              // 一次只握一台手：可以继续点，宿主会排队，连上后自动接力下一台
+              action = `<button class="airplay-btn is-ghost" data-airplay-connect="${escapeHtml(device.id)}" type="button" title="加入队列：前一台连上后自动接着连这台">投送</button>`;
             } else {
               action = `<button class="airplay-btn is-primary" data-airplay-connect="${escapeHtml(device.id)}" type="button">投送</button>`;
             }
@@ -354,8 +425,8 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
             const volumeControl = isActive
               ? `<span class="airplay-device-volume"><input class="airplay-volume-range" type="range" min="0" max="100" step="1" value="${volume}" data-airplay-device-volume="${escapeHtml(device.id)}" aria-label="单独音量"><span class="airplay-volume-num">${volume}%</span></span>`
               : '';
-            return `<li class="airplay-device${isActive ? ' is-active' : ''}${isConnecting ? ' is-connecting' : ''}" data-airplay-device-id="${escapeHtml(device.id)}">
-              <span class="airplay-device-icon" aria-hidden="true">${iconHtml('airplay', 16)}</span>
+            return `<li class="airplay-device${isActive ? ' is-active' : ''}${isConnecting ? ' is-connecting' : ''}${isQueued ? ' is-queued' : ''}" data-airplay-device-id="${escapeHtml(device.id)}">
+              <span class="airplay-device-icon is-${device.kind}" title="${escapeHtml(DEVICE_KIND_LABEL[device.kind])}" aria-hidden="true">${iconHtml(DEVICE_ICON[device.kind], 17)}</span>
               <span class="airplay-device-main"><strong>${escapeHtml(device.name)}</strong><span>${escapeHtml(deviceMetaLine(device))}</span></span>
               <span class="airplay-badges">${badges}</span>
               <span class="airplay-action">${action}</span>
@@ -464,6 +535,30 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     paintBuffer();
   };
 
+  const paintSource = (): void => {
+    const hostReady = airplay.hostAvailable();
+    // 旧配置里可能还留着 process（单 App）模式，UI 上统一显示成「本软件」。
+    const viewMode = current.captureMode === 'process' ? 'app' : current.captureMode;
+    for (const button of sourceBtns) {
+      const mode = button.dataset.airplaySource ?? 'app';
+      button.disabled = !hostReady;
+      button.setAttribute('aria-pressed', mode === viewMode ? 'true' : 'false');
+    }
+
+    const live = current.actives.length > 0;
+    if (viewMode === 'system') {
+      sourceHintEl.textContent = live ? '整台电脑已接入，切换会重连' : '整台电脑的声音都会投送';
+    } else {
+      sourceHintEl.textContent = live ? '只投送软件内音频，切换会重连' : '只投送软件内正在播放的声音';
+    }
+  };
+
+  const chooseCaptureMode = (mode: 'app' | 'system'): void => {
+    if (!airplay.hostAvailable()) return;
+    setAirplayCaptureSource(mode);
+    paintSource();
+  };
+
   /* ---- 诊断面板 ---- */
   let statsTimer: number | null = null;
   let unsubscribeStats: (() => void) | null = null;
@@ -542,6 +637,7 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
       noticeEl.textContent = notice.text;
     }
 
+    countEl.textContent = `${current.devices.length} 台`;
     const actives = current.actives;
     const nowVisible = hostReady && actives.length > 0;
     nowEl.hidden = !nowVisible;
@@ -614,6 +710,7 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     restoreVolumes();
     paintLatency();
     paintBuffer();
+    paintSource();
 
     // 底部说明跟着投送状态走：投送中提示本机会自动静音并恢复，否则说明默认行为
     noteEl.textContent =
@@ -674,6 +771,13 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     setAirplayAutoBuffer(!airplayAutoBuffer());
     paintBuffer();
   });
+
+  for (const button of sourceBtns) {
+    button.addEventListener('click', () => {
+      chooseCaptureMode((button.dataset.airplaySource ?? 'app') as 'app' | 'system');
+    });
+  }
+
 
   // 事件委托挂到 root：设备行的「投送」与「正在投送」卡片里的「停止」共用一套逻辑
   root.addEventListener('click', (event) => {

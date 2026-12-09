@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
+ * 改编自 Folia v0.7.21 的 src/components/visualizer/lumiere/VisualizerLumiere.tsx。
+ * 修改：改写为原生 TypeScript 适配层，接入 Zilux2 歌词模型、播放时钟与频谱（2026-11-06）。
+ * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
+ */
 /**
  * 歌词页「播放效果 · 纯字」。
  *
@@ -42,7 +49,7 @@ for (const profile of LUMIERE_PROFILES) profile.typography = 'horizontal';
 
 
 /** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语 / 时之狭间 / BETA（声压、长镜流诗已从当前版本移除）。 */
-export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'shijian' | 'poem' | 'pressure' | 'textbeta';
+export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
   { id: 'flow', label: '拼合', hint: '按句分镜排版、镜头连续推移，歌词逐字入场；网点几何底纹配反色大字，强节奏的歌最带感' },
@@ -53,33 +60,47 @@ export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string
   { id: 'room', label: '房间', hint: '薄荷绿纵深 + 长条地毯：每句歌词拆成词散落在前方空间里，镜头跟着正在唱的那句推进；到「快捷设置 → 房间设置」可细调歌词风格、颜色与离散度' },
   { id: 'vinyl', label: '唱片', hint: '暖褐聆听室 + 33⅓ 转黑胶 + 黄铜唱臂：歌词压在唱片下方逐词点亮，暂停时唱片渐停、唱臂抬起；到「快捷设置 → 唱片设置」可细调盘面、唱臂与歌词样式' },
   { id: 'huayu', label: '话语', hint: '把每句歌词拆成聊天气泡，镜头跟着当前句推进，背景随封面染色；到「快捷设置 → 话语设置」可调气泡、字体与运镜' },
+  { id: 'am', label: 'AM样式', hint: '仿 Apple Music：左侧大封面、左对齐大字歌词、当前行弹簧放大、上下句虚化；逐词擦亮，当前词轻微上浮' },
 ];
 
 const STORE_KEY = 'zilux2.lumiere';
 
+// 歌词页每帧都会问一次当前效果；localStorage 是同步 IPC，200Hz 下等于每秒 200 次。
+// 这里缓存一份，只有 setLumiereMode 或其它窗口的 storage 事件才失效。
+let cachedLumiereMode: LumiereMode | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORE_KEY) cachedLumiereMode = null;
+  });
+}
+
 /** 当前播放效果（只在歌词页生效）。已删掉的「几何 / PV / 绘光 / 光场」存档统一回落到「关闭」。 */
 export function lumiereMode(): LumiereMode {
+  if (cachedLumiereMode !== null) return cachedLumiereMode;
+  let mode: LumiereMode = 'off';
   try {
     const raw = localStorage.getItem(STORE_KEY);
     // 「房间」「唱片」是后加的整页场景；「几何」「PV」已删除；「光场」已删除不再复活；
     // 「绘光」被「纯字」取代，存档直接落到纯字。
-    if (raw === 'room') return 'room';
-    if (raw === 'vinyl') return 'vinyl';
-    if (raw === 'flow' || raw === 'overlap' || raw === 'wenflash' || raw === 'huayu') return raw;
+    if (raw === 'room') mode = 'room';
+    else if (raw === 'vinyl') mode = 'vinyl';
+    else if (raw === 'flow' || raw === 'overlap' || raw === 'wenflash' || raw === 'huayu' || raw === 'am') mode = raw;
     // v1.3.05 起不再提供「BETA」「时之狭间」；旧存档回落到纯字，保留可读歌词。
-    if (raw === 'shijian' || raw === 'textbeta') return 'text';
+    else if (raw === 'shijian' || raw === 'textbeta') mode = 'text';
     // 声压 / 长镜流诗已从当前版本移除，旧存档统一回落到关闭。
-    if (raw === 'poem' || raw === 'pressure') return 'off';
-    if (raw === 'off' || raw === 'lightfield') return 'off';
-    if (raw === 'geo' || raw === 'pv' || raw === 'collage' || raw === 'heartfelt') return 'off';
-    if (raw) return 'text';
+    else if (raw === 'poem' || raw === 'pressure') mode = 'off';
+    else if (raw === 'off' || raw === 'lightfield') mode = 'off';
+    else if (raw === 'geo' || raw === 'pv' || raw === 'collage' || raw === 'heartfelt') mode = 'off';
+    else if (raw) mode = 'text';
   } catch {
     // localStorage 不可用时按默认处理
   }
-  return 'off';
+  cachedLumiereMode = mode;
+  return mode;
 }
 
 export function setLumiereMode(mode: LumiereMode): void {
+  cachedLumiereMode = mode;
   try {
     if (mode === 'off') localStorage.removeItem(STORE_KEY);
     else localStorage.setItem(STORE_KEY, mode);

@@ -6,16 +6,16 @@ namespace Zilux2.Stems;
 
 /// <summary>
 /// stems 缓存的整曲目录级 LRU（WBS v2 T2-5）。
-/// 预算来源优先级：测试注入 → cache-policy.json 的 maxStemCacheMb（默认 2048，0 = 不淘汰）
-/// → 环境变量 ZILUX2_STEMS_CACHE_MB → 设置页的 CachePolicy.LimitMb。
+/// 预算来源优先级：测试注入 → cache-policy.json 的 maxStemCacheMb（默认 1536，0 = 不淘汰）
+/// → 环境变量 ZILUX2_STEMS_CACHE_MB → min(1536, 设置页的 CachePolicy.LimitMb)。
 /// 淘汰粒度是「整首曲目的目录」：一个窗口的 wNNN.*.wav 一起走，避免留下半套 4 轨文件。
 /// </summary>
 internal static class StemCacheLru
 {
-    /// <summary>默认上限 2 GB（4 轨一个 30 s 窗口约 26 MB，够缓存 ~76 个窗口）。</summary>
-    internal const int DefaultMaxMb = 2048;
+    /// <summary>默认上限 1.5 GB（6 轨一个 30 s 窗口约 39 MB，够缓存 ~38 个窗口）。</summary>
+    internal const int DefaultMaxMb = 1536;
 
-    /// <summary>0 表示不淘汰；只允许显式配置成 0，缺省仍是 2048。</summary>
+    /// <summary>0 表示不淘汰；只允许显式配置成 0，缺省仍是 1536。</summary>
     internal const int UnlimitedMb = 0;
 
     private static readonly object Gate = new();
@@ -47,8 +47,8 @@ internal static class StemCacheLru
             return megabytes;
         }
 
-        // 最后回落到设置页的缓存预算；CachePolicy 的下限是 128 MB，不会误给出 0。
-        return Math.Max(1, Zilux2.Storage.CachePolicy.LimitMb);
+        // 最后回落到设置页的缓存预算，但默认值仍是 1.5 GB；CachePolicy 的下限是 128 MB，不会误给出 0。
+        return Math.Min(DefaultMaxMb, Math.Max(1, Zilux2.Storage.CachePolicy.LimitMb));
     }
 
     /// <summary>预算换算成字节；0（不淘汰）返回 <see cref="long.MaxValue"/>。</summary>
@@ -105,7 +105,8 @@ internal static class StemCacheLru
         var total = 0L;
         try
         {
-            foreach (var path in Directory.EnumerateFiles(trackDirectory, "*", SearchOption.TopDirectoryOnly))
+            // 6 轨窗口写在 <track>\six\ 子目录，必须递归才算得准预算。
+            foreach (var path in Directory.EnumerateFiles(trackDirectory, "*", SearchOption.AllDirectories))
             {
                 var info = new FileInfo(path);
                 if (info.Exists)
@@ -196,7 +197,7 @@ internal static class StemCacheLru
 
     /// <summary>
     /// cache-policy.json 里的 maxStemCacheMb；缺键返回 null（继续走环境变量 / 整体预算回落）。
-    /// 归一化（0 合法、越界回落 2048）统一由 CachePolicy 负责，避免两处判定不一致。
+    /// 归一化（0 合法、越界回落 DefaultStemMb）统一由 CachePolicy 负责，避免两处判定不一致。
     /// </summary>
     private static int? ReadPolicyMaxMb()
     {

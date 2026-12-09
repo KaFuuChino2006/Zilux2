@@ -63,6 +63,13 @@ internal sealed class RaopOptions
     /// default. Set from <c>AirPlayService.LatencyForDevice</c> when the connection is opened.
     /// </summary>
     public int ReceiverLatencyMilliseconds { get; init; }
+
+    /// <summary>
+    /// HomePod 立体声对共享的 Bonjour <c>gid</c>。非空时 AP2 的 phase-1 SETUP 会带同一个
+    /// <c>groupUUID</c>：接收端只有看到两路属于同一组，才会把左右声道拆给两只音箱一起播。
+    /// 单只音箱/非成对设备保持为 null。
+    /// </summary>
+    public string? GroupId { get; init; }
 }
 
 internal sealed class RaopException : Exception
@@ -383,6 +390,24 @@ internal sealed class RaopConnection : IAirPlayConnection
             _nextTimestamp += SamplesPerFrame;
             _packetsSent++;
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Advances seq/rtptime past slots that are never sent (AirFlash's <c>skip_packets</c>): the
+    /// receiver's clock keeps moving and the next packet carries current audio instead of backlog.
+    /// </summary>
+    public void SkipAudioFrames(int packets)
+    {
+        if (_disposed || !_streaming || packets <= 0)
+        {
+            return;
+        }
+
+        lock (_sendLock)
+        {
+            _sequence = unchecked((ushort)(_sequence + packets));
+            _nextTimestamp += (uint)(SamplesPerFrame * packets);
         }
     }
 

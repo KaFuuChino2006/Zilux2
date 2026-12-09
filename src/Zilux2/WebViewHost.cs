@@ -402,6 +402,9 @@ internal sealed class WebViewHost : IDisposable
         if (_airplay is not null)
         {
             _airplay.StatusChanged += OnAirPlayStatusChanged;
+            _airplay.RemoteCommandReceived += OnAirPlayRemoteCommand;
+            _airplay.PlaybackStateReceived += OnAirPlayPlaybackState;
+            _airplay.OccupancyChanged += OnAirPlayOccupancyChanged;
         }
     }
 
@@ -750,6 +753,9 @@ internal sealed class WebViewHost : IDisposable
         if (_airplay is not null)
         {
             _airplay.StatusChanged -= OnAirPlayStatusChanged;
+            _airplay.RemoteCommandReceived -= OnAirPlayRemoteCommand;
+            _airplay.PlaybackStateReceived -= OnAirPlayPlaybackState;
+            _airplay.OccupancyChanged -= OnAirPlayOccupancyChanged;
         }
         HostLog.Info("webview2.dispose begin");
         try
@@ -2147,6 +2153,28 @@ internal sealed class WebViewHost : IDisposable
                 break;
             }
 
+            case "captureSource":
+            {
+                // 音源：app = 本软件音频（默认），system = 整台电脑的声音，process = 指定进程。
+                // 音源在 streamer.Start 时绑定，改的是「下一次起流」；正在投送时宿主会重连受影响的接收端。
+                var mode = ReadString(root, "mode") switch
+                {
+                    "system" => AirPlayService.AirPlayCaptureMode.System,
+                    "process" => AirPlayService.AirPlayCaptureMode.Process,
+                    _ => AirPlayService.AirPlayCaptureMode.App,
+                };
+                var captureProcessId = ReadInt(root, "processId", 0);
+                HostLog.Info($"[airplay] action captureSource mode={mode} pid={captureProcessId}");
+                _airplay.SetCaptureSource(mode, captureProcessId);
+                PostAirPlayStatus();
+                break;
+            }
+
+            case "listAudioApps":
+                HostLog.Info("[airplay] action listAudioApps");
+                PostAudioApps();
+                break;
+
             case "stats":
                 PostAirPlayStats();
                 break;
@@ -2197,6 +2225,66 @@ internal sealed class WebViewHost : IDisposable
         }
     }
 
+    // 接收端发来的遥控命令可能来自 UDP 线程：切回 UI 线程再推给页面。
+    private void OnAirPlayRemoteCommand(AirPlayRemoteCommand command)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (_disposed || !_pageReady)
+            {
+                return;
+            }
+
+            PostAirPlayCommand(command);
+        }));
+    }
+
+    // 接收端被抢占 / 空出来：通知页面暂停或续播（会自动重连续上）。
+    private void OnAirPlayOccupancyChanged(bool occupied)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (_disposed || !_pageReady)
+            {
+                return;
+            }
+
+            PostAirPlayOccupancy(occupied);
+        }));
+    }
+
+    private void PostAirPlayOccupancy(bool occupied)
+    {
+        try
+        {
+            var payload = new JsonObject
+            {
+                ["occupied"] = occupied,
+            };
+
+            _webView.CoreWebView2.PostWebMessageAsJson(new JsonObject
+            {
+                ["type"] = "host",
+                ["event"] = "airplayOccupancy",
+                ["payload"] = payload,
+            }.ToJsonString());
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[airplay] post occupancy failed: {exception.Message}");
+        }
+    }
+
     // May arrive from a worker thread (connect task / discovery thread): marshal before touching WebView2.
     private void OnAirPlayStatusChanged(AirPlayStatus status)
     {
@@ -2213,6 +2301,193 @@ internal sealed class WebViewHost : IDisposable
             }
 
             PostAirPlayStatus();
+        }));
+    }
+
+    /// <summary>可单独投送的 App 列表（页面音源下拉框）。</summary>
+    private void PostAudioApps()
+    {
+        var airplay = _airplay;
+        if (airplay is null || _disposed || !_pageReady)
+        {
+            return;
+        }
+
+        try
+        {
+            var apps = new JsonArray();
+            foreach (var app in airplay.ListCaptureApps().Take(48))
+            {
+                apps.Add(new JsonObject
+                {
+                    ["processId"] = app.ProcessId,
+                    ["name"] = app.Name,
+                    ["path"] = app.ExecutablePath,
+                    ["isSelf"] = app.IsSelf,
+                    ["icon"] = TryGetAppIconDataUrl(app.ExecutablePath),
+                });
+            }
+
+            PostJson(new JsonObject
+            {
+                ["v"] = 1,
+                ["type"] = "host",
+                ["event"] = "audioApps",
+                ["payload"] = new JsonObject { ["apps"] = apps },
+            }.ToJsonString());
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[airplay] audio app list failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    /// <summary>可投送 App 的进程图标（32px PNG data URL）。按可执行文件路径缓存，取不到返回 null。</summary>
+    private string? TryGetAppIconDataUrl(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            return null;
+        }
+
+        lock (AppIconCache)
+        {
+            if (AppIconCache.TryGetValue(executablePath, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        string? dataUrl = null;
+        try
+        {
+            if (File.Exists(executablePath))
+            {
+                using var icon = System.Drawing.Icon.ExtractAssociatedIcon(executablePath);
+                if (icon is not null)
+                {
+                    using var bitmap = new System.Drawing.Bitmap(32, 32);
+                    using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+                    {
+                        graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        graphics.DrawIcon(icon, new System.Drawing.Rectangle(0, 0, 32, 32));
+                    }
+
+                    using var stream = new MemoryStream();
+                    bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+                    dataUrl = "data:image/png;base64," + Convert.ToBase64String(stream.ToArray());
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            HostLog.Warn($"[airplay] app icon failed path={executablePath}: {exception.GetType().Name}: {exception.Message}");
+        }
+
+        lock (AppIconCache)
+        {
+            AppIconCache[executablePath] = dataUrl;
+        }
+
+        return dataUrl;
+    }
+
+    private static readonly Dictionary<string, string?> AppIconCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>接收端发来的遥控命令（Siri / 手机遥控）转发给页面播放器执行。</summary>
+    private void PostAirPlayCommand(AirPlayRemoteCommand command)
+    {
+        if (_disposed || !_pageReady)
+        {
+            return;
+        }
+
+        try
+        {
+            var payload = new JsonObject
+            {
+                ["kind"] = command.Kind.ToString(),
+                ["command"] = command.RawCommand,
+            };
+            if (command.Volume is { } volume)
+            {
+                payload["volume"] = volume;
+            }
+            if (command.PositionMilliseconds is { } positionMs)
+            {
+                payload["positionMs"] = positionMs;
+            }
+            if (command.QueueIndex is { } queueIndex)
+            {
+                payload["queueIndex"] = queueIndex;
+            }
+
+            PostJson(new JsonObject
+            {
+                ["v"] = 1,
+                ["type"] = "host",
+                ["event"] = "airplayCommand",
+                ["payload"] = payload,
+            }.ToJsonString());
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[airplay] command push failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private void PostAirPlayPlaybackState(AirPlayPlaybackState state)
+    {
+        if (_disposed || !_pageReady)
+        {
+            return;
+        }
+
+        try
+        {
+            var payload = new JsonObject();
+            if (state.IsPlaying is { } playing)
+            {
+                payload["playing"] = playing;
+            }
+            if (state.PositionMilliseconds is { } positionMs)
+            {
+                payload["positionMs"] = positionMs;
+            }
+            if (!string.IsNullOrEmpty(state.RawType))
+            {
+                payload["type"] = state.RawType;
+            }
+
+            PostJson(new JsonObject
+            {
+                ["v"] = 1,
+                ["type"] = "host",
+                ["event"] = "airplayPlaybackState",
+                ["payload"] = payload,
+            }.ToJsonString());
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[airplay] playback state push failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private void OnAirPlayPlaybackState(AirPlayPlaybackState state)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            PostAirPlayPlaybackState(state);
         }));
     }
 
@@ -2237,6 +2512,9 @@ internal sealed class WebViewHost : IDisposable
                     ["name"] = device.Name,
                     ["host"] = device.Host,
                     ["model"] = device.Model,
+                    ["modelName"] = device.ModelName,
+                    ["kind"] = device.Kind,
+                    ["groupId"] = device.GroupId,
                     ["requiresPassword"] = device.RequiresPassword,
                     ["airPlay2"] = device.SupportsAirPlay2,
                 });
@@ -2274,12 +2552,27 @@ internal sealed class WebViewHost : IDisposable
                 });
             }
 
+            var queuedIds = new JsonArray();
+            foreach (var queuedId in status.QueuedDeviceIds.Take(16))
+            {
+                queuedIds.Add(queuedId);
+            }
+
             var payload = new JsonObject
             {
                 ["state"] = AirPlayStateName(status.State),
                 ["devices"] = devices,
                 ["active"] = active,
                 ["actives"] = actives,
+                ["queuedCount"] = status.QueuedCount,
+                ["queuedDeviceIds"] = queuedIds,
+                ["captureMode"] = status.CaptureMode switch
+                {
+                    AirPlayService.AirPlayCaptureMode.System => "system",
+                    AirPlayService.AirPlayCaptureMode.Process => "process",
+                    _ => "app",
+                },
+                ["captureProcessId"] = status.CaptureProcessId,
                 ["code"] = status.Code,
                 ["error"] = status.Error,
                 ["latencyMs"] = airplay.LatencyMilliseconds,

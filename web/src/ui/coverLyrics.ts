@@ -221,12 +221,17 @@ export class CoverLyrics {
   /** Adjacent words share a boundary speed; pauses ease to a stop. */
   /** 上一次扫光写入的时间；扫光 30fps 就够，200Hz 屏上每帧写 CSS 变量会把整页样式重算拖垮。 */
   private fillAt = -1;
+  /** 逐词抬升按屏幕帧更新；和扫光解耦，30fps 写 CSS 变量、60fps 切 class。 */
+  private liftAt = -1;
 
   private syncFill(positionMs: number): void {
     if (!this.activeSlot) return;
-    if (positionMs < this.fillAt) this.fillAt = -1;
-    if (positionMs - this.fillAt < 33) return;
-    this.fillAt = positionMs;
+    if (positionMs < this.fillAt) { this.fillAt = -1; this.liftAt = -1; }
+    const fillDue = positionMs - this.fillAt >= 33;
+    const liftDue = positionMs - this.liftAt >= 16;
+    if (!fillDue && !liftDue) return;
+    if (fillDue) this.fillAt = positionMs;
+    if (liftDue) this.liftAt = positionMs;
     for (const { word, from, duration, entry, exit } of this.sweeps.get(this.activeSlot) ?? []) {
       const t = Math.max(0, Math.min(1, (positionMs - from) / duration));
       // Ramp velocity only near the edges; sustain a steady sweep through a held note.
@@ -241,10 +246,14 @@ export class CoverLyrics {
         const traveled = ramp * (edge * u + (cruise - edge) * u ** 3 * (1 - u / 2));
         progress = ending ? 1 - traveled : traveled;
       }
-      const lifted = positionMs >= from;
-      if (word.classList.contains('is-lifted') !== lifted) word.classList.toggle('is-lifted', lifted);
-      const value = (100 * progress).toFixed(1) + '%';
-      if (word.style.getPropertyValue('--fx-lyric-fill') !== value) word.style.setProperty('--fx-lyric-fill', value);
+      if (liftDue) {
+        const lifted = positionMs >= from;
+        if (word.classList.contains('is-lifted') !== lifted) word.classList.toggle('is-lifted', lifted);
+      }
+      if (fillDue) {
+        const value = (100 * progress).toFixed(1) + '%';
+        if (word.style.getPropertyValue('--fx-lyric-fill') !== value) word.style.setProperty('--fx-lyric-fill', value);
+      }
     }
   }
 

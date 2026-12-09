@@ -80,6 +80,13 @@ internal sealed class Ap2Options
 
     /// <summary>Sender name advertised in the phase-1 SETUP plist.</summary>
     public string Name { get; init; } = "Zilux2";
+
+    /// <summary>
+    /// HomePod 立体声对在 Bonjour TXT 记录里共享的 <c>gid</c>。非空时 phase-1 SETUP 会带同一个
+    /// <c>groupUUID</c>，两只 HomePod 才会把这条流当成一组播（共享时间线、同步起播）；
+    /// 单只设备或普通 AirPlay 2 接收端没有 gid，保持 null 即可。
+    /// </summary>
+    public string? GroupId { get; init; }
 }
 
 /// <summary>Result of the pairing phase: byte-stream cryptors for both directions.</summary>
@@ -129,7 +136,7 @@ internal sealed class Ap2Connection : IDisposable
     /// timestamps start at this value and the PTP/NTP sync packets subtract it to tell the
     /// receiver which frame it should be playing at the given master-clock instant.
     /// </summary>
-    private readonly uint _latencyFrames;
+    private uint _latencyFrames;
 
     /// <summary>NTP instant captured when streaming started (NTP timing mode only).</summary>
     private ulong _startNtp;
@@ -138,6 +145,7 @@ internal sealed class Ap2Connection : IDisposable
     private string _sessionUri = string.Empty;
     private ushort _sequence;
     private uint _timestamp;
+    private long _skippedPackets;
     private bool _streaming;
     private bool _disposed;
 
@@ -202,6 +210,9 @@ internal sealed class Ap2Connection : IDisposable
 
     public int PacketsSent { get; private set; }
 
+    /// <summary>Audio slots skipped by the AirFlash-style schedule recovery (never put on the wire).</summary>
+    public long SkippedPackets => Interlocked.Read(ref _skippedPackets);
+
     public bool IsStreaming => _streaming;
 
     public bool IsEncrypted => _transport.IsEncrypted;
@@ -217,6 +228,22 @@ internal sealed class Ap2Connection : IDisposable
 
     /// <summary>True once the event channel was connected and HAP encryption enabled on it.</summary>
     public bool EventChannelConnected { get; private set; }
+
+    /// <summary>
+    /// 接收端主动回传的遥控命令（Siri 的「暂停 / 下一首」、iPhone 上的遥控器、HomePod 音量键）。
+    /// <para>
+    /// 两个入口都会汇到这里：SETUP 里登记的 controlPort 上的 <c>POST /command</c> UDP 包，
+    /// 以及 HAP 加密事件通道里的 <c>POST /command</c>。事件在线程池线程上触发 —— 解析线程不能
+    /// 等订阅方处理完，否则会卡住音频重传应答和事件通道读取；订阅方需要自己 marshal 回 UI 线程。
+    /// </para>
+    /// </summary>
+    public event Action<AirPlayRemoteCommand>? RemoteCommand;
+
+    /// <summary>
+    /// 接收端回读的播放状态（<c>updateInfo</c>）。只是对账用的观察值，不是命令：
+    /// 页面拿它校准进度/播放态，别拿它去驱动播放动作。
+    /// </summary>
+    public event Action<AirPlayPlaybackState>? PlaybackStateChanged;
 
     /// <summary>Clock protocol negotiated with the receiver ("NTP" or "PTP").</summary>
     public string TimingProtocol => _timingProtocol;
@@ -412,10 +439,11 @@ internal sealed class Ap2Connection : IDisposable
             TimingPeerAddresses = _usingPtp
                 ? Ap2SharedPtp.CurrentEndpoints(localAddress)
                 : null,
-            // Reference (airflash session.rs setup dict): "groupContainsGroupLeader" is always
-            // false for a one-to-one sender and groupUUID is only present for a configured group;
-            // the earlier revision wrongly reused the session UUID here.
-            GroupUuid = null,
+            // 立体声对：两只 HomePod 在 Bonjour TXT 里带同一个 gid，phase-1 SETUP 的 groupUUID 必须
+            // 与它一致，接收端才会把两只当成一组（同一个时间线、同一份音量）。
+            // "groupContainsGroupLeader" 对一对一发送端恒为 false（airflash session.rs:290,294）；
+            // 单只设备没有 gid，GroupUuid 留空，行为与以前完全一致。
+            GroupUuid = string.IsNullOrEmpty(_options.GroupId) ? null : _options.GroupId,
             GroupContainsGroupLeader = false,
         });
 
@@ -506,6 +534,23 @@ internal sealed class Ap2Connection : IDisposable
         SessionId = sessionHeader is null ? null : sessionHeader.Split(';')[0].Trim();
 
         var stream = Setup.Streams.Count > 0 ? Setup.Streams[0] : null;
+        // The receiver is allowed to override latencyMin. Take its value when it looks sane: the
+        // sync packets subtract this from the newest RTP timestamp, so a stale number would anchor
+        // the playout clock at a latency the receiver is not using - the whole stream then plays
+        // early or late by the difference. (airflash treats the reply as authoritative too.)
+        if (stream is { LatencyFrames: > 0 } negotiated && negotiated.LatencyFrames <= SampleRate * 10)
+        {
+            if ((uint)negotiated.LatencyFrames != _latencyFrames)
+            {
+                HostLog.Info(
+                    $"[airplay] AP2 latency negotiated: requested={_latencyFrames} frames " +
+                    $"({_latencyFrames * 1000.0 / SampleRate:F0}ms) receiver={negotiated.LatencyFrames} frames " +
+                    $"({negotiated.LatencyFrames * 1000.0 / SampleRate:F0}ms)");
+            }
+
+            _latencyFrames = (uint)negotiated.LatencyFrames;
+        }
+
         DeviceDataPort = stream is { DataPort: > 0 } ? stream.DataPort : Setup.ServicePort;
         DeviceControlPort = stream is { ControlPort: > 0 } ? stream.ControlPort : Setup.ControlPort;
         if (DeviceDataPort <= 0)
@@ -671,6 +716,14 @@ internal sealed class Ap2Connection : IDisposable
                 stream.Flush();
             }
 
+            // 先回 200 再解析命令：接收端只关心命令是否送达，plist 解不开也不能把它拖进重发或超时；
+            // body 是 HAP 解密后的明文 plist（rtp.c 的 /command 与事件通道同一种编码）。
+            if (firstLine.Contains("/command", StringComparison.OrdinalIgnoreCase) ||
+                firstLine.Contains("/event", StringComparison.OrdinalIgnoreCase))
+            {
+                TryHandleEventCommand(pending, headEnd, contentLength, cseq);
+            }
+
             pending.RemoveRange(0, total);
         }
     }
@@ -678,6 +731,24 @@ internal sealed class Ap2Connection : IDisposable
     private static int FindHeaderEnd(List<byte> buffer)
     {
         for (var i = 0; i + 3 < buffer.Count; i++)
+        {
+            if (buffer[i] == (byte)'\r' && buffer[i + 1] == (byte)'\n' &&
+                buffer[i + 2] == (byte)'\r' && buffer[i + 3] == (byte)'\n')
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Byte[] 版本给 UDP 上的 <c>POST /command</c> 用（包已经是完整的一帧，不需要 List 缓冲）。
+    /// 返回 <c>\r\n\r\n</c> 里第一个 <c>\r</c> 的下标；找不到返回 -1。
+    /// </summary>
+    private static int FindHeaderEnd(ReadOnlySpan<byte> buffer)
+    {
+        for (var i = 0; i + 3 < buffer.Length; i++)
         {
             if (buffer[i] == (byte)'\r' && buffer[i + 1] == (byte)'\n' &&
                 buffer[i + 2] == (byte)'\r' && buffer[i + 3] == (byte)'\n')
@@ -927,6 +998,29 @@ internal sealed class Ap2Connection : IDisposable
             LastError = $"{ex.GetType().Name}: {ex.Message}";
             return false;
         }
+    }
+
+    /// <summary>
+    /// Advances the RTP timeline past <paramref name="packets"/> audio slots that are never put on
+    /// the wire. The receiver keys audio by ssrtp (seq + rtptime), so both have to move as if the
+    /// packets had been sent; the next real packet then carries the audio that belongs to "now"
+    /// instead of stale audio, which is what keeps the receiver buffer from growing after a stall.
+    /// Safe with the per-packet random nonce (no keystream continuity to preserve).
+    /// </summary>
+    public void SkipAudioFrames(int packets)
+    {
+        if (_disposed || !_streaming || packets <= 0)
+        {
+            return;
+        }
+
+        lock (_audioHistoryGate)
+        {
+            _sequence = unchecked((ushort)(_sequence + packets));
+            _timestamp = unchecked(_timestamp + (uint)(SamplesPerFrame * packets));
+        }
+
+        Interlocked.Add(ref _skippedPackets, packets);
     }
 
     /// <summary>Volume in percent (0..100); 0 is a hard mute (-144 dB), matching RAOP conventions.</summary>
@@ -1238,6 +1332,14 @@ internal sealed class Ap2Connection : IDisposable
     /// </summary>
     private void HandleControlPacket(UdpClient socket, byte[] data, IPEndPoint remote)
     {
+        // 接收端会把遥控命令回传到 SETUP 里登记的 controlPort：POST /command + bplist。
+        // 这种包没有 RTP 标记，必须先于 0x80/0x55 判断分流，否则整条命令会被静默丢掉。
+        if (IsRtspPostOverUdp(data))
+        {
+            HandleControlCommand(socket, data, remote);
+            return;
+        }
+
         if (data.Length < 8 || (data[0] & 0xC0) != 0x80 || (data[1] & 0x7F) != 0x55)
         {
             return;
@@ -1290,6 +1392,592 @@ internal sealed class Ap2Connection : IDisposable
             {
                 return;
             }
+        }
+    }
+
+    /// <summary>
+    /// True for an RTSP request carried over UDP (<c>"POST /command ..."</c>), which AirPlay 2
+    /// receivers use to push remote-control commands to the sender's control port.
+    /// </summary>
+    private static bool IsRtspPostOverUdp(ReadOnlySpan<byte> data) =>
+        data.Length > 5 &&
+        data[0] == (byte)'P' && data[1] == (byte)'O' && data[2] == (byte)'S' && data[3] == (byte)'T' &&
+        data[4] == (byte)' ';
+
+    /// <summary>
+    /// 解析 UDP controlPort 上的 <c>POST /command</c>：bplist body → <see cref="AirPlayRemoteCommand"/>，
+    /// 并按 RTSP 语义回一个最简 200（接收端只关心状态行和原样返回的 CSeq）。
+    /// 反控是旁路功能：任何异常都只 warn，绝不影响音频发送与重传应答。
+    /// </summary>
+    private void HandleControlCommand(UdpClient socket, byte[] data, IPEndPoint remote)
+    {
+        try
+        {
+            var headEnd = FindHeaderEnd(data);
+            if (headEnd < 0)
+            {
+                HostLog.Warn($"[airplay] AP2 control packet ignored: {data.Length}B text");
+                return;
+            }
+
+            var head = Encoding.ASCII.GetString(data, 0, headEnd);
+            var contentLength = 0;
+            var cseq = "0";
+            foreach (var line in head.Split("\r\n"))
+            {
+                var colon = line.IndexOf(':');
+                if (colon <= 0)
+                {
+                    continue;
+                }
+
+                var key = line[..colon].Trim();
+                var value = line[(colon + 1)..].Trim();
+                if (key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                {
+                    contentLength = parsed;
+                }
+                else if (key.Equals("CSeq", StringComparison.OrdinalIgnoreCase))
+                {
+                    cseq = value;
+                }
+            }
+
+            // 先回 200 再看 body：CSeq 必须原样回去，接收端才会认为命令已送达。
+            RespondOverUdp(socket, remote, cseq);
+
+            var bodyStart = headEnd + 4;
+            if (contentLength <= 0 || bodyStart + contentLength > data.Length)
+            {
+                HostLog.Warn($"[airplay] AP2 control packet ignored: {data.Length}B text");
+                return;
+            }
+
+            if (Bplist.Decode(data.AsSpan(bodyStart, contentLength)) is not Dictionary<string, object?> plist ||
+                !TryReadRemoteCommand(plist, "control", out var command))
+            {
+                HostLog.Warn($"[airplay] AP2 control packet ignored: {data.Length}B text");
+                return;
+            }
+
+            HostLog.Info($"[airplay] AP2 remote command over control: {command.RawCommand} (from {remote})");
+            RaiseRemoteCommand(command);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            HostLog.Warn(
+                $"[airplay] AP2 control packet ignored: {data.Length}B text ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
+    private static void RespondOverUdp(UdpClient socket, IPEndPoint remote, string cseq)
+    {
+        try
+        {
+            var response = Encoding.ASCII.GetBytes($"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n");
+            _ = socket.Send(response, response.Length, remote);
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+        {
+            // best effort：回包失败说明接收端已经离开，命令本身已经处理过。
+        }
+    }
+
+    /// <summary>
+    /// 事件通道里的 <c>POST /command</c> / <c>/event</c>：把 body（HAP 解密后的明文）解析成命令。
+    /// 不是命令的 plist（updateInfo、updateMRNowPlayingInfo 等）只留一条 warn，不影响已经发出的 200。
+    /// </summary>
+    private void TryHandleEventCommand(List<byte> pending, int headEnd, int contentLength, string cseq)
+    {
+        if (contentLength <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var bodyStart = headEnd + 4;
+            if (bodyStart + contentLength > pending.Count)
+            {
+                return;
+            }
+
+            var body = pending.GetRange(bodyStart, contentLength).ToArray();
+            if (Bplist.Decode(body) is not Dictionary<string, object?> plist)
+            {
+                HostLog.Warn($"[airplay] AP2 event command ignored: {contentLength}B body (CSeq={cseq})");
+                return;
+            }
+
+            if (TryReadRemoteCommand(plist, "event", out var command))
+            {
+                HostLog.Info($"[airplay] AP2 remote command over event: {command.RawCommand} (CSeq={cseq})");
+                RaiseRemoteCommand(command);
+                return;
+            }
+
+            if (TryReadPlaybackState(plist, out var playback))
+            {
+                var playing = playback.IsPlaying is null ? "?" : playback.IsPlaying.Value.ToString();
+                var position = playback.PositionMilliseconds is null ? "?" : playback.PositionMilliseconds.Value.ToString();
+                HostLog.Info(
+                    $"[airplay] AP2 playback state: playing={playing} position={position}ms " +
+                    $"type={playback.RawType ?? "?"} (CSeq={cseq})");
+                RaisePlaybackState(playback);
+                return;
+            }
+
+            HostLog.Warn($"[airplay] AP2 event command ignored: {contentLength}B body (CSeq={cseq})");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            HostLog.Warn($"[airplay] AP2 event command parse failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void RaiseRemoteCommand(AirPlayRemoteCommand command)
+    {
+        var handler = RemoteCommand;
+        if (handler is null)
+        {
+            return;
+        }
+
+        // 解析现场是 UDP drain 线程/事件通道读线程：同步 invoke 会把订阅方处理耗时算进重传应答
+        // 延迟，所以丢到线程池执行，并吞掉订阅方异常（反控失败不能影响音频链路）。
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                handler(command);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                HostLog.Warn($"[airplay] AP2 RemoteCommand handler failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        });
+    }
+
+    private void RaisePlaybackState(AirPlayPlaybackState state)
+    {
+        var handler = PlaybackStateChanged;
+        if (handler is null)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                handler(state);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                HostLog.Warn($"[airplay] AP2 PlaybackStateChanged handler failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        });
+    }
+
+    /// <summary>
+    /// 把接收端回传的 plist 归一化成 <see cref="AirPlayRemoteCommand"/>。真实流量里出现过三类形态：
+    /// <list type="number">
+    /// <item>MediaRemote 数字命令：<c>{ type: "sendMediaRemoteCommand", modernMediaRemoteCommand: "4" }</c>
+    /// （0=play、1=pause、2=play/pause、3=stop、4=next、5=previous）；</item>
+    /// <item>MediaRemote 绝对音量：<c>{ type: "sendMediaRemoteCommand", value: "dvlc", volume: 0.35 }</c>
+    /// （0..1 单位值，HomePod 音量键走这条）；</item>
+    /// <item>字符串命令：<c>{ command: "pause" }</c> 或 <c>{ type: "nextitem" }</c>。</item>
+    /// </list>
+    /// 不是命令的 plist（updateInfo / updateMRNowPlayingInfo / updateMRSupportedCommands 等）返回
+    /// false，避免把元数据当遥控动作让页面乱跳。
+    /// </summary>
+    private static bool TryReadRemoteCommand(
+        Dictionary<string, object?> plist,
+        string channel,
+        out AirPlayRemoteCommand command)
+    {
+        command = null!;
+        _ = TryGetString(plist, "type", out var type);
+        _ = TryGetString(plist, "command", out var commandText);
+
+        if (type.Equals("sendMediaRemoteCommand", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = TryGetString(plist, "value", out var valueText);
+            if (valueText.Equals("dvlc", StringComparison.OrdinalIgnoreCase))
+            {
+                // 音量文件缺失时不要猜满音量：宁可 Volume=null 让上层跳过，也不要把音量拉到 100。
+                command = new AirPlayRemoteCommand(
+                    AirPlayRemoteCommandKind.SetVolume,
+                    valueText,
+                    ReadVolumePercent(plist, unitHint: true),
+                    channel);
+                return true;
+            }
+
+            var numberText = string.Empty;
+            if (!TryGetString(plist, "modernMediaRemoteCommand", out numberText) &&
+                !TryGetString(plist, "mediaRemoteCommand", out numberText))
+            {
+                numberText = string.Empty;
+            }
+
+            if (numberText.Length > 0 &&
+                int.TryParse(numberText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+            {
+                command = new AirPlayRemoteCommand(
+                    MapMediaRemoteCommand(number),
+                    numberText,
+                    ReadVolumePercent(plist, unitHint: false),
+                    channel,
+                    ReadPositionMilliseconds(plist),
+                    ReadQueueIndex(plist));
+                return true;
+            }
+        }
+
+        // 字符串命令：优先 command 键；没有 command 时把 type 当字面量再试一次。
+        var literal = commandText.Length > 0 ? commandText : type;
+        if (literal.Length == 0)
+        {
+            return false;
+        }
+
+        if (TryMapCommandLiteral(literal, out var kind))
+        {
+            command = new AirPlayRemoteCommand(
+                kind,
+                literal,
+                ReadVolumePercent(plist, unitHint: false),
+                channel,
+                ReadPositionMilliseconds(plist),
+                ReadQueueIndex(plist));
+            return true;
+        }
+
+        // command 键存在但不是已知字面量：仍然上报 Unknown 供上层记录。
+        // type 是 updateInfo 这类元数据时直接丢弃，不当命令。
+        if (commandText.Length > 0)
+        {
+            command = new AirPlayRemoteCommand(AirPlayRemoteCommandKind.Unknown, literal, null, channel);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>命令字面量（shairport 的 dacp/remote 与 pyatv 都在用这一套）。</summary>
+    private static bool TryMapCommandLiteral(string literal, out AirPlayRemoteCommandKind kind)
+    {
+        switch (literal.Trim().ToLowerInvariant())
+        {
+            case "play":
+            case "playresume":
+                kind = AirPlayRemoteCommandKind.Play;
+                return true;
+            case "pause":
+                kind = AirPlayRemoteCommandKind.Pause;
+                return true;
+            case "stop":
+                kind = AirPlayRemoteCommandKind.Stop;
+                return true;
+            case "nextitem":
+            case "nexttrack":
+            case "next":
+                kind = AirPlayRemoteCommandKind.NextItem;
+                return true;
+            case "previtem":
+            case "previoustrack":
+            case "prevtrack":
+            case "previousitem":
+            case "previous":
+            case "prev":
+                kind = AirPlayRemoteCommandKind.PreviousItem;
+                return true;
+            case "toggle":
+            case "playpause":
+            case "toggleplaypause":
+                kind = AirPlayRemoteCommandKind.Toggle;
+                return true;
+            case "seek":
+            case "seekto":
+            case "setposition":
+                kind = AirPlayRemoteCommandKind.Seek;
+                return true;
+            case "fastforward":
+            case "beginfastforward":
+            case "skipforward":
+                kind = AirPlayRemoteCommandKind.FastForward;
+                return true;
+            case "rewind":
+            case "beginrewind":
+            case "skipbackward":
+                kind = AirPlayRemoteCommandKind.Rewind;
+                return true;
+            case "shuffle":
+            case "advanceshufflemode":
+            case "toggleshuffle":
+                kind = AirPlayRemoteCommandKind.Shuffle;
+                return true;
+            case "repeat":
+            case "advancerepeatmode":
+            case "togglerepeat":
+                kind = AirPlayRemoteCommandKind.Repeat;
+                return true;
+            case "setvolume":
+            case "volume":
+            case "volumeup":
+            case "volumedown":
+            case "mute":
+            case "mutetoggle":
+                // 相对音量没有绝对值：Volume 保持 null，RawCommand 保留 up/down 供上层步进。
+                kind = AirPlayRemoteCommandKind.SetVolume;
+                return true;
+            default:
+                kind = AirPlayRemoteCommandKind.Unknown;
+                return false;
+        }
+    }
+
+    private static AirPlayRemoteCommandKind MapMediaRemoteCommand(int number) => number switch
+    {
+        0 => AirPlayRemoteCommandKind.Play,
+        1 => AirPlayRemoteCommandKind.Pause,
+        2 => AirPlayRemoteCommandKind.Toggle,
+        3 => AirPlayRemoteCommandKind.Stop,
+        4 => AirPlayRemoteCommandKind.NextItem,
+        5 => AirPlayRemoteCommandKind.PreviousItem,
+        6 => AirPlayRemoteCommandKind.Shuffle,
+        7 => AirPlayRemoteCommandKind.Repeat,
+        8 => AirPlayRemoteCommandKind.FastForward,
+        9 => AirPlayRemoteCommandKind.Rewind,
+        10 => AirPlayRemoteCommandKind.Unknown,
+        11 => AirPlayRemoteCommandKind.Unknown,
+        12 => AirPlayRemoteCommandKind.Rewind,
+        13 => AirPlayRemoteCommandKind.FastForward,
+        _ => AirPlayRemoteCommandKind.Unknown,
+    };
+
+    /// <summary>
+    /// 读播放位置并统一成毫秒。真实流量里量纲有三种（秒 / 毫秒 / 微秒），按数值域判断：
+    /// ≥1e8 当微秒、≥1e5 当毫秒、其余当秒。
+    /// </summary>
+    private static long? ReadPositionMilliseconds(Dictionary<string, object?> plist)
+    {
+        double? raw = null;
+        foreach (var key in PositionKeys)
+        {
+            if (TryGetDouble(plist, key, out var probed))
+            {
+                raw = probed;
+                break;
+            }
+        }
+
+        if (raw is null || double.IsNaN(raw.Value) || double.IsInfinity(raw.Value))
+        {
+            return null;
+        }
+
+        var rawValue = raw.Value;
+        var ms = rawValue >= 1e8 ? rawValue / 1000d : rawValue >= 1e5 ? rawValue : rawValue * 1000d;
+        if (ms < 0 || ms > 86_400_000d)
+        {
+            return null;
+        }
+
+        return (long)Math.Round(ms);
+    }
+
+    private static int? ReadQueueIndex(Dictionary<string, object?> plist)
+    {
+        foreach (var key in QueueIndexKeys)
+        {
+            if (!plist.TryGetValue(key, out var value) || value is null)
+            {
+                continue;
+            }
+
+            switch (value)
+            {
+                case long number when number is >= 0 and < int.MaxValue:
+                    return (int)number;
+                case int number when number >= 0:
+                    return number;
+                case double number when number >= 0 && number < int.MaxValue:
+                    return (int)Math.Round(number);
+                case string text when int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= 0:
+                    return parsed;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>把 <c>updateInfo</c> 一类元数据 plist 归一化成播放状态；不是状态就返回 false。</summary>
+    private static bool TryReadPlaybackState(Dictionary<string, object?> plist, out AirPlayPlaybackState state)
+    {
+        state = null!;
+        _ = TryGetString(plist, "type", out var type);
+
+        var isStateType =
+            type.Contains("updateinfo", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("nowplaying", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("playbackstate", StringComparison.OrdinalIgnoreCase);
+
+        var playing = ReadBoolean(plist, "playing", "isPlaying", "kMRMediaRemoteNowPlayingInfoIsPlaying");
+        var position = ReadPositionMilliseconds(plist);
+
+        // 只有明确的 updateInfo 类 type，或者 plist 里直接带了播放态，才当状态读；
+        // 否则 seek 命令里的 position 会被误当成状态回读。
+        if (!isStateType && playing is null)
+        {
+            return false;
+        }
+
+        state = new AirPlayPlaybackState(playing, position, type.Length > 0 ? type : null);
+        return true;
+    }
+
+    private static bool? ReadBoolean(Dictionary<string, object?> plist, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (!plist.TryGetValue(key, out var value) || value is null)
+            {
+                continue;
+            }
+
+            switch (value)
+            {
+                case bool flag:
+                    return flag;
+                case string text when bool.TryParse(text.Trim(), out var parsed):
+                    return parsed;
+                case long number:
+                    return number != 0;
+                case int number:
+                    return number != 0;
+                case double number:
+                    return Math.Abs(number) > 0.0001;
+            }
+        }
+
+        return null;
+    }
+
+    private static readonly string[] PositionKeys =
+    {
+        "kMRMediaRemoteOptionPlaybackPosition",
+        "playbackPosition",
+        "kMRMediaRemoteNowPlayingInfoElapsedTime",
+        "elapsedTime",
+        "position",
+    };
+
+    private static readonly string[] QueueIndexKeys =
+    {
+        "kMRMediaRemoteOptionContentItemIdentifier",
+        "contentItemIdentifier",
+        "queueIndex",
+        "itemIndex",
+    };
+
+    /// <summary>
+    /// 读 plist 的 <c>volume</c>（没有就退回 <c>value</c>）并统一成 0..100 百分比。
+    /// 同一个字段在真实流量里有三种量纲，按数值域区分：
+    /// dB（-30..0，0 = 满音量）、dvlc 单位值（0..1，<paramref name="unitHint"/> 时优先）和
+    /// 直接百分比（&gt;1）。-144（mute）按 0，0xFFFF 一类哨兵按 100。
+    /// </summary>
+    private static double? ReadVolumePercent(Dictionary<string, object?> plist, bool unitHint)
+    {
+        if (!TryGetDouble(plist, "volume", out var raw) && !TryGetDouble(plist, "value", out raw))
+        {
+            return null;
+        }
+
+        if (double.IsNaN(raw) || double.IsInfinity(raw))
+        {
+            return null;
+        }
+
+        if (raw >= 1_000)
+        {
+            return 100; // 0xFFFF / 32767 这类「最大」哨兵
+        }
+
+        if (unitHint && raw >= 0)
+        {
+            return Math.Round(Math.Clamp(raw, 0, 1) * 100, 1);
+        }
+
+        if (raw > 1)
+        {
+            return Math.Round(Math.Clamp(raw, 0, 100), 1);
+        }
+
+        if (raw > 0)
+        {
+            // 没标 dvlc 的 0..1 小数：HomePod 常按单位音量直接给，按百分比解释。
+            return Math.Round(raw * 100, 1);
+        }
+
+        // dB 域：0 = 满音量，-30..0 线性映射；低于 -30（-144 = mute）按静音。
+        return raw == 0 ? 100 : raw >= -30 ? Math.Round(100 + (raw * 100 / 30), 1) : 0;
+    }
+
+    private static bool TryGetString(Dictionary<string, object?> plist, string key, out string value)
+    {
+        if (plist.TryGetValue(key, out var raw) && raw is string text && text.Length > 0)
+        {
+            value = text;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private static bool TryGetDouble(Dictionary<string, object?> plist, string key, out double value)
+    {
+        value = 0;
+        if (!plist.TryGetValue(key, out var raw) || raw is null)
+        {
+            return false;
+        }
+
+        switch (raw)
+        {
+            case double real:
+                value = real;
+                return true;
+            case float single:
+                value = single;
+                return true;
+            case long integer:
+                value = integer;
+                return true;
+            case int integer:
+                value = integer;
+                return true;
+            case uint integer:
+                value = integer;
+                return true;
+            case ulong integer:
+                value = integer;
+                return true;
+            case short integer:
+                value = integer;
+                return true;
+            case byte integer:
+                value = integer;
+                return true;
+            case string text when double.TryParse(
+                text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed):
+                value = parsed;
+                return true;
+            default:
+                return false;
         }
     }
 

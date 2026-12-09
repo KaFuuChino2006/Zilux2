@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
+ * 默认参数与字段改编自 Folia v0.7.21 的 src/types.ts（DEFAULT_TEMPERA_TUNING）。
+ * 修改：接入 Zilux2 的拼合设置项与调色逻辑（2026-11-06）。
+ * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
+ */
 import { DEFAULT_TEMPERA_TUNING } from './lumiere-folia/types';
 import {
   ensureInkContrast,

@@ -19,6 +19,7 @@ internal sealed record QqNativeSong(
     string Mid,
     string Title,
     string Artist,
+    string ArtistMid,
     string Album,
     string AlbumMid,
     int PayPlay,
@@ -276,6 +277,7 @@ internal sealed class QqNativeClient
                 }
 
                 var artists = new List<string>();
+                var artistMid = string.Empty;
                 if (item.TryGetProperty("singer", out var singers) && singers.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var singer in singers.EnumerateArray())
@@ -284,6 +286,10 @@ internal sealed class QqNativeClient
                         if (name.Length > 0)
                         {
                             artists.Add(name);
+                        }
+                        if (artistMid.Length == 0)
+                        {
+                            artistMid = FirstNonEmpty(ReadString(singer, "mid"), ReadString(singer, "id"));
                         }
                     }
                 }
@@ -319,6 +325,7 @@ internal sealed class QqNativeClient
                     mid,
                     FirstNonEmpty(ReadString(item, "name"), ReadString(item, "songname")),
                     string.Join(" / ", artists),
+                    artistMid,
                     album,
                     albumMid,
                     payPlay,

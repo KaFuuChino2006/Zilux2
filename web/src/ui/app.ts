@@ -128,7 +128,7 @@ import {
   sourceQualities,
   sourceSupportsLikedWrite,
 } from '../online/sources';
-import { onlineArtwork } from '../online/artwork';
+import { coverAtWidth, onlineArtwork } from '../online/artwork';
 import { analysisKey, analyzeTrack, cachedAnalysis, ensureEnhancedAnalysis } from '../online/analysis';
 import type { AnalysisResult } from '../online/analysis';
 import { resolveMixSources, saveMixSources, type MixKind } from './mixSources';
@@ -154,9 +154,11 @@ import {
   subscribeCrossfadeDebug,
   suppressNextCrossfade,
   crossfadeLiveSnapshot,
+  crossfadeV3LabSnapshot,
   crossfadeIsFading,
 } from './crossfadeDeck';
 import { createMixHud, type MixHudHandle } from './mixHud';
+import { openV3MixLab } from './v3MixLab';
 import { confirmDialog } from './confirmDialog';
 import { installAdvancedHandoff } from '../audio/installAdvancedHandoff';
 import { createEqCurve } from './eqCurve';
@@ -175,7 +177,7 @@ import { createAppOutputControl, createSystemAudioPanel } from './audioOutputCon
 import { createMicMixPanel } from './micMixPanel';
 import { createShortcutRows } from './shortcutRow';
 import { airplay, disposeAirplaySubscription } from '../airplay';
-import { disposeAudioTap, startAudioTap, stopAudioTap } from '../core/audioTap';
+import { disposeAudioTap, setTapCastSilence, startAudioTap, stopAudioTap } from '../core/audioTap';
 import { disposeMetronome } from '../core/metronome';
 import { createAirplayPanel, type AirplayPanelHandle } from './airplayPanel';
 import {
@@ -254,6 +256,7 @@ import {
   type BgLyricsBlurLevel,
   type BgLyricsFillMode,
 } from './bgLyricsCover';
+import { openAmSettingsSheet } from './amSettingsPanel';
 import { currentLyricDisplay, currentLyricSource, lyricGrowMode, lyricMatchMinScore, lyricOffsetOf, LYRIC_UNSUNG_PRESETS, lyricsBackgroundMode, lyricSolidColor, lyricTranslationEnabled, setLyricSolidColor, setLyricTranslationEnabled, lyricsLumiereMode, lyricUnsungColor, LyricsView, primeLyrics, setLyricGrowMode, setLyricsBackgroundMode, setLyricsLumiereMode, setLyricMatchMinScore, setLyricOffset, setLyricUnsungColor, updateCurrentLyricLine, lyricMatchText } from './lyrics';
 import { LUMIERE_MODES } from './lumiere';
 import { onLyricMatch } from './lyrics';
@@ -361,7 +364,9 @@ import { openRoomSettingsSheet } from './roomSettingsPanel';
 import { openVinylSettingsSheet } from './vinylSettingsPanel';
 import { readPosterLayout, writePosterLayout, type PosterLayout } from './posterLayout';
 import { buildCommentsPanel } from './comments';
-import { ACCENT_PRESETS, applyAccentColor, readAccentColor, ui, writeAccentColor } from './theme';
+import { ACCENT_PRESETS, applyAccentColor, readAccentColor, ui, writeAccentColor, readFollowTrackTheme, writeFollowTrackTheme } from './theme';
+import { initTrackAccent, refreshTrackAccent, restoreManualAccent } from './trackAccent';
+import { openArtistPage, closeArtistPage, isArtistPageOpen, isArtistAlbumOpen, closeArtistAlbum, keepArtistPageOpen } from './artist-page';
 import { APP_BG_BLUR, APP_BG_MODE_EVENT, APP_BG_POSITIONS, applyAppBgStyle, pickBackgroundImageFile, readAppBgBlur, readAppBgImage, readAppBgMode, readAppBgPosition, writeAppBgBlur, writeAppBgImage, writeAppBgMode, writeAppBgPosition, type AppBgMode } from './appBackground';
 import {
   UPDATE_STATE_TEXT,
@@ -843,6 +848,39 @@ function homeSignatureOf(data: HomeData): string {
   ].join('#');
 }
 
+const ARTIST_LINK_SELECTOR = [
+  '.track-artist',
+  '.poster-artist',
+  '.quick-track-artist',
+  '.row-artist',
+  '.upnext-artist',
+  '.recent-artist',
+  '.sd-artist-name',
+  '.lp-item-artist',
+  '.dlqp-track-artist',
+].join(',');
+
+/**
+ * 歌手名在列表里是块级元素，盒子会撑满整行，点行尾空白也会命中。
+ * 这里按「文字自身的 client rect」判定命中，只有真的点到字上才算数。
+ */
+function isPointOnText(element: HTMLElement, x: number, y: number): boolean {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const rects = range.getClientRects();
+  let hit = false;
+  for (let index = 0; index < rects.length; index += 1) {
+    const rect = rects[index];
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (x >= rect.left - 1 && x <= rect.right + 1 && y >= rect.top - 1 && y <= rect.bottom + 1) {
+      hit = true;
+      break;
+    }
+  }
+  range.detach?.();
+  return hit;
+}
+
 export class App {
   readonly root: HTMLDivElement;
 
@@ -942,6 +980,10 @@ export class App {
   private searchSource: OnlineSource | 'all' = 'all';
   private searchSeq = 0;
   private searchTimer = 0;
+  /** 融合搜索的完整结果池；墙面只先铺前 N 条，滚到底再追加。 */
+  private searchPool: OnlineTrack[] = [];
+  private searchVisible = 0;
+  private readonly searchPageSize = 30;
   /** 搜索历史面板（顶部搜索弹层里）。 */
   private searchHistory: SearchHistoryPanelHandle | null = null;
   /** 快捷键静音前的音量（M 键切换用）。 */
@@ -1033,6 +1075,8 @@ export class App {
   private stemProgressTimer = 0;
   /** 正在播的这一次切歌过渡（false→true 的那一下才出一张手法卡）。 */
   private transitionLive = false;
+  /** 六轨 V3 分离卡是否正在显示（完成时只收一次）。 */
+  private v3DockLive = false;
   /** 分轨预分析卡是否正在显示（完成时只收一次）。 */
   private transitionLabel = '';
   /** 手法卡的收卡定时器（显示 2.4 秒，不等淡化结束）。 */
@@ -1201,6 +1245,14 @@ export class App {
     // 背景模糊度/取景位置也走 CSS 变量，先写入再挂载，避免首帧跳变。
     applyAppBgStyle();
     this.root = h('div', { class: 'app' });
+    // 歌曲行/卡片/播放条里的歌手名统一走这里：捕获阶段拦下，避免同时触发播放行。
+    this.root.addEventListener('click', this.onArtistLinkClick, true);
+    document.addEventListener('click', this.onArtistDockLeave, true);
+    this.disposers.add(() => {
+      this.root.removeEventListener('click', this.onArtistLinkClick, true);
+      document.removeEventListener('click', this.onArtistDockLeave, true);
+      closeArtistPage();
+    });
     // 别处（壁纸页「应用到软件内」）会把背景模式改成 none 让壁纸露出来，
     // 这里跟着换，不然用户在壁纸页点了应用、回到主界面还是封面背景，看不到刚选的壁纸。
     window.addEventListener(APP_BG_MODE_EVENT, (event) => {
@@ -1221,6 +1273,7 @@ export class App {
     // 所有内容页共用一套「滚到顶 / 顶栏随滚动隐退」状态：以前只有首页自己加类，
     // 墙面、歌单、全部歌曲这些页面滚起来顶栏一直杵着，内容也被挡在下面。
     this.installContentScrollState();
+    this.installMouseSideNav();
     this.wallHost = h('div', { class: 'wall' });
     this.buildWallShortcuts();
     this.wallHost.addEventListener(
@@ -1280,11 +1333,16 @@ export class App {
     container.append(this.root);
     // 墙面歌曲行（.track-row）统一走右键菜单：行上带 data-track-key，曲目从当前 wall 里回查。
     this.root.addEventListener('contextmenu', (event) => this.onWallTrackContextMenu(event));
+    document.addEventListener('zilux:track-menu', this.onArtistTrackMenu as EventListener);
+    this.disposers.add(() => document.removeEventListener('zilux:track-menu', this.onArtistTrackMenu as EventListener));
     this.watchSegments();
     this.bindChoiceDrag();
     // 调试/自动化用：暴露只读播放状态与当前发声元素，便于真机验证。
     (window as unknown as { __ziluxPlayer?: typeof playerState }).__ziluxPlayer = playerState;
     (window as unknown as { __ziluxAudio?: typeof activeAudioElement }).__ziluxAudio = activeAudioElement;
+    (window as unknown as { __ziluxV3Lab?: typeof crossfadeV3LabSnapshot }).__ziluxV3Lab = crossfadeV3LabSnapshot;
+    (window as unknown as { __ziluxV3Open?: typeof openV3MixLab }).__ziluxV3Open = openV3MixLab;
+    (window as unknown as { __ziluxPlayAt?: typeof playAt }).__ziluxPlayAt = playAt;
     initDownloadQueue();
     this.bindHostCommands();
     // 提前绑定快捷键回执：宿主可能在用户打开设置页之前就推送注册结果。
@@ -1305,10 +1363,14 @@ export class App {
     this.disposers.add(() => this.clearMiniFallback());
     this.playerDispose = onPlayer((state) => {
       this.syncPlayer(state);
+      // 播放引发的全局重排不能把正在浏览的歌手/专辑页带走。
+      window.requestAnimationFrame(keepArtistPageOpen);
       this.pushDesktopLyrics();
       void this.refreshStemPlayback();
       // FX 今日推荐：封面跟着当前曲目走（没在播时回到自动轮换）。
     });
+    // 跟随当前歌曲封面取色：订阅播放器，切歌时把整站控制色 1.1s 插值过去。
+    this.disposers.add(initTrackAccent());
     this.disposers.add(
       onOnlineChange(() => {
         this.pushDesktopLyrics();
@@ -1811,6 +1873,9 @@ export class App {
     // 投送：只把本软件音频送去 AirPlay（页面侧取流 + 本地静音），系统其他应用不受影响。
     this.airplayUnsubscribers.push(
       airplay.subscribe((snapshot) => {
+        // 整台电脑投送时页面声音要留在系统混音里（宿主负责静音扬声器端点），
+        // 只投送本软件/单个 App 时才把本地输出压掉。
+        setTapCastSilence(snapshot.captureMode === 'app');
         if (snapshot.state === 'connecting' || snapshot.state === 'streaming') {
           void startAudioTap();
         } else {
@@ -2009,6 +2074,21 @@ export class App {
    *  而且首页的像素不能被这套推广改动。
    *  搜索框还多一条兜底：滚动一停就自己放回来（holdSearch 的 900ms 定时），
    *  否则用户滚到一半停在内容里，搜索框一直是隐的、点哪都点不到，看着就是「被内容压住」。 */
+  /** 鼠标侧键前进/后退只在页面内处理。宿主不再装 WH_MOUSE_LL：
+   *  低层钩子会让整机鼠标输入都经过本进程，页面重时会拖死系统光标。 */
+  private installMouseSideNav(): void {
+    const swallow = (event: MouseEvent): void => {
+      if (event.button === 3 || event.button === 4) event.preventDefault();
+    };
+    window.addEventListener('mousedown', swallow, { capture: true });
+    window.addEventListener('auxclick', (event) => {
+      if (event.button !== 3 && event.button !== 4) return;
+      event.preventDefault();
+      if (event.button === 3) this.navigateBack();
+      else this.navigateForward();
+    }, { capture: true });
+  }
+
   private installContentScrollState(): void {
     let source: HTMLElement | null = null;
     let lastTop = 0;
@@ -2418,14 +2498,11 @@ export class App {
           restPlace();
           window.requestAnimationFrame(restPlace);
         });
-        // 按钮/图标/字体是异步补进来的，宽度前几秒还会微变：常驻期间每帧校对一次，最后一位像素也贴在正中。
-        const startedAt = performance.now();
-        const keepCentered = (): void => {
-          if (mode !== 'pinned') return;
-          restPlace();
-          if (performance.now() - startedAt < 8000) window.requestAnimationFrame(keepCentered);
-        };
-        window.requestAnimationFrame(keepCentered);
+        // 按钮/图标/字体是异步补进来的：只在几个关键时间点校一次，
+        // 之后交给已有的 ResizeObserver / MutationObserver（它们在常驻态会重新居中）。
+        // 不再每帧 restPlace —— 那会在 200Hz 下每秒做 200 次强制布局。
+        window.setTimeout(() => { if (mode === 'pinned') restPlace(); }, 120);
+        window.setTimeout(() => { if (mode === 'pinned') restPlace(); }, 420);
         void document.fonts?.ready.then(() => {
           if (mode === 'pinned') restPlace();
         });
@@ -2470,9 +2547,11 @@ export class App {
       // 搜索面板开着：导航条由 CSS 收着，不跟指针走（否则会一边藏着一边跑展开动画）。
       // 坐标照常更新，面板一关，下一次指针移动的判断才是对的。
       if (this.root.classList.contains('is-search-open')) return;
+      // 常驻态不跟指针：先返回再量 nearPoint。此前是无条件 getBoundingClientRect，
+      // 200Hz 鼠标等于每秒 200 次强制布局。
+      if (mode === 'pinned') return;
       const near = nearPoint(event.clientX, event.clientY);
       pointerNear = near;
-      if (mode === 'pinned') return;
       if (near) {
         window.clearTimeout(this.dockHideTimer);
         this.dockHideTimer = 0;
@@ -2764,6 +2843,14 @@ export class App {
     if (this.sheet) this.sheet = null;
     if (this.lyrics) {
       this.closeLyrics();
+      return;
+    }
+    if (isArtistAlbumOpen()) {
+      closeArtistAlbum();
+      return;
+    }
+    if (isArtistPageOpen()) {
+      closeArtistPage();
       return;
     }
     // 栈里可能积着「视觉上跟当前一模一样」的快照（同一页面被重复压栈），
@@ -3883,9 +3970,9 @@ export class App {
     }
     const grid = h('div', { class: 'disc-grid' });
     this.recommendItems.forEach((item) => {
-      const cover =
-        item.cover ??
-        onlineArtwork({ id: item.id, title: item.title, artist: item.creator ?? '', album: '', cover: '' });
+      const cover = item.cover
+        ? coverAtWidth(item.cover, 300)
+        : onlineArtwork({ id: item.id, title: item.title, artist: item.creator ?? '', album: '', cover: '' }, 300);
       const tile = h(
         'button',
         { class: ui.tile(), title: item.title },
@@ -3967,9 +4054,10 @@ export class App {
       const node = nodes[0];
       window.clearTimeout(this.wallLocateTimer);
       nodes.forEach((item) => item.classList.remove('is-located'));
-      // 重新触发 CSS 动画：即使目标没换，也要先清空类、强制布局再挂回。
-      nodes.forEach((item) => void item.offsetWidth);
-      nodes.forEach((item) => item.classList.add('is-located'));
+      // 重新触发 CSS 动画只需要目标节点一次强制布局；原来对每个命中节点都读一次
+      // offsetWidth，命中多时会在点击帧里叠出多次同步布局。
+      void node.offsetWidth;
+      node.classList.add('is-located');
       const hostRect = host.getBoundingClientRect();
       const nodeRect = node.getBoundingClientRect();
       const centered =
@@ -4415,6 +4503,11 @@ export class App {
           ? h('div', { class: 'search-empty', text: skipEnter ? '正在搜索…' : '没有找到相关歌曲' })
           : this.buildSearchList(tracks),
       );
+      if (tracks.length > 0 && this.searchPool.length > tracks.length) {
+        this.wallHost.append(h('div', { class: 'search-end', text: `继续下滑加载更多 · 已显示 ${tracks.length}/${this.searchPool.length} 首` }));
+      } else if (tracks.length > 0 && this.searchPool.length === tracks.length && tracks.length > this.searchPageSize) {
+        this.wallHost.append(h('div', { class: 'search-end', text: `已显示全部 ${tracks.length} 首` }));
+      }
       if (tracks.length > 0) void this.prefetchSearchLiked(tracks);
       return;
     }
@@ -4580,8 +4673,42 @@ export class App {
     step();
   }
 
+  /** 搜索结果只先渲染前 30 条；滚到底继续追加，不重新请求、不重建已铺的行。 */
+  private loadMoreSearch(): void {
+    if (this.wall.kind !== 'search') return;
+    if (this.searchVisible >= this.searchPool.length) return;
+    const next = this.searchPool.slice(this.searchVisible, this.searchVisible + this.searchPageSize);
+    if (next.length === 0) return;
+    this.searchVisible += next.length;
+    this.wall.tracks.push(...next);
+    const list = this.wallHost.querySelector<HTMLElement>('.track-list');
+    const end = this.wallHost.querySelector<HTMLElement>('.search-end');
+    if (list) {
+      const fragment = this.buildSearchList(next);
+      while (fragment.firstChild) list.append(fragment.firstChild);
+    }
+    const shown = this.wall.tracks.length;
+    this.wall.subtitle = shown < this.searchPool.length
+      ? this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `已显示 ${shown}/${this.searchPool.length} 首`)
+      : this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `${this.searchPool.length} 首`);
+    const sub = this.wallHost.querySelector<HTMLElement>('.wall-sub');
+    if (sub) sub.textContent = this.wall.subtitle;
+    if (end) {
+      end.textContent = shown < this.searchPool.length
+        ? `继续下滑加载更多 · 已显示 ${shown}/${this.searchPool.length} 首`
+        : `已显示全部 ${shown} 首`;
+    }
+    void this.prefetchSearchLiked(next);
+  }
+
   /** 墙面滚动接近底部时自动拉下一页。 */
   private maybeLoadMoreWall(): void {
+    if (this.wall.kind === 'search') {
+      const host = this.wallHost;
+      if (host.scrollTop + host.clientHeight < host.scrollHeight - 700) return;
+      this.loadMoreSearch();
+      return;
+    }
     const pager = this.wallPager;
     if (!pager || !pager.hasMore || this.wallLoadingMore) return;
     const host = this.wallHost;
@@ -4645,7 +4772,8 @@ export class App {
       if (fresh.length === 0) return;
       this.wall.tracks.push(...fresh);
       if (this.wallDaily) {
-        this.wallDaily.reload();
+        // 只追加新卡，不重建整面墙：滚动位置、已解码封面和合成层都保住。
+        this.wallDaily.appendTracks(fresh);
         const count = this.wallHost.querySelector('.library-track-count');
         if (count) count.textContent = this.wall.tracks.length + ' TRACKS';
       }
@@ -5331,15 +5459,15 @@ export class App {
         host.append(heading);
         const grid = h('div', { class: 'disc-grid' });
         items.forEach((item) => {
-          const cover =
-            item.cover ??
-            onlineArtwork({
-              id: item.id,
-              title: item.title,
-              artist: item.creator ?? '',
-              album: '',
-              cover: '',
-            });
+          const cover = item.cover
+            ? coverAtWidth(item.cover, 300)
+            : onlineArtwork({
+                id: item.id,
+                title: item.title,
+                artist: item.creator ?? '',
+                album: '',
+                cover: '',
+              }, 300);
           const meta =
             item.special === 'liked'
               ? `喜欢 · ${item.count} 首`
@@ -5465,6 +5593,14 @@ export class App {
   }
 
   /** 歌曲通用操作菜单：播放、下一首播放、加入队列、收藏、复制信息。 */
+  private onArtistTrackMenu = (event: Event): void => {
+    const detail = (event as CustomEvent<{ track?: OnlineTrack; queue?: OnlineTrack[]; index?: number; x?: number; y?: number }>).detail;
+    if (!detail?.track) return;
+    const queue = detail.queue && detail.queue.length > 0 ? detail.queue : [detail.track];
+    const index = Math.max(0, Math.min(detail.index ?? 0, queue.length - 1));
+    this.openTrackContextMenu(detail.x ?? 0, detail.y ?? 0, detail.track, queue, index);
+  };
+
   private openTrackContextMenu(
     x: number,
     y: number,
@@ -5767,8 +5903,12 @@ export class App {
   ): void {
     // 弹层打开时先收起搜索：搜索框只属于顶栏，不该盖在弹层/歌词层上
     this.closeSearchDock();
-    // 换面板时上一个直接移除，避免两层遮罩叠着淡出
-    this.sheet?.root.remove();
+    // 换面板时先走 close()：它会摘掉 Esc 监听并 dispose 上层面板的 scope。
+    // 直接 root.remove() 会把 document 上的捕获 keydown 留在那里，越开越多。
+    if (this.sheet) {
+      this.sheet.close();
+      this.sheet.root.remove();
+    }
     this.sheet = null;
     this.sheetScope?.dispose();
     this.sheetScope = new Disposers();
@@ -6032,25 +6172,37 @@ export class App {
       tracks: [],
     };
     this.renderWall(true);
-    const merged = await this.searchStream(keyword, 30, (partial, pending) => {
+    this.searchPool = [];
+    this.searchVisible = 0;
+    const merged = await this.searchStream(keyword, 50, (partial, pending) => {
       if (seq !== this.searchSeq) return;
+      this.searchPool = partial;
+      this.searchVisible = Math.min(partial.length, Math.max(this.searchVisible, this.searchPageSize));
+      const shown = partial.slice(0, this.searchVisible);
       this.wall = {
         kind: 'search',
         title: `搜索「${keyword}」`,
-        subtitle: pending > 0 ? `${label} · 已找到 ${partial.length} 首 · 加载中…` : `${label} · ${partial.length} 首`,
-        tracks: partial,
+        subtitle: pending > 0
+          ? `${label} · 已找到 ${partial.length} 首 · 加载中…`
+          : `${label} · 已显示 ${shown.length}/${partial.length} 首`,
+        tracks: shown,
       };
       this.renderWall(true);
     });
     if (seq !== this.searchSeq) return;
+    this.searchPool = merged;
+    this.searchVisible = Math.min(merged.length, Math.max(this.searchVisible, this.searchPageSize));
+    const shown = merged.slice(0, this.searchVisible);
     this.wall = {
       kind: 'search',
       title: `搜索「${keyword}」`,
-      subtitle: `${label} · ${merged.length} 首`,
-      tracks: merged,
+      subtitle: merged.length > shown.length
+        ? `${label} · 已显示 ${shown.length}/${merged.length} 首`
+        : `${label} · ${merged.length} 首`,
+      tracks: shown,
     };
     this.renderWall(true);
-    void this.prefetchSearchLiked(merged);
+    void this.prefetchSearchLiked(shown);
     if (merged.length === 0) toast('没有找到相关歌曲');
   }
 
@@ -6908,6 +7060,24 @@ export class App {
       },
     );
 
+    const v3LabBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '打开六轨过渡台' });
+    v3LabBtn.addEventListener('click', () => openV3MixLab());
+    const v3LabRow = h(
+      'div',
+      { class: 'field set-row' },
+      h(
+        'div',
+        { class: 'set-row-main' },
+        h('div', { class: 'field-label set-row-label', text: '六轨过渡可视化' }),
+        h('div', {
+          class: 'field-hint set-row-hint',
+          text: '实时查看 A/B 六轨的增益、滤波、声像、延迟/混响送出、音色匹配与手法曲线。'
+            + '只读，不参与音频调度；默认不显示，只在过渡准备期间有数据。',
+        }),
+      ),
+      h('div', { class: 'set-row-control' }, v3LabBtn),
+    );
+
     const reloadBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '强制重载页面' });
     reloadBtn.addEventListener('click', () => {
       void confirmDialog({
@@ -6952,6 +7122,7 @@ export class App {
       fpsRow,
       layoutRow,
       mixHudRow,
+      v3LabRow,
       h(
         'div',
         { class: 'field is-stacked set-row' },
@@ -8553,8 +8724,15 @@ export class App {
           pane.hidden = name !== key;
         });
         const target = navBtns.get(key);
-        if (target) moveNavThumb(target, animate);
-        subnavs.get(key)?.remeasure();
+        // 这里刚把 18 个 pane 的 hidden 改完，立刻读 offsetTop/offsetHeight 会同步整棵设置树；
+        // 推到下一帧读，点击本身的那一帧就只剩样式失效，不再背一次全量布局。
+        if (target || subnavs.has(key)) {
+          window.requestAnimationFrame(() => {
+            if (this.settingsPaneKey !== key) return;
+            if (target) moveNavThumb(target, animate);
+            subnavs.get(key)?.remeasure();
+          });
+        }
       };
       const initialKey = entries.some((entry) => entry.key === paneKey) ? paneKey : entries[0]?.key ?? 'general';
       entries.forEach((entry) => {
@@ -9897,11 +10075,7 @@ export class App {
     this.pbCover = h('img', { class: 'pb-cover-img' });
     this.pbTitle = h('div', { class: 'pb-title', text: '未在播放' });
     this.pbArtist = h('div', { class: 'pb-artist', text: '' });
-    this.pbArtist.addEventListener('click', () => {
-      const current = playerState().track;
-      if (!current || current.source !== 'local') return;
-      this.openLocalArtist(current.artist || '未知歌手');
-    });
+    this.pbArtist.addEventListener('click', (event) => event.stopPropagation());
     this.pbSource = h('span', { class: 'pb-source', text: '' });
     this.pbMiniTime = h('span', { class: 'pb-mini-time', text: '0:00 / 0:00' });
     this.pbMiniNext = h('span', { class: 'pb-mini-next is-empty', text: '' });
@@ -10151,25 +10325,44 @@ export class App {
       const gap = parseFloat(getComputedStyle(extra).columnGap) || 0;
       const width = children.reduce((sum, child) => sum + child.getBoundingClientRect().width, 0)
         + gap * Math.max(0, children.length - 1);
-      if (width > 0) bar.style.setProperty('--pb-extra-width', `${width}px`);
+      if (width > 0 && Math.abs(width - lastExtraWidth) > 1) {
+        lastExtraWidth = width;
+        bar.style.setProperty('--pb-extra-width', `${width}px`);
+      }
     };
-    const extraObserver = new ResizeObserver(measureExtra);
+    let lastExtraWidth = 0;
+    let measureRaf = 0;
+    const scheduleMeasure = () => {
+      if (measureRaf) return;
+      measureRaf = window.requestAnimationFrame(() => { measureRaf = 0; measureExtra(); });
+    };
+    const extraObserver = new ResizeObserver(scheduleMeasure);
     for (const child of extra.children) extraObserver.observe(child);
-    measureExtra();
+    scheduleMeasure();
 
     // 展开/收起由状态位驱动，不再交给 CSS :hover。
     // :hover 方式下，宽度动画本身会改变元素边界：指针落在边缘时会被动画「甩出去」，
     // 一旦移出就收起、收起后指针又落回条内、于是再次展开——看上去就是疯狂抽搐。
     // 这里只在指针真正进入时打开；离开后延迟 90ms 再确认一次，指针还在条内就不收起。
     let barCloseTimer = 0;
+    let barResizeTimer = 0;
+    // 宽度过渡期间关掉 backdrop-filter：否则模糊采样矩形每帧变一次，
+    // 整条播放条每帧重新模糊（200Hz 下最贵的一项）。
+    const markBarResizing = () => {
+      bar.classList.add('is-resizing');
+      window.clearTimeout(barResizeTimer);
+      barResizeTimer = window.setTimeout(() => bar.classList.remove('is-resizing'), 320);
+    };
     bar.addEventListener('pointerenter', () => {
       window.clearTimeout(barCloseTimer);
+      markBarResizing();
       bar.classList.add('is-open');
     });
     bar.addEventListener('pointerleave', () => {
       window.clearTimeout(barCloseTimer);
       barCloseTimer = window.setTimeout(() => {
         if (bar.matches(':hover') || bar.matches(':focus-within')) return;
+        markBarResizing();
         bar.classList.remove('is-open');
       }, 90);
     });
@@ -12039,6 +12232,7 @@ export class App {
           hint: '唱片：歌词字体/颜色/排布、盘面配色、转速、唱臂与尘埃',
         },
         flow: {action:'拼合设置…',hint:'背景与歌词独立配色、封面取色、段落换色、多角度运镜'},
+        am: {action:'AM 设置…',hint:'抬升延后/抬升时长/滚动手感'},
         wenflash: {action:'文闪设置…',hint:'入场、闪烁、亮拍外观与模糊'},
         overlap: {action:'重合设置…',hint:'配色、字号、跟随运镜、旋转概率与角度、落点散开、旧句消散、括号/轨迹/弧线/刻度尺'},
         huayu: {action:'话语设置…',hint:'布局（字号/同屏条数/落点/气泡宽度/圆角/分侧）、外观（气泡外观/贴纸歪斜/浓度/未唱亮度/辉光/译文/双勾/时间戳/头像）、动效（入场/出场/入场时长与位移/回弹/跟随/正在输入）'},
@@ -12058,7 +12252,8 @@ export class App {
         const mode = lyricsLumiereMode();
         if (mode === 'off') return;
         const open =
-          mode === 'shijian' ? openShijianSettingsSheet
+          mode === 'am' ? openAmSettingsSheet
+            : mode === 'shijian' ? openShijianSettingsSheet
             : mode === 'textbeta' ? openAnimationSettings
             : mode === 'huayu' ? openHuayuSettingsSheet
             : mode === 'wenflash' ? openWenflashSettingsSheet : mode === 'overlap' ? openOverlapSettingsSheet
@@ -12964,6 +13159,11 @@ export class App {
     const swatches = h('div', { class: 'theme-swatches' });
     const custom = h('input', { class: 'theme-color-input', type: 'color', value: readAccentColor() || '#a9803f' });
     const customLabel = h('label', { class: 'theme-swatch is-custom', title: '自定义控制色' }, custom, h('span', { class: 'theme-swatch-plus', text: '+' }));
+    let followSwitch: { root: HTMLDivElement; setValue: (next: boolean) => void } | null = null;
+    const followHint = h('div', {
+      class: 'field-hint set-row-hint',
+      text: '开启后每次切歌按封面主色平滑换色；手动选色会自动关闭。',
+    });
     const paint = (): void => {
       const saved = readAccentColor();
       swatches.querySelectorAll<HTMLButtonElement>('.theme-swatch').forEach((button) => {
@@ -12972,27 +13172,55 @@ export class App {
       custom.value = saved || '#a9803f';
       customLabel.classList.toggle('is-on', saved !== '');
     };
+    const chooseManual = (): void => {
+      writeFollowTrackTheme(false);
+      followSwitch?.setValue(false);
+      followHint.textContent = '手动控制色已启用；打开「跟随歌曲」会改用封面取色。';
+    };
     for (const preset of ACCENT_PRESETS) {
       const button = h('button', { class: 'theme-swatch', type: 'button', title: preset.label });
       button.dataset.color = preset.color;
       button.style.setProperty('--swatch', preset.color || '#a9803f');
       button.addEventListener('click', () => {
+        chooseManual();
         writeAccentColor(preset.color);
-        applyAccentColor(preset.color);
+        applyAccentColor(preset.color, { animate: true });
         paint();
       });
       swatches.append(button);
     }
     custom.addEventListener('input', () => {
+      chooseManual();
       writeAccentColor(custom.value);
-      applyAccentColor(custom.value);
+      applyAccentColor(custom.value, { animate: true });
       paint();
     });
     swatches.append(customLabel);
     paint();
+    const follow = this.pillSwitch(readFollowTrackTheme(), (next) => {
+      writeFollowTrackTheme(next);
+      followHint.textContent = next
+        ? '已跟随当前歌曲：切歌时控制色与底色会一起平滑过渡。'
+        : '已关闭跟随；使用你手动选定的控制色。';
+      if (next) refreshTrackAccent();
+      else restoreManualAccent();
+    });
+    followSwitch = follow;
+    follow.root.classList.add('set-switch');
     return h(
       'div',
       { class: 'field is-stacked' },
+      h(
+        'div',
+        { class: 'field set-row' },
+        h(
+          'div',
+          { class: 'set-row-main' },
+          h('div', { class: 'field-label set-row-label', text: '跟随当前歌曲封面' }),
+          followHint,
+        ),
+        follow.root,
+      ),
       h('div', { class: 'field-label', text: '主题配色' }),
       swatches,
       h('div', { class: 'field-hint', text: '一个控制色统一驱动按钮、高亮、进度条与页面底色；默认金 = 跟随主题内置配色。' }),
@@ -13795,6 +14023,24 @@ export class App {
 
   /** 120 ms tick：分离进度 + 切歌过渡（手法 / 剩余秒数 / 进度）都写进同一张卡。 */
   private syncProgressDock(): void {
+    const live = crossfadeLiveSnapshot();
+    const v3prep = live.v3?.prepare;
+    if (v3prep?.active && live.v3) {
+      this.v3DockLive = true;
+      const stage = v3prep.stage === 'a' ? 'A 轨' : 'B 轨';
+      this.progressDock().setTask({
+        id: 'v3',
+        title: '六轨分离',
+        stage: `正在分离 ${stage} · ${(v3prep.elapsedMs / 1000).toFixed(1)}s`,
+        meta: v3prep.ratio > 0 ? `${(v3prep.ratio * 100).toFixed(0)}%` : '准备中',
+        detail: `${live.v3.name}（${live.v3.recipeId}）· ${live.v3.style}/${live.v3.relation}`,
+        ratio: v3prep.ratio > 0 ? v3prep.ratio : null,
+      });
+    } else if (this.v3DockLive) {
+      this.v3DockLive = false;
+      const ok = v3prep?.stage === 'done';
+      this.stemDock?.finish('v3', ok ? '六轨就绪' : '六轨未就绪 · 已回落标准过渡');
+    }
     if (this.stemMode === 'off' && this.stemProgressWindow < 0) {
       this.stemDock?.clearTask('stem');
     }
@@ -14166,9 +14412,8 @@ export class App {
       this.syncPlayerbarCollapsedWidth();
     }
     if (this.pbArtist.textContent !== (track.artist || '未知歌手')) this.pbArtist.textContent = track.artist || '未知歌手';
-    const artistLinkable = track.source === 'local' && Boolean(track.artist);
-    this.pbArtist.classList.toggle('is-linkable', artistLinkable);
-    this.pbArtist.title = artistLinkable ? `查看 ${track.artist} 的本地歌曲` : '';
+    this.pbArtist.classList.remove('is-linkable');
+    this.pbArtist.removeAttribute('title');
     if (trackChanged) this.syncMiniWidth();
     if (trackChanged) this.playTrackEnter();
     if (trackChanged) this.refreshWallShortcuts();
@@ -15250,6 +15495,41 @@ export class App {
     this.segCleanups.delete(seg);
     cleanup();
   }
+
+  /**
+   * 歌手名点击：行/卡片/播放条共用。只拦歌手文字本身，不拦播放按钮。
+   * 有 artistId 时走平台歌手详情；没有时 openArtistPage 会按名字跨平台聚合。
+   */
+  /** 点悬浮导航/首页/资料库时，歌手页先退场，让真正的导航动作落地。 */
+  private onArtistDockLeave = (event: Event): void => {
+    if (!isArtistPageOpen()) return;
+    const target = event.target as Element | null;
+    if (!target?.closest('.rail.nav-dock')) return;
+    closeArtistPage();
+  };
+
+  private onArtistLinkClick = (event: MouseEvent): void => {
+    const target = event.target as Element | null;
+    const artistEl = target?.closest<HTMLElement>(ARTIST_LINK_SELECTOR);
+    if (!artistEl) return;
+    // detail === 0 是脚本触发的 click（没有坐标），那种直接放行。
+    if (event.detail !== 0 && !isPointOnText(artistEl, event.clientX, event.clientY)) return;
+    const name = (artistEl.textContent ?? '').trim();
+    if (!name || name === '未知歌手') return;
+    const holder = artistEl.closest<HTMLElement>('[data-track-key]');
+    let source = '';
+    let artistId: string | null = null;
+    if (holder?.dataset.trackKey) {
+      const key = holder.dataset.trackKey;
+      const colon = key.indexOf(':');
+      source = colon > 0 ? key.slice(0, colon) : '';
+      const track = this.wall.tracks.find((item) => `${item.source}:${item.id}` === key);
+      artistId = track?.artistId ?? null;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void openArtistPage(source, name, artistId);
+  };
 
   destroy(): void {
     this.stopDevHud();

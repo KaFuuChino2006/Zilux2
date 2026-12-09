@@ -7,7 +7,7 @@
 import type { LibraryPlaylist } from '../core/library';
 import { SOURCE_LABEL, type OnlineSource, type OnlineTrack } from '../online/types';
 import { fetchCats, fetchCharts, fetchPlaylists } from '../online/discover';
-import { onlineArtwork } from '../online/artwork';
+import { coverAtWidth, onlineArtwork } from '../online/artwork';
 import { h, icon } from './dom';
 import { BlockEntrance } from './blockEntrance';
 import { MOTION, prefersReducedMotion } from './motion';
@@ -569,7 +569,7 @@ export class HomeView {
       const row = h(
         'button',
         { class: 'recent-item', type: 'button', title: `${track.title} - ${track.artist}` },
-        h('img', { class: 'recent-thumb', src: track.cover || onlineArtwork(track, 120), alt: '', loading: 'lazy' }),
+        h('img', { class: 'recent-thumb', src: track.cover ? coverAtWidth(track.cover, 120) : onlineArtwork(track, 120), alt: '', loading: 'lazy', decoding: 'async' }),
         h('span', { class: 'recent-name', text: track.title }),
         h('span', { class: 'recent-artist', text: track.artist }),
       );
@@ -612,7 +612,7 @@ export class HomeView {
         .reverse()
         .forEach(({ track, index }) => {
           const layer = h('div', { class: `daily-cover daily-cover-${index}` });
-          layer.append(h('img', { src: track.cover || onlineArtwork(track, 300), loading: 'lazy', alt: '' }));
+          layer.append(h('img', { src: track.cover ? coverAtWidth(track.cover, 300) : onlineArtwork(track, 300), loading: 'lazy', decoding: 'async', alt: '' }));
           if (index === 0 && canPlay) {
             const play = h('button', { class: 'daily-play', type: 'button', title: `播放${item.label}` }, icon('play', 18));
             play.addEventListener('click', (event) => {
@@ -933,7 +933,7 @@ export class HomeView {
       .reverse()
       .forEach(({ track, index }) => {
         const layer = h('div', { class: `daily-cover daily-cover-${index}` });
-        layer.append(h('img', { src: track.cover || onlineArtwork(track, 300), loading: 'lazy', alt: '' }));
+        layer.append(h('img', { src: track.cover ? coverAtWidth(track.cover, 300) : onlineArtwork(track, 300), loading: 'lazy', decoding: 'async', alt: '' }));
         if (index === 0) {
           const play = h(
             'button',
@@ -996,9 +996,9 @@ export class HomeView {
     // 鼠标滚轮竖向滚动时，把横向歌单平滑滚起来（rAF 缓动，不直接位移）
     enableWheelScroll(scroller);
     items.forEach((item) => {
-      const cover =
-        item.cover ??
-        onlineArtwork({ id: item.id, title: item.title, artist: item.creator ?? '', album: '', cover: '' }, 300);
+      const cover = item.cover
+        ? coverAtWidth(item.cover, 300)
+        : onlineArtwork({ id: item.id, title: item.title, artist: item.creator ?? '', album: '', cover: '' }, 300);
       const tile = h(
         'button',
         { class: ui.tile(), title: item.title },

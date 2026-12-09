@@ -145,6 +145,7 @@ function readTheme(): ThemeName {
 
 /** 应用主题：写 dataset + 令牌，组件样式自动跟随。 */
 export function applyTheme(name: ThemeName): Theme {
+  cancelAccentTween();
   const theme = THEMES[name] ?? THEMES.dark;
   const root = document.documentElement;
   root.dataset.theme = theme.name;
@@ -172,6 +173,7 @@ export function currentTheme(): ThemeName {
 /* -------------------------------------------------------------------------- */
 
 const ACCENT_KEY = 'zilux2.accentColor';
+const FOLLOW_TRACK_KEY = 'zilux2.followTrackAccent';
 
 /** 用户可自定义的「控制色」预设；空串 = 跟随当前主题默认金色。 */
 export const ACCENT_PRESETS: ReadonlyArray<{ label: string; color: string }> = [
@@ -229,6 +231,29 @@ export function readAccentColor(): string {
   }
 }
 
+/**
+ * 是否让整站控制色跟随当前歌曲封面。
+ * 默认：老用户装过自定义控制色就保持关闭，不覆盖他的选择；没设过则默认开启。
+ */
+export function readFollowTrackTheme(): boolean {
+  try {
+    const raw = localStorage.getItem(FOLLOW_TRACK_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    /* 隐私模式：按默认值走 */
+  }
+  return readAccentColor() === '';
+}
+
+export function writeFollowTrackTheme(on: boolean): void {
+  try {
+    localStorage.setItem(FOLLOW_TRACK_KEY, on ? '1' : '0');
+  } catch {
+    /* 忽略写入失败 */
+  }
+}
+
 /** 保存控制色；传 '' 表示恢复当前主题默认色。 */
 export function writeAccentColor(hex: string): void {
   try {
@@ -243,33 +268,119 @@ export function writeAccentColor(hex: string): void {
  * 应用控制色：一个颜色统一驱动按钮/高亮/描边，并给页面底色混一点同色相，
  * 保证整站"同一个控制色"而不会把文字对比度拉坏。
  */
-export function applyAccentColor(hex: string): void {
-  const root = document.documentElement;
+type Rgba = [number, number, number, number];
+
+function parseCssColor(value: string): Rgba | null {
+  const hex = parseHexRgb(value);
+  if (hex) return [hex[0], hex[1], hex[2], 1];
+  const match = /^rgba?\(\s*([0-9.]+)\s*[, ]\s*([0-9.]+)\s*[, ]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i.exec(value.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+}
+
+function cssColor(rgba: Rgba, key: string): string {
+  const [r, g, b, a] = rgba;
+  if (a < 0.999 || key === '--accent-soft') {
+    return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${Number(a.toFixed(3))})`;
+  }
+  return rgbToHex([r, g, b]);
+}
+
+function accentTarget(hex: string): Record<string, string> {
   const theme = THEMES[currentTheme()] ?? THEMES.light;
+  const target: Record<string, string> = {};
   const rgb = parseHexRgb(hex);
-  const reset = (): void => {
-    for (const key of ACCENT_TOKENS) {
-      root.style.removeProperty(key);
-      const base = theme.tokens[key];
-      if (base) root.style.setProperty(key, base);
-    }
-  };
   if (!rgb) {
-    reset();
-    return;
+    for (const key of ACCENT_TOKENS) target[key] = theme.tokens[key] ?? '';
+    return target;
   }
   const light = currentTheme() === 'light';
   const baseBg = parseHexRgb(theme.tokens['--bg'] ?? '#ffffff') ?? [255, 255, 255];
   const baseBgSoft = parseHexRgb(theme.tokens['--bg-soft'] ?? '#ffffff') ?? [255, 255, 255];
   const basePanel = parseHexRgb(theme.tokens['--panel-solid'] ?? '#ffffff') ?? [255, 255, 255];
   const strong = light ? mixRgb(rgb, [255, 255, 255], 0.18) : mixRgb(rgb, [0, 0, 0], 0.18);
-  root.style.setProperty('--accent', rgbToHex(rgb));
-  root.style.setProperty('--accent-strong', rgbToHex(strong));
-  root.style.setProperty('--accent-soft', `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, 0.18)`);
-  root.style.setProperty('--accent-contrast', rgbLuma(rgb) > 0.62 ? '#1b1d23' : '#fffaf0');
-  root.style.setProperty('--bg', rgbToHex(mixRgb(baseBg, rgb, light ? 0 : 0.12)));
-  root.style.setProperty('--bg-soft', rgbToHex(mixRgb(baseBgSoft, rgb, light ? 0 : 0.14)));
-  root.style.setProperty('--panel-solid', rgbToHex(mixRgb(basePanel, rgb, light ? 0 : 0.1)));
+  target['--accent'] = rgbToHex(rgb);
+  target['--accent-strong'] = rgbToHex(strong);
+  target['--accent-soft'] = `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, 0.18)`;
+  target['--accent-contrast'] = rgbLuma(rgb) > 0.62 ? '#1b1d23' : '#fffaf0';
+  target['--bg'] = rgbToHex(mixRgb(baseBg, rgb, light ? 0 : 0.12));
+  target['--bg-soft'] = rgbToHex(mixRgb(baseBgSoft, rgb, light ? 0 : 0.14));
+  target['--panel-solid'] = rgbToHex(mixRgb(basePanel, rgb, light ? 0 : 0.1));
+  return target;
+}
+
+let accentSeq = 0;
+let accentRaf = 0;
+
+export function cancelAccentTween(): void {
+  accentSeq += 1;
+  if (accentRaf) {
+    cancelAnimationFrame(accentRaf);
+    accentRaf = 0;
+  }
+}
+
+function writeAccentTokens(target: Record<string, string>): void {
+  const root = document.documentElement;
+  for (const key of ACCENT_TOKENS) {
+    const value = target[key];
+    if (value) root.style.setProperty(key, value);
+  }
+}
+
+/**
+ * 应用控制色。`animate` 为 true 时用 rAF 在 1.1s 内插值所有语义令牌，
+ * 而不是让 CSS 变量硬切——切歌时整站颜色是流过去的。
+ */
+export function applyAccentColor(hex: string, options: { animate?: boolean; durationMs?: number } = {}): void {
+  const target = accentTarget(hex);
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  if (!options.animate || reduce || document.hidden) {
+    cancelAccentTween();
+    writeAccentTokens(target);
+    return;
+  }
+  const root = document.documentElement;
+  const computed = getComputedStyle(root);
+  const from: Record<string, Rgba> = {};
+  for (const key of ACCENT_TOKENS) {
+    const parsed = parseCssColor(computed.getPropertyValue(key));
+    if (!parsed) {
+      cancelAccentTween();
+      writeAccentTokens(target);
+      return;
+    }
+    from[key] = parsed;
+  }
+  // 目标色只解析一次：原来每帧对 7 个令牌重新 parseCssColor，1.1s 里要解析近 500 次。
+  const to: Record<string, Rgba> = {};
+  for (const key of ACCENT_TOKENS) {
+    const parsed = parseCssColor(target[key] ?? '');
+    if (parsed) to[key] = parsed;
+  }
+  cancelAccentTween();
+  const seq = accentSeq;
+  const start = performance.now();
+  const duration = Math.max(240, options.durationMs ?? 1100);
+  const tick = (now: number): void => {
+    if (seq !== accentSeq) return;
+    const raw = Math.min(1, (now - start) / duration);
+    const p = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
+    for (const key of ACCENT_TOKENS) {
+      const a = from[key];
+      const b = to[key];
+      if (!b) continue;
+      const mixed: Rgba = [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, a[2] + (b[2] - a[2]) * p, a[3] + (b[3] - a[3]) * p];
+      root.style.setProperty(key, cssColor(mixed, key));
+    }
+    if (raw < 1) {
+      accentRaf = requestAnimationFrame(tick);
+    } else {
+      accentRaf = 0;
+      writeAccentTokens(target);
+    }
+  };
+  accentRaf = requestAnimationFrame(tick);
 }
 
 /* -------------------------------------------------------------------------- */

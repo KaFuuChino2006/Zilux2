@@ -38,17 +38,38 @@ internal sealed class AirPlayStreamer : IDisposable
     private const int RingCapacitySamples = RaopConnection.SampleRate * Channels * 4;
 
     /// <summary>
-    /// Steady-state ring water mark in milliseconds. Small enough to keep the AirPlay delay low,
-    /// large enough to absorb the page tap's block granularity and thread jitter. Runtime-tunable
-    /// so the settings panel can trade latency against drop-out tolerance without reconnecting.
+    /// Steady-state ring water mark in milliseconds. This is the real-time profile's starting
+    /// point: the page tap delivers 1024-frame blocks in bursts, so 60 ms covers ordinary
+    /// scheduling jitter while keeping the end-to-end delay close to the negotiated latency.
+    /// The adaptive loop raises it when the source really cannot keep up.
     /// </summary>
-    private const int DefaultBufferTargetMilliseconds = 200;
+    private const int DefaultBufferTargetMilliseconds = 60;
 
-    /// <summary>Lower bound: below this the pump underruns on ordinary Windows scheduling jitter.</summary>
-    private const int MinBufferTargetMilliseconds = 40;
+    /// <summary>Lower bound: below this an ordinary Windows scheduling hiccup drains the ring.</summary>
+    private const int MinBufferTargetMilliseconds = 30;
 
     /// <summary>Upper bound: above this the stream lags visibly behind the UI.</summary>
     private const int MaxBufferTargetMilliseconds = 700;
+
+    /// <summary>
+    /// Lateness (in 352-sample slots) tolerated before the schedule recovery kicks in. One slot is
+    /// ≈8 ms and still fits the receiver's latency budget, so skipping on a single late packet would
+    /// punch a hole for no reason; two slots is the first lateness the receiver can actually hear.
+    /// </summary>
+    private const int RecoverThresholdSlots = 2;
+
+    /// <summary>Hard cap on slots skipped in one recovery burst (≈255 ms); beyond it the schedule re-anchors.</summary>
+    private const int MaxRecoverSlots = 32;
+
+    /// <summary>
+    /// Bounds of the drift ratio handed to the resampler (AirFlash clamps its ratio to ±0.05 % of a
+    /// live capture; a page tap can legitimately run further off, so ±1.2 % is the outer stop).
+    /// </summary>
+    private const double MinDriftTuning = 0.988;
+    private const double MaxDriftTuning = 1.012;
+
+    /// <summary>Fastest the ratio may move per second (0.06 % ≈ 1 cent/s): no audible sweep.</summary>
+    private const double MaxDriftSlewPerSecond = 0.0006;
 
     private int _bufferTargetMilliseconds = DefaultBufferTargetMilliseconds;
     private volatile bool _autoBufferTarget = true;
@@ -61,24 +82,27 @@ internal sealed class AirPlayStreamer : IDisposable
     private int _lastResendRequests;
     private int _lastPacketsSent;
     private double _driftTuning = 1.0;
+    private double _driftFeedForward = 1.0;
+    private double _driftBufferedMilliseconds = -1.0;
+    private long _lastDriftCaptureFrames;
+    private long _lastDriftTicks;
     private long _starvingSinceTicks;
     private long _latePackets;
+    private long _recoveredSlots;
+    private long _scheduleResets;
     private long _captureFrames;
-    private long _longHolds;
     private long _ringFrames;
 
     /// <summary>Ring target in interleaved samples, derived from <see cref="BufferTargetMilliseconds"/>.</summary>
     private int TargetBufferedSamples => RaopConnection.SampleRate / 1000 * BufferTargetMilliseconds * Channels;
 
     /// <summary>
-    /// Ceiling the adaptive loop may climb to. It stays below the latency negotiated at SETUP:
-    /// the sync packet tells the receiver "newest minus latency is playing now", so a sender-side
-    /// buffer deeper than that latency would point at audio that has not arrived yet.
+    /// Ceiling the adaptive loop may climb to. Ring depth adds straight onto the end-to-end delay
+    /// (the sync anchor is relative to the newest packet we sent), so this is a latency budget, not
+    /// a protocol limit: 220 ms keeps the total under ~350 ms even when the page tap stalls, and a
+    /// clean source never leaves the 60 ms starting point.
     /// </summary>
-    private int MaxAutoBufferMilliseconds =>
-        Math.Max(MinBufferTargetMilliseconds, ReceiverLatencyMilliseconds > 0
-            ? Math.Min(700, ReceiverLatencyMilliseconds - 40)
-            : 700);
+    private int MaxAutoBufferMilliseconds => Math.Min(MaxBufferTargetMilliseconds, 220);
 
     /// <summary>Hard ceiling: whenever the ring holds more than this the oldest audio is trimmed back.</summary>
     private int MaxBufferedSamples =>
@@ -123,6 +147,28 @@ internal sealed class AirPlayStreamer : IDisposable
     /// <summary>Sender water mark + negotiated receiver buffer + one packet of encode/network slack.</summary>
     public int EstimatedLatencyMilliseconds => BufferTargetMilliseconds + ReceiverLatencyMilliseconds + 22;
 
+    /// <summary>
+    /// 距最近一次采到有效信号已经过去多少毫秒；0 表示还没采到过数据（按「正在响」处理）。
+    /// 整台电脑投送时用它判断「静音本机扬声器是否把 loopback 也掐断了」。
+    /// </summary>
+    public long CaptureSilentMilliseconds
+    {
+        get
+        {
+            var last = Interlocked.Read(ref _lastAudibleTicks);
+            if (last == 0)
+            {
+                return 0;
+            }
+
+            var elapsed = Stopwatch.GetTimestamp() - last;
+            return elapsed <= 0 ? 0 : (long)(elapsed * 1000.0 / Stopwatch.Frequency);
+        }
+    }
+
+    /// <summary>最近一次采到非静音样本的时刻（Stopwatch ticks）；0 表示还没采到过。</summary>
+    public long LastAudibleTicks => Interlocked.Read(ref _lastAudibleTicks);
+
     /// <summary>Ring occupancy at the most recent packet, in milliseconds.</summary>
     public int BufferedMilliseconds => Volatile.Read(ref _bufferedMilliseconds);
 
@@ -135,6 +181,9 @@ internal sealed class AirPlayStreamer : IDisposable
     private readonly object _sync = new();
     private readonly List<ConnectionSlot> _connections = new();
     private IAirPlayAudioSource? _capture;
+
+    /// <summary>最近一次采到非静音样本的时刻（Stopwatch ticks）；0 表示还没有数据。</summary>
+    private long _lastAudibleTicks;
     private bool _ownsSource;
     private StereoResampler? _resampler;
     private PcmRing? _pcm;
@@ -293,15 +342,25 @@ internal sealed class AirPlayStreamer : IDisposable
     /// streamed. The streamer owns the connections but never disposes the supplied source.
     /// </summary>
     public void Start(IReadOnlyList<AirPlayConnectionTarget> connections, IAirPlayAudioSource? audioSource)
+        => Start(connections, audioSource, ownsSuppliedSource: false);
+
+    /// <summary>
+    /// Same as the two-argument overload, but lets the caller hand over a source this streamer must
+    /// dispose together with the session (a per-process loopback capture is created per connection,
+    /// not kept by AirPlayService like the page tap).
+    /// </summary>
+    public void Start(IReadOnlyList<AirPlayConnectionTarget> connections, IAirPlayAudioSource? audioSource, bool ownsSuppliedSource)
     {
         if (_running) throw new InvalidOperationException("AirPlay streamer is already running.");
         ArgumentNullException.ThrowIfNull(connections);
         if (connections.Count == 0) throw new ArgumentException("At least one connection is required.", nameof(connections));
 
-        var ownsSource = audioSource is null;
+        Interlocked.Exchange(ref _lastAudibleTicks, Stopwatch.GetTimestamp());
+        var createLoopback = audioSource is null;
+        var ownsSource = createLoopback || ownsSuppliedSource;
         _ownsSource = ownsSource;
         IAirPlayAudioSource capture;
-        if (ownsSource)
+        if (createLoopback)
         {
             var loopback = new LoopbackCapture();
             if (!loopback.TryStart())
@@ -366,6 +425,11 @@ internal sealed class AirPlayStreamer : IDisposable
                 Interlocked.Exchange(ref _latePackets, 0);
                 Interlocked.Exchange(ref _captureFrames, 0);
                 Interlocked.Exchange(ref _ringFrames, 0);
+                _lastDriftCaptureFrames = 0;
+                _lastDriftTicks = 0;
+                _driftBufferedMilliseconds = -1.0;
+                _driftFeedForward = 1.0;
+                _driftTuning = 1.0;
                 _starvingSinceTicks = 0;
 
                 var token = _cts.Token;
@@ -705,6 +769,22 @@ internal sealed class AirPlayStreamer : IDisposable
 
                 Interlocked.Add(ref _captureFrames, floatCount / Channels);
 
+                var peak = 0f;
+                for (var i = 0; i < floatCount; i++)
+                {
+                    var sample = captureBuffer[i];
+                    var magnitude = sample < 0 ? -sample : sample;
+                    if (magnitude > peak)
+                    {
+                        peak = magnitude;
+                    }
+                }
+
+                if (peak > 0.0005f)
+                {
+                    Interlocked.Exchange(ref _lastAudibleTicks, Stopwatch.GetTimestamp());
+                }
+
                 var producedFrames = resampler.Process(captureBuffer, floatCount / Channels, resampled);
                 if (producedFrames <= 0) continue;
 
@@ -801,9 +881,12 @@ internal sealed class AirPlayStreamer : IDisposable
     }
 
     /// <summary>
-    /// Clock-drift compensation: the page tap and the packet clock run on different oscillators, so
-    /// the ring slowly walks away from its target. Trimming the resampler ratio by up to ±0.3 %
-    /// keeps it centred without dropping samples; a dead band avoids reacting to ordinary jitter.
+    /// Clock-drift compensation, AirFlash style: the ratio the stream actually needs is measured
+    /// from the source that arrives (slow feed-forward) and only nudged by a smoothed ring level.
+    /// The previous version steered on the instantaneous level with a 5 ms dead band, so every
+    /// page-tap burst (±40-230 ms) rewrote the ratio by up to 3 % once per second - audibly a
+    /// pitch wobble, i.e. "sounds slow / detuned". Now the value converges to one steady ratio and
+    /// moves at most 0.06 % per second.
     /// </summary>
     private void ApplyDriftControl()
     {
@@ -813,17 +896,44 @@ internal sealed class AirPlayStreamer : IDisposable
             return;
         }
 
-        var error = BufferTargetMilliseconds - Volatile.Read(ref _bufferedMilliseconds);
-        var tuning = 1.0;
-        if (Math.Abs(error) > 5)
-        {
-            // 1 % of sample rate at 125 ms of error: undoes a burst backlog in tens of seconds
-            // while staying under the pitch-shift threshold, instead of cutting audio.
-            tuning = 1.0 - Math.Clamp(error * 0.0004, -0.03, 0.03);
-        }
+        var target = BufferTargetMilliseconds;
+        var bufferedNow = Volatile.Read(ref _bufferedMilliseconds);
 
-        resampler.SetTuning(tuning);
-        Volatile.Write(ref _driftTuning, tuning);
+        // Level: four-second average, so a burst cannot steer the pitch.
+        _driftBufferedMilliseconds = _driftBufferedMilliseconds < 0
+            ? bufferedNow
+            : _driftBufferedMilliseconds + (bufferedNow - _driftBufferedMilliseconds) * 0.25;
+
+        // Feed-forward: input frames that actually arrived since the last step. A steady surplus
+        // (the page tap delivers ~48.2 k instead of 48 k) asks for one steady ratio instead of a
+        // rhythm of corrections.
+        var captureNow = Interlocked.Read(ref _captureFrames);
+        var captureDelta = captureNow - _lastDriftCaptureFrames;
+        _lastDriftCaptureFrames = captureNow;
+        var ticksNow = Stopwatch.GetTimestamp();
+        var elapsed = _lastDriftTicks == 0
+            ? 1.0
+            : Math.Max(0.2, (ticksNow - _lastDriftTicks) / (double)Stopwatch.Frequency);
+        _lastDriftTicks = ticksNow;
+        var inputRate = Math.Max(1, resampler.InputRate);
+        var rawFeedForward = captureDelta > inputRate * elapsed / 4
+            ? captureDelta / (inputRate * elapsed)
+            : _driftFeedForward;
+        _driftFeedForward = _driftFeedForward <= 0
+            ? rawFeedForward
+            : _driftFeedForward + (rawFeedForward - _driftFeedForward) * 0.25;
+
+        // Level trim: consume a little faster when the ring sits high, slower when it sits low.
+        // 8 ms dead band = ordinary jitter, ±0.15 % = the most this term may ever add.
+        var levelError = _driftBufferedMilliseconds - target;
+        var levelTrim = Math.Abs(levelError) <= 8.0
+            ? 0.0
+            : Math.Clamp(levelError * 0.00003, -0.0015, 0.0015);
+
+        var desired = Math.Clamp(_driftFeedForward + levelTrim, MinDriftTuning, MaxDriftTuning);
+        _driftTuning += Math.Clamp(desired - _driftTuning, -MaxDriftSlewPerSecond, MaxDriftSlewPerSecond);
+
+        resampler.SetTuning(_driftTuning);
     }
 
     /// <summary>Publishes occupancy/jitter for the diagnostics block and feeds the adaptive loop.</summary>
@@ -978,11 +1088,6 @@ internal sealed class AirPlayStreamer : IDisposable
                     maxSendGapMs = gapMs;
                 }
 
-                if (Stopwatch.GetTimestamp() - deadline > Stopwatch.Frequency / 200)
-                {
-                    Interlocked.Increment(ref _latePackets);
-                }
-
                 ConnectionSlot[] targets;
                 lock (_sync)
                 {
@@ -996,27 +1101,60 @@ internal sealed class AirPlayStreamer : IDisposable
                     targets = _connections.ToArray();
                 }
 
-                // A ring thinner than two packets means Fill would pad with silence, which is
-                // audible as a gap. The receiver already has a 300 ms latency budget, so waiting a
-                // few milliseconds for the tap is cheaper than a hole; the packet is late, not lost.
-                // The page delivers its tap in bursts (main-thread jitter of 40-240 ms), so an empty
-                // ring usually means "the next block is a few milliseconds away", not "audio ended".
-                // Waiting is free - the receiver holds a 300 ms latency budget - while padding with
-                // silence is an audible hole. Hold for up to 120 ms before giving up.
-                var minimum = FramePcmSamples * 3;
-                if (ring.Count < minimum)
+                // AirFlash MediaSchedule::recover: 迟到就整包跳过，不「等数据」也不补发迟到音频。
+                // 跳过的时隙照常占用 seq/rtptime，环形缓冲里对应的陈旧样本一起丢掉，于是接收端的
+                // 时间轴继续往前走、缓冲深度不涨，下一包发的是「此刻该放的音频」。
+                // 阈值取 2 个时隙（≈16ms）：单包抖动还落在接收端 latencyMin 之内，跳过反而制造断点。
+                var lateTicks = nowTicks - deadline;
+                if (lateTicks > (long)packetTicks * RecoverThresholdSlots)
                 {
-                    var holdStart = Stopwatch.GetTimestamp();
-                    var holdUntil = holdStart + Stopwatch.Frequency * 120 / 1000;
-                    while (!token.IsCancellationRequested && ring.Count < minimum && Stopwatch.GetTimestamp() < holdUntil)
+                    var lateSlots = (int)(lateTicks / (long)packetTicks);
+                    var skip = Math.Min(lateSlots, MaxRecoverSlots);
+                    Interlocked.Increment(ref _latePackets);
+                    Interlocked.Add(ref _recoveredSlots, skip);
+
+                    foreach (var slot in targets)
                     {
-                        Thread.Sleep(1);
+                        try
+                        {
+                            slot.Connection.SkipAudioFrames(skip);
+                        }
+                        catch (Exception ex)
+                        {
+                            HostLog.Warn($"[airplay] skip frames failed: {ex.GetType().Name}: {ex.Message}");
+                        }
                     }
 
-                    var waitedMs = (Stopwatch.GetTimestamp() - holdStart) * 1000.0 / Stopwatch.Frequency;
-                    if (waitedMs > 60)
+                    var staleSamples = skip * FramePcmSamples;
+                    var droppedSamples = ring.Discard(staleSamples);
+                    if (droppedSamples > 0)
                     {
-                        Interlocked.Increment(ref _longHolds);
+                        Interlocked.Add(ref _trimmedSamples, droppedSamples);
+                    }
+
+                    index += skip;
+
+                    // 落后太多时把时间轴就地重锚，否则会连续 recover 把缓冲一路啃空。
+                    if (lateSlots > MaxRecoverSlots)
+                    {
+                        startTicks = Stopwatch.GetTimestamp() - (long)(index * packetTicks);
+                        Interlocked.Increment(ref _scheduleResets);
+                        HostLog.Warn($"[airplay] sender late by {lateSlots} slots, schedule re-anchored (skip={skip})");
+                    }
+                }
+                else if (lateTicks > 0)
+                {
+                    Interlocked.Increment(ref _latePackets);
+                }
+
+                // AirFlash live.packet()：环形缓冲里凑不出整包就补静音并记 underrun，绝不在原地等。
+                // 等待只会让所有接收端一起掉队（旧实现的 120ms hold 就是卡顿的另一半来源）。
+                if (ring.Count < FramePcmSamples)
+                {
+                    var spinUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 500;
+                    while (!token.IsCancellationRequested && ring.Count < FramePcmSamples && Stopwatch.GetTimestamp() < spinUntil)
+                    {
+                        Thread.SpinWait(64);
                     }
                 }
 
@@ -1072,10 +1210,10 @@ internal sealed class AirPlayStreamer : IDisposable
                     HostLog.Info(
                         $"[airplay] sec {secMs:F0}ms in={inDelta * 1000.0 / Math.Max(1, secMs):F0}fps " +
                         $"out={FrameSamples * 1000.0 / 8.0:F0}fps min={minMs}ms " +
-                        $"buf={Volatile.Read(ref _bufferedMilliseconds)}ms tune={_driftTuning:F3} " +
+                        $"buf={Volatile.Read(ref _bufferedMilliseconds)}ms tune={_driftTuning:F4} ff={_driftFeedForward:F4} " +
                         $"target={BufferTargetMilliseconds}ms maxGap={maxSendGapMs:F0}ms " +
                         $"tapGap={tapGap:F0}ms tapPushes={tapPushes} rms={rms:F0} silent={silent} " +
-                        $"holds={Interlocked.Read(ref _longHolds)} " +
+                        $"skip={Interlocked.Read(ref _recoveredSlots)} resets={Interlocked.Read(ref _scheduleResets)} " +
                         $"late={Interlocked.Read(ref _latePackets)} underruns={Interlocked.Read(ref _underruns)}");
                     maxSendGapMs = 0;
                 }

@@ -96,6 +96,13 @@ internal sealed class Ap2StreamInfo
     public int ControlPort { get; init; }
 
     public int AudioPort { get; init; }
+
+    /// <summary>
+    /// Receiver latency in RTP frames, when the reply carries <c>latencyMin</c>. Receivers may
+    /// override the value the sender requested, and the sync packets must anchor the playout clock
+    /// at the value the receiver actually uses (airflash reads the same field and prefers it).
+    /// </summary>
+    public int LatencyFrames { get; init; }
 }
 
 /// <summary>Parsed <c>SETUP</c> response.</summary>
@@ -356,6 +363,7 @@ internal static class Ap2Setup
                     DataPort = ReadInt(stream, "dataPort"),
                     ControlPort = ReadInt(stream, "controlPort"),
                     AudioPort = ReadInt(stream, "audioPort"),
+                    LatencyFrames = ReadInt(stream, "latencyMin"),
                 });
             }
         }

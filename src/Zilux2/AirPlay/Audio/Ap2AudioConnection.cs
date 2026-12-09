@@ -83,6 +83,10 @@ internal sealed class Ap2AudioConnection : IAirPlayConnection
             // AirFlash uses latencyMin == latencyMax == latency_ms * rate / 1000 (120 ms realtime).
             LatencyMin = latencyFrames,
             LatencyMax = latencyFrames,
+
+            // HomePod 立体声对：两只设备的 mDNS TXT 里 gid 相同，phase-1 SETUP 带同一个
+            // groupUUID，接收端才会把这一对当一组播（左右声道分给两只）。
+            GroupId = options?.GroupId,
         };
 
         var trace = new Action<string>(message => HostLog.Info($"[airplay] ap2 pair {message}"));
@@ -105,6 +109,9 @@ internal sealed class Ap2AudioConnection : IAirPlayConnection
     /// <inheritdoc />
     public bool SendAudioFrame(ReadOnlySpan<byte> encodedPayload) =>
         _connection.SendAudioFrame(encodedPayload);
+
+    /// <inheritdoc />
+    public void SkipAudioFrames(int packets) => _connection.SkipAudioFrames(packets);
 
     /// <inheritdoc />
     public void SetVolume(int percent)

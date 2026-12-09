@@ -204,6 +204,7 @@ export function createMixHud(): MixHudHandle {
   const reverbLiveKv = makeKv('混响实时');
   const echoKv = makeKv('尾段回声');
   const techniqueKv = makeKv('过渡手法');
+  const v3Kv = makeKv('六轨 V3');
   const bpmPlanKv = makeKv('变速计划');
   const swapKv = makeKv('换手窗口');
   const unfadeKv = makeKv('渐隐补回');
@@ -255,6 +256,7 @@ export function createMixHud(): MixHudHandle {
       reverbLiveKv.row,
       echoKv.row,
       techniqueKv.row,
+      v3Kv.row,
       bpmPlanKv.row,
       swapKv.row,
       unfadeKv.row,
@@ -483,6 +485,22 @@ export function createMixHud(): MixHudHandle {
       techniqueKv.value.textContent = tech
         ? `${tech.label}（${tech.id}）${tech.reasons[0] ? ` · ${tech.reasons[0]}` : ''}`
         : '—';
+    }
+    if (v3Kv) {
+      const v3 = snap.v3;
+      const prep = v3?.prepare;
+      const stageLabel = prep?.stage === 'a' ? 'A 轨' : prep?.stage === 'b' ? 'B 轨' : '';
+      v3Kv.value.textContent = v3
+        ? prep?.active
+          ? `${v3.name}（${v3.recipeId}）· 分离 ${stageLabel} · ${(prep.ratio * 100).toFixed(0)}% · ${(
+              prep.elapsedMs / 1000
+            ).toFixed(1)}s`
+          : `${v3.name}（${v3.recipeId}）· ${v3.family} · ${v3.style}/${v3.relation} · ${v3.durationSec}s${
+              v3.reasons[0] ? ` · ${v3.reasons[0]}` : ''
+            }`
+        : '—';
+      v3Kv.value.classList.toggle('is-bad', Boolean(v3 && v3.recipeId === ''));
+      v3Kv.value.classList.toggle('is-working', Boolean(prep?.active));
     }
     if (bpmPlanKv) {
       const tp = snap.tempo;

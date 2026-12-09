@@ -18,3 +18,12 @@ export function naturalGains(progress: number, overlapEnd = 1): [number, number]
 
 /** Only restore tempo after the outgoing deck is silent. */
 export const MATCHED_OVERLAP_END = 0.82;
+
+/**
+ * 变速过渡结束后 B 回原速的时长。
+ * V3 在过渡窗口内一直保持 tempoRate，收尾后用 5s 缓坡回用户倍速；
+ * 标准路径仍在过渡后段回正，给 2.4s 的短尾巴即可。
+ */
+export function rateReleaseMs(from: number, to: number, v3: boolean): number {
+  return v3 && Math.abs(from - to) > 0.002 ? 5_000 : 2_400;
+}

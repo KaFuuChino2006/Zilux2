@@ -17,18 +17,35 @@ namespace Zilux2.Stems;
 /// 曲目解析/下载复用 <see cref="TrackAnalysisService"/>，自己负责 44.1 kHz 立体声窗口解码、
 /// 调用 <see cref="HtdemucsSession"/>，写 wNNN.vocals.wav / wNNN.inst.wav + meta.json；
 /// 4 轨请求额外写 wNNN.drums.wav / wNNN.bass.wav / wNNN.other.wav，
+/// 6 轨（htdemucs_6s）写到 &lt;track&gt;\six\ 并额外写 wNNN.guitar.wav / wNNN.piano.wav + meta6.json，
 /// 以及缓存预算、同一 (trackKey, window) 单飞和全局一次一个任务的闸门。
 /// </summary>
 internal sealed class StemSeparationService : IDisposable
 {
-    internal const string ModelFileName = "htdemucs-dft-fp16-transparent.onnx";
+    /// <summary>6s 模型：258 MB fp32，输出 6 轨；GPU 推理是默认路径。</summary>
+    internal const string ModelFileName = "htdemucs_6s_fp32.onnx";
+
+    /// <summary>旧 4 轨模型文件名：仍作为 2/4 轨请求的兼容回退。</summary>
+    internal const string LegacyModelFileName = "htdemucs-dft-fp16-transparent.onnx";
 
     internal const string ModelDownloadUrl =
-        "https://hf-mirror.com/itamiArika/htdemucs-int8-memory/resolve/main/htdemucs-dft-fp16-transparent.onnx";
+        "https://hf-mirror.com/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s.onnx";
 
-    internal const string ModelSha256 = "10d0d51c78f5ed1bc8e2c7b47f816169e810d78e4ebd510369c4a6a2b362221e";
+    /// <summary>上游仓库里的文件名（不带 _fp32），与本机落盘名不同，下载 URL 必须用它。</summary>
+    internal const string ModelDownloadFileName = "htdemucs_6s.onnx";
 
-    internal const long DefaultCacheLimitBytes = 512L * 1024 * 1024;
+    /// <summary>手动放置 6s 模型时的兼容别名（部署脚本仍按 <see cref="ModelFileName"/> 同步）。</summary>
+    internal const string ModelAliasFileName = "htdemucs_6s.onnx";
+
+    internal const string ModelSha256 = "48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a";
+
+    /// <summary>6 轨一个 30 s 窗口约 39 MB；1.5 GB 够缓存约 38 个窗口。</summary>
+    internal const long DefaultCacheLimitBytes = 1536L * 1024 * 1024;
+
+    internal const string SixStemDirectoryName = "six";
+
+    /// <summary>6 轨缓存单独一份 meta，避免覆盖/误读旧 2/4 轨的 meta.json。</summary>
+    internal const string SixStemMetaFileName = "meta6.json";
 
     /// <summary>research §5.5：单窗口计算超过 20 s 就丢弃，前端回退 EQ。</summary>
     internal const int WindowTimeoutSeconds = 20;
@@ -78,11 +95,12 @@ internal sealed class StemSeparationService : IDisposable
     internal long CacheLimitBytes => ReadCacheLimitBytes();
 
     /// <summary>
-    /// 优先级：ZILUX2_STEMS_MODEL → 随包 models/htdemucs-…onnx（与 exe 同级）→
-    /// 老版本用户目录 %LOCALAPPDATA%\Zilux2\models\htdemucs-…onnx。
-    /// 发布版把模型一起打进安装包，不再依赖首次下载。
+    /// 优先级：ZILUX2_STEMS_MODEL → 随包 models/htdemucs_6s_fp32.onnx（与 exe 同级）→
+    /// 用户目录 %LOCALAPPDATA%\Zilux2\models\htdemucs_6s_fp32.onnx。
+    /// 2/4 轨请求也优先用 6s（同一会话可降级出 4 轨）；只有 6s 完全不存在时才回退旧的 4 轨模型。
+    /// 发布版把 6s 模型一起打进安装包，不再依赖首次下载。
     /// </summary>
-    internal static string ResolveModelPath()
+    internal static string ResolveModelPath(bool sixStem = false)
     {
         var overridden = Environment.GetEnvironmentVariable("ZILUX2_STEMS_MODEL");
         if (!string.IsNullOrWhiteSpace(overridden))
@@ -90,10 +108,50 @@ internal sealed class StemSeparationService : IDisposable
             return overridden.Trim();
         }
 
-        var bundled = Path.Combine(AppContext.BaseDirectory, "models", ModelFileName);
-        return File.Exists(bundled)
-            ? bundled
-            : Path.Combine(HostFolders.Root, "models", ModelFileName);
+        var bundledSix = Path.Combine(AppContext.BaseDirectory, "models", ModelFileName);
+        var bundledAlias = Path.Combine(AppContext.BaseDirectory, "models", ModelAliasFileName);
+        var hostSix = Path.Combine(HostFolders.Root, "models", ModelFileName);
+        var hostAlias = Path.Combine(HostFolders.Root, "models", ModelAliasFileName);
+        if (sixStem)
+        {
+            if (File.Exists(bundledSix))
+            {
+                return bundledSix;
+            }
+
+            if (File.Exists(bundledAlias))
+            {
+                return bundledAlias;
+            }
+
+            if (File.Exists(hostSix))
+            {
+                return hostSix;
+            }
+
+            if (File.Exists(hostAlias))
+            {
+                return hostAlias;
+            }
+
+            return hostSix;
+        }
+
+        foreach (var candidate in new[] { bundledSix, bundledAlias, hostSix, hostAlias })
+        {
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        var bundledLegacy = Path.Combine(AppContext.BaseDirectory, "models", LegacyModelFileName);
+        if (File.Exists(bundledLegacy))
+        {
+            return bundledLegacy;
+        }
+
+        return Path.Combine(HostFolders.Root, "models", LegacyModelFileName);
     }
 
     internal static bool ModelExists() => File.Exists(ResolveModelPath());
@@ -133,10 +191,11 @@ internal sealed class StemSeparationService : IDisposable
             return StemsOutcome.Fail(request, "internal-error", "人声分离服务已停止");
         }
 
-        var modelPath = ResolveModelPath();
+        // 6s 请求只接受 6s 模型；2/4 轨优先用 6s，缺失时才回退旧 4 轨模型。
+        var modelPath = ResolveModelPath(request.SixStem);
         if (!File.Exists(modelPath))
         {
-            // 安装包不再带模型：第一次要用分离时由宿主按需下载（约 130 MB），
+            // 安装包不再带模型：第一次要用分离时由宿主按需下载（约 246 MB），
             // 期间返回 model-downloading + 进度，页面继续轮询即可。
             if (!AutoDownloadEnabled)
             {
@@ -144,7 +203,7 @@ internal sealed class StemSeparationService : IDisposable
             }
 
             var status = _installer.Ensure();
-            var downloaded = ResolveModelPath();
+            var downloaded = ResolveModelPath(request.SixStem);
             if (status.State != StemModelInstaller.Ready || !File.Exists(downloaded))
             {
                 return StemsOutcome.ModelDownloading(request, status);
@@ -166,17 +225,19 @@ internal sealed class StemSeparationService : IDisposable
             return StemsOutcome.Fail(request, "model-error", "无法读取人声分离模型：" + exception.Message);
         }
 
-        if (TryReadCache(trackDirectory, request, modelHash, out var cachedFrames, out var cachedDurationMs))
+        if (TryReadCache(trackDirectory, request, modelHash, out var cacheDirectory, out var cachedFrames, out var cachedDurationMs, out var cachedRecon))
         {
             HostLog.Info(
                 $"stems.hit track={trackKey} window={request.Window} windowSec={request.WindowSec} " +
-                $"frames={cachedFrames}");
-            return StemsOutcome.Ready(
+                $"stems={request.ProducedStems} dir={Path.GetFileName(cacheDirectory)} frames={cachedFrames}");
+            var hit = StemsOutcome.Ready(
                 request,
                 cachedFrames,
                 cached: true,
                 elapsedMs: watch.ElapsedMilliseconds,
                 durationMs: cachedDurationMs);
+            hit.ReconErrorDbfs = cachedRecon;
+            return hit;
         }
 
         var flightKey = BuildFlightKey(trackKey, request);
@@ -249,7 +310,7 @@ internal sealed class StemSeparationService : IDisposable
             return new StemsAudioOutcome { State = StemsState.Ready, Path = path, Frames = frames };
         }
 
-        var modelPath = ResolveModelPath();
+        var modelPath = ResolveModelPath(request.SixStem || IsSixStemStem(stem));
         if (!File.Exists(modelPath))
         {
             return new StemsAudioOutcome { State = StemsState.ModelMissing };
@@ -260,9 +321,9 @@ internal sealed class StemSeparationService : IDisposable
             return new StemsAudioOutcome { State = StemsState.Busy };
         }
 
-        // 4 轨 stem 只可能来自 4 轨缓存：该窗口还没算过 4 轨时返回 busy，
-        // 让前端继续等或去请求 /api/stems?stems=4，而不是 404 让它误判成「要重新分析」。
-        if (IsFourStemStem(stem))
+        // 4/6 轨 stem 只可能来自对应档位的缓存：该窗口还没算过时返回 busy，
+        // 让前端继续等或去请求 /api/stems?stems=4|6，而不是 404 让它误判成「要重新分析」。
+        if (IsFourStemStem(stem) || IsSixStemStem(stem))
         {
             return new StemsAudioOutcome { State = StemsState.Busy };
         }
@@ -305,7 +366,7 @@ internal sealed class StemSeparationService : IDisposable
             using var cachePin = StemCacheLru.Pin(trackDirectory);
 
             // 排队期间可能已经有别的请求算完了同一窗口。
-            if (TryReadCache(trackDirectory, request, modelHash, out var frames, out var durationMs))
+            if (TryReadCache(trackDirectory, request, modelHash, out _, out var frames, out var durationMs, out _))
             {
                 return StemsOutcome.Ready(request, frames, cached: true, watch.ElapsedMilliseconds, durationMs);
             }
@@ -349,29 +410,47 @@ internal sealed class StemSeparationService : IDisposable
                     timeout.Token)
                 .ConfigureAwait(false);
 
-            var vocalsPath = VocalsPath(trackDirectory, request.Window);
-            var instrumentalPath = InstrumentalPath(trackDirectory, request.Window);
-            StemsWav.Write16(vocalsPath, separation.VocalsLeft, separation.VocalsRight, separation.Frames);
-            StemsWav.Write16(instrumentalPath, separation.InstrumentalLeft, separation.InstrumentalRight, separation.Frames);
-
-            // 只有 4 轨请求才多写三轨并把 inst 换成求和；2 轨请求的落盘与旧版逐字节一致。
-            if (request.FourStem)
+            if (request.SixStem && !separation.HasSixStems)
             {
-                WriteFourStem(
-                    trackDirectory,
+                return StemsOutcome.Fail(
+                    request,
+                    "model-incompatible",
+                    "当前模型只输出 4 轨，6 轨需要 htdemucs_6s；请删除 ZILUX2_STEMS_MODEL 覆盖或安装 6s 模型");
+            }
+
+            var windowDirectory = WindowDirectoryFor(trackDirectory, request.SixStem);
+            Directory.CreateDirectory(windowDirectory);
+            var vocalsPath = VocalsPath(windowDirectory, request.Window);
+            var instrumentalPath = InstrumentalPath(windowDirectory, request.Window);
+            StemWav.Write16(vocalsPath, separation.VocalsLeft, separation.VocalsRight, separation.Frames);
+            StemWav.Write16(instrumentalPath, separation.InstrumentalLeft, separation.InstrumentalRight, separation.Frames);
+
+            // 只有 4/6 轨请求才多写其他轨并把 inst 换成求和；2 轨请求的落盘与旧版一致。
+            if (request.SixStem)
+            {
+                lastReconDbfs = SixStemWriter.WriteSixStem(
+                    windowDirectory,
                     request.Window,
                     separation,
                     window.Left,
-                    window.Right,
-                    out lastReconDbfs);
+                    window.Right);
+            }
+            else if (request.FourStem)
+            {
+                lastReconDbfs = SixStemWriter.WriteFourStem(
+                    windowDirectory,
+                    request.Window,
+                    separation,
+                    window.Left,
+                    window.Right);
             }
             // 源文件身份：读缓存时与磁盘 FileInfo 比对，不一致就按未命中重算（T2-7）。
             var sourceIdentity = ReadSourceIdentity(prepared.Audio);
             // Stems 记「已经产出了几轨」而不是「这次请求了几轨」：
-            // 2 轨/4 轨来回切时，若这里写成请求值，切回 4 轨的第一个窗口会被判未命中，
-            // 明明四个 wav 都在也要再跑几十秒推理。
-            var metaPath = Path.Combine(trackDirectory, StemsMetaJson.FileName);
-            var producedStems = request.FourStem ? StemSeparationResult.StemCount : 2;
+            // 2 轨/4 轨/6 轨来回切时，若这里写成请求值，切回高轨数的第一个窗口会被判未命中，
+            // 明明文件都在也要再跑几十秒推理。
+            var metaPath = MetaPath(windowDirectory, request.SixStem);
+            var producedStems = request.ProducedStems;
             if (StemsMetaJson.TryRead(metaPath, out var priorMeta) && priorMeta is not null)
             {
                 producedStems = Math.Max(producedStems, priorMeta.Stems);
@@ -391,11 +470,15 @@ internal sealed class StemSeparationService : IDisposable
                 SourceBytes = sourceIdentity?.Length ?? 0,
                 SourceModifiedUtc = sourceIdentity?.LastWriteTimeUtc,
             });
+            // 6 轨写在 six\ 子目录，不会自动刷新整曲目录的 mtime；不补这一下，
+            // 刚算完的曲目会在下一次 Prune 里被当成「最久未访问」删掉。
+            StemCacheLru.Touch(trackDirectory);
 
             HostLog.Info(
-                $"stems.done track={trackKey} window={request.Window} frames={separation.Frames} " +
+                $"stems.done track={trackKey} window={request.Window} stems={producedStems} " +
+                $"dir={Path.GetFileName(windowDirectory)} frames={separation.Frames} " +
                 $"segments={separation.Segments} peak={separation.Peak:0.####} gain={separation.Gain:0.####} " +
-                $"elapsedMs={watch.ElapsedMilliseconds}");
+                $"provider={separation.Provider} reconDbfs={lastReconDbfs:0.#} elapsedMs={watch.ElapsedMilliseconds}");
             PruneCache();
             var outcome = StemsOutcome.Ready(
                 request,
@@ -445,85 +528,19 @@ internal sealed class StemSeparationService : IDisposable
         }
     }
 
-    /// <summary>
-    /// 4 轨模式的落盘：额外写 drums / bass / other，并把 inst 重写成三轨之和。
-    /// 2 轨模式下 inst 仍是 mix − vocals；两种模式都满足 inst ≈ mix − vocals，
-    /// 差别只有模型重建误差与 16-bit 量化（实测残差远低于 −60 dBFS）。
-    /// </summary>
-    private static void WriteFourStem(
-        string trackDirectory,
-        int window,
-        StemSeparationResult separation,
-        float[] mixLeft,
-        float[] mixRight,
-        out double reconErrorDbfs)
-    {
-        reconErrorDbfs = double.NaN;
-        var frames = separation.Frames;
-        var drumLeft = separation.StemLeft[HtdemucsSession.DrumStemIndex];
-        var drumRight = separation.StemRight[HtdemucsSession.DrumStemIndex];
-        var bassLeft = separation.StemLeft[HtdemucsSession.BassStemIndex];
-        var bassRight = separation.StemRight[HtdemucsSession.BassStemIndex];
-        var otherLeft = separation.StemLeft[HtdemucsSession.OtherStemIndex];
-        var otherRight = separation.StemRight[HtdemucsSession.OtherStemIndex];
-
-        // ---- 残差归位（C）：把「原音 − 四轨之和」补进 other ----
-        // 模型重建 + 分块拼接 + 16 bit 量化都会留下误差；只要误差留在 other 里，
-        // 「四轨相加 == 原音」就是恒等式（误差归位后只剩 float→16bit 的量化噪声），
-        // 于是「原音」与「分轨」两条路可以无缝 A/B 对照。
-        var vocalsLeft = separation.VocalsLeft;
-        var vocalsRight = separation.VocalsRight;
-        var foldPeak = 0f;
-        var rawPeak = 0f;
-        for (var i = 0; i < frames; i++)
-        {
-            var residualLeft = mixLeft[i] - (vocalsLeft[i] + drumLeft[i] + bassLeft[i] + otherLeft[i]);
-            var residualRight = mixRight[i] - (vocalsRight[i] + drumRight[i] + bassRight[i] + otherRight[i]);
-            rawPeak = MathF.Max(rawPeak, MathF.Max(MathF.Abs(residualLeft), MathF.Abs(residualRight)));
-            otherLeft[i] += residualLeft;
-            otherRight[i] += residualRight;
-            foldPeak = MathF.Max(
-                foldPeak,
-                MathF.Max(
-                    MathF.Abs(mixLeft[i] - (vocalsLeft[i] + drumLeft[i] + bassLeft[i] + otherLeft[i])),
-                    MathF.Abs(mixRight[i] - (vocalsRight[i] + drumRight[i] + bassRight[i] + otherRight[i]))));
-        }
-
-        StemsWav.Write16(DrumsPath(trackDirectory, window), drumLeft, drumRight, frames);
-        StemsWav.Write16(BassPath(trackDirectory, window), bassLeft, bassRight, frames);
-        StemsWav.Write16(OtherPath(trackDirectory, window), otherLeft, otherRight, frames);
-
-        // inst 由三轨求和生成，并顺手量一下与 mix − vocals 的残差，便于回归时确认恒等式没坏。
-        var sumLeft = new float[frames];
-        var sumRight = new float[frames];
-        var residualPeak = 0f;
-        for (var i = 0; i < frames; i++)
-        {
-            var left = drumLeft[i] + bassLeft[i] + otherLeft[i];
-            var right = drumRight[i] + bassRight[i] + otherRight[i];
-            sumLeft[i] = left;
-            sumRight[i] = right;
-
-            var residual = MathF.Max(
-                MathF.Abs(left - separation.InstrumentalLeft[i]),
-                MathF.Abs(right - separation.InstrumentalRight[i]));
-            if (residual > residualPeak)
-            {
-                residualPeak = residual;
-            }
-        }
-
-        StemsWav.Write16(InstrumentalPath(trackDirectory, window), sumLeft, sumRight, frames);
-        reconErrorDbfs = ToDbfs(foldPeak);
-        HostLog.Info(
-            $"stems.inst-sum window={window} frames={frames} residualDbfs={ToDbfs(residualPeak):0.#} " +
-            $"rawDbfs={ToDbfs(rawPeak):0.#} foldedDbfs={reconErrorDbfs:0.#}");
-    }
-
     private HtdemucsSession EnsureSession(string modelPath)
     {
         lock (_sessionGate)
         {
+            // 6s 与旧 4 轨模型混用时不能复用同一会话：输出轨数不同，缓存会被写坏。
+            if (_session is not null &&
+                !string.Equals(_session.ModelPath, modelPath, StringComparison.OrdinalIgnoreCase))
+            {
+                HostLog.Info($"stems.session-switch from={Path.GetFileName(_session.ModelPath)} to={Path.GetFileName(modelPath)}");
+                _session.Dispose();
+                _session = null;
+            }
+
             if (_session is not null)
             {
                 _sessionUsedUtc = DateTime.UtcNow;
@@ -533,7 +550,10 @@ internal sealed class StemSeparationService : IDisposable
             var session = HtdemucsSession.Open(modelPath, HtdemucsSession.DefaultThreadCount);
             _session = session;
             _sessionUsedUtc = DateTime.UtcNow;
-            HostLog.Info($"stems.session-opened threads={HtdemucsSession.DefaultThreadCount} segment={session.SegmentFrames}");
+            HostLog.Info(
+                $"stems.session-opened threads={HtdemucsSession.DefaultThreadCount} " +
+                $"segment={session.SegmentFrames} stems={session.StemCount} provider={session.Provider} " +
+                $"model={Path.GetFileName(modelPath)}");
             return session;
         }
     }
@@ -581,12 +601,89 @@ internal sealed class StemSeparationService : IDisposable
         string trackDirectory,
         StemsRequest request,
         string modelHash,
+        out string windowDirectory,
         out long frames,
-        out long durationMs)
+        out long durationMs,
+        out double reconDbfs)
+    {
+        windowDirectory = trackDirectory;
+        frames = 0;
+        durationMs = 0;
+        reconDbfs = double.NaN;
+
+        var sixDirectory = SixStemDirectory(trackDirectory);
+        if (request.SixStem)
+        {
+            // 6 轨只认 six/ 且 meta6 明确记录 6 轨；旧 4 轨缓存不能冒充 6 轨。
+            if (TryReadWindow(
+                    sixDirectory,
+                    request,
+                    modelHash,
+                    SixStemMetaFileName,
+                    minimumStems: StemsContract.SixStemCount,
+                    out frames,
+                    out durationMs,
+                    out reconDbfs))
+            {
+                windowDirectory = sixDirectory;
+                StemCacheLru.Touch(trackDirectory);
+                return true;
+            }
+
+            return false;
+        }
+
+        // 2/4 轨优先复用 six/（6s 模型同样能给出前四轨），再回退根目录的旧缓存。
+        if (TryReadWindow(
+                sixDirectory,
+                request,
+                modelHash,
+                SixStemMetaFileName,
+                minimumStems: request.ProducedStems,
+                out frames,
+                out durationMs,
+                out reconDbfs))
+        {
+            windowDirectory = sixDirectory;
+            StemCacheLru.Touch(trackDirectory);
+            return true;
+        }
+
+        if (TryReadWindow(
+                trackDirectory,
+                request,
+                modelHash,
+                StemsMetaJson.FileName,
+                minimumStems: request.ProducedStems,
+                out frames,
+                out durationMs,
+                out reconDbfs))
+        {
+            StemCacheLru.Touch(trackDirectory);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 单个缓存目录的命中判定。meta 记录的是「已经产出的轨数」，
+    /// 所以 2 轨请求可以吃 4/6 轨缓存，反过来不行。
+    /// </summary>
+    private bool TryReadWindow(
+        string windowDirectory,
+        StemsRequest request,
+        string modelHash,
+        string metaFileName,
+        int minimumStems,
+        out long frames,
+        out long durationMs,
+        out double reconDbfs)
     {
         frames = 0;
         durationMs = 0;
-        var metaPath = Path.Combine(trackDirectory, StemsMetaJson.FileName);
+        reconDbfs = double.NaN;
+        var metaPath = Path.Combine(windowDirectory, metaFileName);
         if (!StemsMetaJson.TryRead(metaPath, out var meta) || meta is null)
         {
             return false;
@@ -606,29 +703,22 @@ internal sealed class StemSeparationService : IDisposable
             return false;
         }
 
-        var vocalsPath = VocalsPath(trackDirectory, request.Window);
-        var instrumentalPath = InstrumentalPath(trackDirectory, request.Window);
+        var vocalsPath = VocalsPath(windowDirectory, request.Window);
+        var instrumentalPath = InstrumentalPath(windowDirectory, request.Window);
         if (!File.Exists(vocalsPath) || !File.Exists(instrumentalPath))
         {
             return false;
         }
 
-        // meta 里记录的轨数：旧 meta 缺键读成 2；4 轨请求遇到旧缓存直接判未命中，
-        // 走重算而不是报错（T2-4），也不把不完整的 4 轨当结果发出去。
-        if (request.FourStem && meta.Stems < StemSeparationResult.StemCount)
+        if (meta.Stems < minimumStems ||
+            (request.FourStem && !HasFourStem(windowDirectory, request.Window)) ||
+            (request.SixStem && !HasSixStem(windowDirectory, request.Window)))
         {
             return false;
         }
 
-        // 4 轨请求要求全套齐全：旧版本只算过 2 轨，缺 drums/bass/other 时按未命中处理，
-        // 走重算而不是把不存在的文件当结果发出去。
-        if (request.FourStem && !HasFourStem(trackDirectory, request.Window))
-        {
-            return false;
-        }
-
-        var vocalsFrames = StemsWav.ReadFrameCount(vocalsPath);
-        var instrumentalFrames = StemsWav.ReadFrameCount(instrumentalPath);
+        var vocalsFrames = StemWav.ReadFrameCount(vocalsPath);
+        var instrumentalFrames = StemWav.ReadFrameCount(instrumentalPath);
         if (vocalsFrames <= 0 || vocalsFrames != instrumentalFrames)
         {
             return false;
@@ -643,13 +733,15 @@ internal sealed class StemSeparationService : IDisposable
 
         frames = vocalsFrames;
         durationMs = meta.DurationMs;
-        // 命中即刷新目录时间戳：整曲目录级 LRU 用它判断「最久未访问」。
-        StemCacheLru.Touch(trackDirectory);
+        reconDbfs = meta.ReconErrorDbfs;
         return true;
     }
 
-    /// <summary>drums/bass/other 只存在于 4 轨缓存；vocals/instrumental 两代缓存都成立。</summary>
+    /// <summary>drums/bass/other 只存在于 4/6 轨缓存；vocals/instrumental 两代缓存都成立。</summary>
     internal static bool IsFourStemStem(string stem) => stem is "drums" or "bass" or "other";
+
+    /// <summary>guitar/piano 只存在于 6 轨缓存。</summary>
+    internal static bool IsSixStemStem(string stem) => stem is "guitar" or "piano";
 
     /// <summary>
     /// 落盘时的源文件身份：本地曲目取 FileInfo；在线曲目是临时下载文件、没有稳定身份，返回 null（T2-7）。
@@ -734,17 +826,31 @@ internal sealed class StemSeparationService : IDisposable
     /// 4 轨是否齐全：drums/bass/other 都在，且帧数与 vocals 一致。缺一轨就返回 false，
     /// 让调用方按未命中重算（缓存里可能只有旧版写下的 2 轨）。
     /// </summary>
-    private static bool HasFourStem(string trackDirectory, int window)
+    private static bool HasFourStem(string windowDirectory, int window) =>
+        HasStemSet(windowDirectory, window, requireSix: false);
+
+    /// <summary>6 轨是否齐全：在 4 轨基础上再要求 guitar/piano 且帧数一致。</summary>
+    private static bool HasSixStem(string windowDirectory, int window) =>
+        HasStemSet(windowDirectory, window, requireSix: true);
+
+    private static bool HasStemSet(string windowDirectory, int window, bool requireSix)
     {
-        var vocalsFrames = StemsWav.ReadFrameCount(VocalsPath(trackDirectory, window));
+        var vocalsFrames = StemWav.ReadFrameCount(VocalsPath(windowDirectory, window));
         if (vocalsFrames <= 0)
         {
             return false;
         }
 
-        return StemsWav.ReadFrameCount(DrumsPath(trackDirectory, window)) == vocalsFrames
-            && StemsWav.ReadFrameCount(BassPath(trackDirectory, window)) == vocalsFrames
-            && StemsWav.ReadFrameCount(OtherPath(trackDirectory, window)) == vocalsFrames;
+        if (StemWav.ReadFrameCount(DrumsPath(windowDirectory, window)) != vocalsFrames ||
+            StemWav.ReadFrameCount(BassPath(windowDirectory, window)) != vocalsFrames ||
+            StemWav.ReadFrameCount(OtherPath(windowDirectory, window)) != vocalsFrames)
+        {
+            return false;
+        }
+
+        return !requireSix ||
+               (StemWav.ReadFrameCount(GuitarPath(windowDirectory, window)) == vocalsFrames &&
+                StemWav.ReadFrameCount(PianoPath(windowDirectory, window)) == vocalsFrames);
     }
 
     /// <summary>
@@ -778,15 +884,72 @@ internal sealed class StemSeparationService : IDisposable
     {
         path = string.Empty;
         frames = 0;
-        var metaPath = Path.Combine(trackDirectory, StemsMetaJson.FileName);
+
+        // 6s 模型写 six/；2/4 轨请求也优先从 six/ 降级取前四轨，拿不到再看根目录旧缓存。
+        if (TryFindCachedAudioIn(
+                SixStemDirectory(trackDirectory),
+                SixStemMetaFileName,
+                request,
+                stem,
+                out path,
+                out frames))
+        {
+            StemCacheLru.Touch(trackDirectory);
+            return true;
+        }
+
+        if (IsSixStemStem(stem))
+        {
+            return false;
+        }
+
+        if (TryFindCachedAudioIn(
+                trackDirectory,
+                StemsMetaJson.FileName,
+                request,
+                stem,
+                out path,
+                out frames))
+        {
+            StemCacheLru.Touch(trackDirectory);
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryFindCachedAudioIn(
+        string windowDirectory,
+        string metaFileName,
+        StemsRequest request,
+        string stem,
+        out string path,
+        out long frames)
+    {
+        path = string.Empty;
+        frames = 0;
+        var metaPath = Path.Combine(windowDirectory, metaFileName);
         if (!StemsMetaJson.TryRead(metaPath, out var meta) || meta is null || meta.SegmentMs != ModelSegmentMs)
         {
             return false;
         }
 
-        // drums/bass/other 只在 4 轨缓存里成立；meta 说是 2 轨就不算命中，
+        // drums/bass/other 要求 4 轨缓存，guitar/piano 要求 6 轨；meta 不够就不算命中，
         // 由 ResolveAudio 转成 409 busy，避免把半套文件发出去。
-        if (IsFourStemStem(stem) && meta.Stems < StemSeparationResult.StemCount)
+        var requiredStems = IsSixStemStem(stem)
+            ? StemsContract.SixStemCount
+            : IsFourStemStem(stem) ? StemsContract.FourStemCount : StemsContract.TwoStemCount;
+        if (meta.Stems < requiredStems)
+        {
+            return false;
+        }
+
+        if (IsSixStemStem(stem) && !HasSixStem(windowDirectory, request.Window))
+        {
+            return false;
+        }
+
+        if (IsFourStemStem(stem) && !HasFourStem(windowDirectory, request.Window))
         {
             return false;
         }
@@ -798,22 +961,24 @@ internal sealed class StemSeparationService : IDisposable
             return false;
         }
 
-        // drums/bass/other 走各自的 wav；其余（含未知值）仍按旧行为落到 vocals，
+        // 各轨走各自的 wav；其余（含未知值）仍按旧行为落到 vocals，
         // 参数合法性由 LocalMusicServer 在入口处校验。
         var candidate = stem switch
         {
-            "instrumental" => InstrumentalPath(trackDirectory, request.Window),
-            "drums" => DrumsPath(trackDirectory, request.Window),
-            "bass" => BassPath(trackDirectory, request.Window),
-            "other" => OtherPath(trackDirectory, request.Window),
-            _ => VocalsPath(trackDirectory, request.Window),
+            "instrumental" => InstrumentalPath(windowDirectory, request.Window),
+            "drums" => DrumsPath(windowDirectory, request.Window),
+            "bass" => BassPath(windowDirectory, request.Window),
+            "other" => OtherPath(windowDirectory, request.Window),
+            "guitar" => GuitarPath(windowDirectory, request.Window),
+            "piano" => PianoPath(windowDirectory, request.Window),
+            _ => VocalsPath(windowDirectory, request.Window),
         };
         if (!File.Exists(candidate))
         {
             return false;
         }
 
-        var count = StemsWav.ReadFrameCount(candidate);
+        var count = StemWav.ReadFrameCount(candidate);
         if (count <= 0)
         {
             return false;
@@ -826,7 +991,7 @@ internal sealed class StemSeparationService : IDisposable
         }
 
         // 模型换了但 meta 还是旧的：不能把旧模型的音轨当新结果发出去。
-        var modelPath = ResolveModelPath();
+        var modelPath = ResolveModelPath(request.SixStem || IsSixStemStem(stem));
         if (File.Exists(modelPath))
         {
             try
@@ -846,7 +1011,6 @@ internal sealed class StemSeparationService : IDisposable
 
         path = candidate;
         frames = count;
-        StemCacheLru.Touch(trackDirectory);
         return true;
     }
 
@@ -904,6 +1068,16 @@ internal sealed class StemSeparationService : IDisposable
     private static string TrackDirectory(string trackKey) =>
         Path.Combine(CacheRoot, Sha1Hex(trackKey));
 
+    /// <summary>6 轨窗口单独放 &lt;track&gt;\six\，根目录继续留给 2/4 轨旧缓存。</summary>
+    private static string SixStemDirectory(string trackDirectory) =>
+        Path.Combine(trackDirectory, SixStemDirectoryName);
+
+    internal static string WindowDirectoryFor(string trackDirectory, bool sixStem) =>
+        sixStem ? SixStemDirectory(trackDirectory) : trackDirectory;
+
+    internal static string MetaPath(string windowDirectory, bool sixStem) =>
+        Path.Combine(windowDirectory, sixStem ? SixStemMetaFileName : StemsMetaJson.FileName);
+
     private static string Sha1Hex(string value) =>
         Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 
@@ -919,7 +1093,11 @@ internal sealed class StemSeparationService : IDisposable
 
     private static string OtherPath(string directory, int window) => StemPath(directory, window, "other");
 
-    /// <summary>4 轨 stem 的落盘路径：wNNN.drums.wav / wNNN.bass.wav / wNNN.other.wav。</summary>
+    private static string GuitarPath(string directory, int window) => StemPath(directory, window, "guitar");
+
+    private static string PianoPath(string directory, int window) => StemPath(directory, window, "piano");
+
+    /// <summary>各轨的落盘路径：wNNN.drums.wav / wNNN.bass.wav / wNNN.other.wav / wNNN.guitar.wav / wNNN.piano.wav。</summary>
     private static string StemPath(string directory, int window, string stem) =>
         Path.Combine(directory, string.Create(CultureInfo.InvariantCulture, $"w{window:D3}.{stem}.wav"));
 
@@ -1200,166 +1378,6 @@ internal sealed class StemSeparationService : IDisposable
             }
 
             return frames * 2;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // WAV 读写（44.1 kHz / 16-bit / 立体声）
-    // ------------------------------------------------------------------
-
-    private static class StemsWav
-    {
-        private const int Channels = 2;
-        private const int BitsPerSample = 16;
-        private const int BytesPerFrame = Channels * BitsPerSample / 8;
-
-        /// <summary>只解析头部拿 data 帧数；不是 44.1k/16-bit/立体声就返回 0。</summary>
-        internal static long ReadFrameCount(string path)
-        {
-            try
-            {
-                using var stream = new FileStream(
-                    path,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite,
-                    64 * 1024,
-                    FileOptions.SequentialScan);
-                using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
-                if (new string(reader.ReadChars(4)) != "RIFF")
-                {
-                    return 0;
-                }
-
-                reader.ReadInt32();
-                if (new string(reader.ReadChars(4)) != "WAVE")
-                {
-                    return 0;
-                }
-
-                while (stream.Position + 8 <= stream.Length)
-                {
-                    var id = new string(reader.ReadChars(4));
-                    var size = reader.ReadInt32();
-                    if (size < 0)
-                    {
-                        return 0;
-                    }
-
-                    if (id == "fmt ")
-                    {
-                        var format = reader.ReadInt16();
-                        var channels = reader.ReadInt16();
-                        var sampleRate = reader.ReadInt32();
-                        reader.ReadInt32();
-                        reader.ReadInt16();
-                        reader.ReadInt16();
-                        if (format != 1 || channels != Channels || sampleRate != StemsContract.SampleRate)
-                        {
-                            return 0;
-                        }
-
-                        var remaining = size - 16;
-                        if (remaining > 0)
-                        {
-                            stream.Position += remaining + (size & 1);
-                        }
-                        else if ((size & 1) != 0)
-                        {
-                            stream.Position += 1;
-                        }
-                    }
-                    else if (id == "data")
-                    {
-                        return size / BytesPerFrame;
-                    }
-                    else
-                    {
-                        stream.Position += size + (size & 1);
-                    }
-                }
-
-                return 0;
-            }
-            catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException or EndOfStreamException)
-            {
-                return 0;
-            }
-        }
-
-        internal static void Write16(string path, float[] left, float[] right, int frames)
-        {
-            // 唯一临时名：多实例/同一窗口被两条 flight 同时写时，共用 path+".tmp"
-            // 会在 FileShare.None 上抛 IOException（被上层 catch 吞掉 → 缓存静默丢失），
-            // finally 里的 TryDelete 还可能删掉别人正在写的文件。
-            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (var stream = new FileStream(
-                           temp,
-                           FileMode.Create,
-                           FileAccess.Write,
-                           FileShare.None,
-                           64 * 1024,
-                           FileOptions.SequentialScan))
-                {
-                    var dataBytes = frames * BytesPerFrame;
-                    Span<byte> header = stackalloc byte[44];
-                    WriteHeader(header, dataBytes);
-                    stream.Write(header);
-
-                    var buffer = new byte[4096 * BytesPerFrame];
-                    var index = 0;
-                    while (index < frames)
-                    {
-                        var block = Math.Min(4096, frames - index);
-                        for (var i = 0; i < block; i++)
-                        {
-                            BinaryPrimitives.WriteInt16LittleEndian(
-                                buffer.AsSpan(i * BytesPerFrame),
-                                ToInt16(left[index + i]));
-                            BinaryPrimitives.WriteInt16LittleEndian(
-                                buffer.AsSpan(i * BytesPerFrame + 2),
-                                ToInt16(right[index + i]));
-                        }
-
-                        stream.Write(buffer.AsSpan(0, block * BytesPerFrame));
-                        index += block;
-                    }
-                }
-
-                File.Move(temp, path, overwrite: true);
-            }
-            finally
-            {
-                TryDelete(temp);
-            }
-        }
-
-        private static void WriteHeader(Span<byte> header, int dataBytes)
-        {
-            "RIFF"u8.CopyTo(header);
-            BinaryPrimitives.WriteInt32LittleEndian(header[4..], 36 + dataBytes);
-            "WAVEfmt "u8.CopyTo(header[8..]);
-            BinaryPrimitives.WriteInt32LittleEndian(header[16..], 16);
-            BinaryPrimitives.WriteInt16LittleEndian(header[20..], 1);
-            BinaryPrimitives.WriteInt16LittleEndian(header[22..], Channels);
-            BinaryPrimitives.WriteInt32LittleEndian(header[24..], StemsContract.SampleRate);
-            BinaryPrimitives.WriteInt32LittleEndian(
-                header[28..],
-                StemsContract.SampleRate * Channels * (BitsPerSample / 8));
-            BinaryPrimitives.WriteInt16LittleEndian(header[32..], Channels * (BitsPerSample / 8));
-            BinaryPrimitives.WriteInt16LittleEndian(header[34..], BitsPerSample);
-            "data"u8.CopyTo(header[36..]);
-            BinaryPrimitives.WriteInt32LittleEndian(header[40..], dataBytes);
-        }
-
-        private static short ToInt16(float value)
-        {
-            var scaled = value * 32768f;
-            scaled = MathF.Max(-32768f, MathF.Min(32767f, scaled));
-            return (short)MathF.Round(scaled);
         }
     }
 

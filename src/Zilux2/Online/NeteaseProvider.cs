@@ -201,6 +201,7 @@ internal sealed class NeteaseProvider : IOnlineMusicProvider
             }
 
             var artists = new List<string>();
+            var artistId = string.Empty;
             foreach (var field in new[] { "ar", "artists" })
             {
                 if (!song.TryGetProperty(field, out var artistArray) || artistArray.ValueKind != JsonValueKind.Array)
@@ -214,6 +215,12 @@ internal sealed class NeteaseProvider : IOnlineMusicProvider
                     if (name.Length > 0)
                     {
                         artists.Add(name);
+                    }
+                    if (artistId.Length == 0 && artist.TryGetProperty("id", out var artistIdElement))
+                    {
+                        artistId = artistIdElement.ValueKind == JsonValueKind.Number
+                            ? artistIdElement.GetInt64().ToString(CultureInfo.InvariantCulture)
+                            : artistIdElement.ToString();
                     }
                 }
 
@@ -265,6 +272,7 @@ internal sealed class NeteaseProvider : IOnlineMusicProvider
                 CoverKey = coverKey,
                 Playable = fee is 0 or 8,
                 Vip = fee is not (0 or 8),
+                ArtistId = artistId.Length > 0 ? artistId : null,
             });
         }
 
@@ -738,6 +746,7 @@ internal sealed class NeteaseProvider : IOnlineMusicProvider
             }
 
             var artists = new List<string>();
+            var artistId = string.Empty;
             if (song.TryGetProperty("artists", out var artistsElement) && artistsElement.ValueKind == JsonValueKind.Array)
             {
                 foreach (var artist in artistsElement.EnumerateArray())
@@ -746,6 +755,12 @@ internal sealed class NeteaseProvider : IOnlineMusicProvider
                     if (name.Length > 0)
                     {
                         artists.Add(name);
+                    }
+                    if (artistId.Length == 0 && artist.TryGetProperty("id", out var artistIdElement))
+                    {
+                        artistId = artistIdElement.ValueKind == JsonValueKind.Number
+                            ? artistIdElement.GetInt64().ToString(CultureInfo.InvariantCulture)
+                            : artistIdElement.ToString();
                     }
                 }
             }
@@ -764,6 +779,7 @@ internal sealed class NeteaseProvider : IOnlineMusicProvider
                 Title = ReadString(song, "name"),
                 Artist = string.Join(" / ", artists),
                 Album = album,
+                ArtistId = artistId.Length > 0 ? artistId : null,
                 DurationMs = song.TryGetProperty("duration", out var durationElement) && durationElement.TryGetInt64(out var duration)
                     ? duration
                     : 0,

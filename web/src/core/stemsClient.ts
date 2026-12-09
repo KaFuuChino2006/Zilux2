@@ -12,6 +12,7 @@
 import { relOf } from '../ui/local';
 import { api, onlineEndpoint, qualityForSource } from '../online/client';
 import type { OnlineTrack } from '../online/types';
+import type { SixStem } from '../audio/v3/types';
 
 /** 分离窗口长度（秒），与宿主契约 §2 一致。 */
 export const STEM_WINDOW_SEC = 30;
@@ -35,6 +36,8 @@ export interface StemsPrepareResponse {
   total?: number;
   /** 四轨残差归位前的重建误差（dBFS）；2 轨请求与旧缓存没有这个字段。 */
   reconErrorDbfs?: number;
+  /** 宿主实际返回的档位（2/4/6）；旧宿主没有这个字段。 */
+  stems?: number;
 }
 
 /** /api/stems/model 的状态体（模型随包发布时恒为 ready）。 */
@@ -49,8 +52,17 @@ export interface StemModelStatus {
   sha256?: string;
 }
 
-/** 可取的轨：2 轨模式是 vocals/instrumental；4 轨模式另有 drums/bass/other。 */
-export type StemPart = 'vocals' | 'instrumental' | 'drums' | 'bass' | 'other';
+/** 可取的轨：2 轨模式是 vocals/instrumental；4 轨模式另有 drums/bass/other；6 轨另有 guitar/piano。 */
+export type StemPart = 'vocals' | 'instrumental' | 'drums' | 'bass' | 'other' | 'guitar' | 'piano';
+
+/** 宿主支持的分离档位。 */
+export type StemCount = 2 | 4 | 6;
+
+/** 六轨固定顺序（与宿主 htdemucs_6s 输出一致）。 */
+export const SIX_STEM_PARTS = ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano'] as const;
+
+/** 六轨窗口的可取轨集合。 */
+export type SixStemPart = (typeof SIX_STEM_PARTS)[number];
 
 const SPEED_KEY = 'zilux2.stemSpeedMs';
 
@@ -89,7 +101,7 @@ export function estimateStemWaitSeconds(): number {
 
 /**
  * 确认分离模型可用：随包发布时一次 GET 就返回 ready；安装包不带模型时
- * 走 POST /api/stems/model 触发宿主下载（约 130 MB），期间按 retryAfterMs 轮询并回报进度。
+ * 走 POST /api/stems/model 触发宿主下载（约 246 MB），期间按 retryAfterMs 轮询并回报进度。
  * 返回 false 表示下载失败（调用方回退到原声并提示）。
  */
 let stemsModelReady = false;
@@ -147,15 +159,15 @@ function trackParams(track: OnlineTrack): Record<string, string> | null {
 export async function prepareStemsWindow(
   track: OnlineTrack,
   window: number,
-  options: { force?: boolean; windowSec?: number; stems?: 2 | 4 } = {},
+  options: { force?: boolean; windowSec?: number; stems?: StemCount } = {},
 ): Promise<StemsPrepareResponse> {
   const params = trackParams(track);
   if (!params) throw new Error('这首曲目缺少文件路径，无法做人声分离');
   params.window = String(Math.max(0, Math.floor(window)));
   params.windowSec = String(Math.round(options.windowSec ?? STEM_WINDOW_SEC));
   if (options.force) params.force = '1';
-  // 4 轨模式必须先声明，否则宿主只算 2 轨、随后取 drums/bass/other 会 409（v2 T2-3）。
-  if (options.stems === 4) params.stems = '4';
+  // 4/6 轨模式必须先声明，否则宿主只算 2 轨、随后取 drums/bass/other 会 409（v2 T2-3）。
+  if (options.stems === 4 || options.stems === 6) params.stems = String(options.stems);
   const windowSec = Math.round(options.windowSec ?? STEM_WINDOW_SEC);
   const response = await api<StemsPrepareResponse>('/api/stems', params, 60_000);
   // cached 命中是旧的耗时，不参与估算；只记真正算过的一次。
@@ -168,7 +180,7 @@ export async function prepareStemsWindow(
   track: OnlineTrack,
   window: number,
   part: StemPart,
-  options: { stems?: 2 | 4 } = {},
+  options: { stems?: StemCount; signal?: AbortSignal } = {},
 ): Promise<AudioBuffer> {
   const params = trackParams(track);
   if (!params) throw new Error('这首曲目缺少文件路径，无法做人声分离');
@@ -177,16 +189,26 @@ export async function prepareStemsWindow(
   // 不带这个参数时宿主会按默认窗口找文件、直接 404。
   params.windowSec = String(Math.round(STEM_WINDOW_SEC));
   params.stem = part;
-  // 4 轨模式要显式声明：宿主按 stems 决定找哪套缓存文件（v2 T2-3）。
-  if (options.stems === 4) params.stems = '4';
+  // 4/6 轨模式要显式声明：宿主按 stems 决定找哪套缓存文件（v2 T2-3）。
+  if (options.stems === 4 || options.stems === 6) params.stems = String(options.stems);
   const url = onlineEndpoint('/api/stems/audio', params);
   if (!url) throw new Error('在线源尚未就绪');
-  const response = await fetch(url, { cache: 'no-store' });
+  throwIfAborted(options.signal);
+  const response = await fetch(url, { cache: 'no-store', signal: options.signal });
   if (!response.ok) {
     throw new Error(`分离音轨未就绪（HTTP ${response.status}）`);
   }
   const bytes = await response.arrayBuffer();
+  throwIfAborted(options.signal);
   return context.decodeAudioData(bytes.slice(0));
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const error = new Error('aborted');
+    error.name = 'AbortError';
+    throw error;
+  }
 }
 
 /** 同时取一个窗口的两轨（vocals / instrumental）。 */
@@ -219,4 +241,29 @@ export async function loadStemWindowFour(
     loadStemWindow(context, track, window, 'vocals', { stems: stems === 4 ? 4 : 2 }),
   ]);
   return { drums, bass, other, vocals };
+}
+
+/**
+ * 六轨窗口：drums / bass / other / vocals / guitar / piano。
+ * 六条 WAV 并行取，任意一条失败则整窗失败（调用方负责重试/回落）。
+ */
+export async function loadStemWindowSix(
+  context: AudioContext,
+  track: OnlineTrack,
+  window: number,
+  options: { signal?: AbortSignal } = {},
+): Promise<Record<SixStem, AudioBuffer>> {
+  const buffers = await Promise.all(
+    SIX_STEM_PARTS.map((part) =>
+      loadStemWindow(context, track, window, part, { stems: 6, signal: options.signal }),
+    ),
+  );
+  return {
+    drums: buffers[0]!,
+    bass: buffers[1]!,
+    other: buffers[2]!,
+    vocals: buffers[3]!,
+    guitar: buffers[4]!,
+    piano: buffers[5]!,
+  };
 }

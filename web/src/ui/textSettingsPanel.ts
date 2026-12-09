@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
+ * 滑块范围表改编自 Folia v0.7.21 的 src/components/visualizer/lumiere/LumiereSettingsPanel.tsx。
+ * 修改：接入 Zilux2 的底部弹窗、实时预览与本地存储（2026-11-06）。
+ * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
+ */
 /**
  * 歌词「文字设置」面板：从快捷设置 → 歌词 → 文字设置（纯字档）点开。
  *

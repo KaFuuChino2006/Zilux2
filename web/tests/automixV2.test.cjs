@@ -145,6 +145,19 @@ test('低频换手中心可上移：center 生效且窗口 = [center−span, cen
   assert.ok(late.handoffStartP > base.handoffStartP, 'center 上移后换手起点必须随之推后');
 });
 
+test('distributed：低/中/高三个频段错峰进入，不再全挤在末尾', () => {
+  const mod = loadV2Plan();
+  const old = mod.buildV2Plan({ fadeMs: 16000, barMs: 2000, swapShare: 0.35, rate: 1, bEntry: false, sweep: false });
+  const next = mod.buildV2Plan({ fadeMs: 16000, barMs: 2000, swapShare: 0.35, rate: 1, bEntry: false, sweep: false, distributed: true });
+  const at = (curve, p) => mod.sampleCurve(curve, p);
+  assert.equal(at(old.b.low, 0.18), 0, '旧曲线低频 18% 还没进');
+  assert.ok(at(next.b.low, 0.18) > 0, '分布式低频 18% 已进场');
+  assert.equal(at(old.b.mid, 0.40), 0, '旧曲线中频 40% 还没进');
+  assert.ok(at(next.b.mid, 0.40) > 0, '分布式中频 40% 已垫入');
+  assert.ok(at(next.a.mid, 0.85) < 0.80, '分布式 A 中频 85% 已让位');
+  assert.ok(at(next.b.high, 0.70) > 0.10, '分布式 B 高频 70% 已进入');
+});
+
 test('低频换手起点可显式指定：handoffStartP 落在 A 末句之后，窗口按 span 往后铺', () => {
   const vocalEndP = 0.6;
   const plan = mod.buildV2Plan({

@@ -172,6 +172,12 @@ function makeCover(
   return url;
 }
 
+/** 给任意封面地址按显示宽度取缩略图（只对本机 /api/cover 生效）。 */
+export function coverAtWidth(cover: string, width: number): string {
+  if (!cover) return cover;
+  return withCoverWidth(rebindCover(cover), width);
+}
+
 /** 曲目封面（真实代理封面优先，缺省用程序化封面）。
  *  width 可选：给宿主 /api/cover 请求缩略图（32..1024），海报只显示约 150px、列表行更小，
  *  原图常见 2000~5000 像素，几百张同时驻留会把图片解码和显存拖爆。

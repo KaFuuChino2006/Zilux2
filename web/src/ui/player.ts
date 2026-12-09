@@ -9,9 +9,18 @@
  */
 
 import { onMediaControl, reportMedia, type MediaControl } from '../core/bridge';
+import {
+  subscribeAirplayCommands,
+  subscribeAirplayPlaybackState,
+  subscribeAirplayOccupancy,
+  suppressAirplayFlush,
+  type AirplayPlaybackState,
+  type AirplayRemoteCommand,
+} from '../airplay';
+import { toast } from './dom';
 import { onlineArtwork } from '../online/artwork';
 import { registerAppAudioElement } from '../core/audioOutput';
-import { fetchStreamInfo, onlineInfo, qualityForSource, streamUrl, checkLiked, addLikedTrack, removeLikedTrack, recordRecent } from '../online/client';
+import { fetchStreamInfo, onlineInfo, qualityForSource, streamUrl, checkLiked, addLikedTrack, removeLikedTrack, recordRecent, type StreamInfo } from '../online/client';
 import { analyzeTrack, cachedAnalysis, type AnalysisResult } from '../online/analysis';
 import type { OnlineTrack } from '../online/types';
 import { getSettings } from '../core/settings';
@@ -38,6 +47,7 @@ import {
   startManualCrossfade,
 } from './crossfadeDeck';
 import { fetchVocalRange } from './vocalStart';
+import { disposeV3 } from '../audio/v3/engine';
 
 export type PlayMode = 'list' | 'single' | 'shuffle';
 
@@ -144,6 +154,14 @@ export interface PlayerState {
   mode: PlayMode;
   /** 实际下发的音质标签（宿主回传，例如「无损 · FLAC 999k」），未知时为空 */
   streamQuality: string;
+  /** 当前曲目实际下发的音质原始字段（宿主回传），未知时 null */
+  streamInfo: StreamInfo | null;
+  /** 交叉淡化是否进行中：AM 的「智能过渡」要跟着它整段显示 */
+  transitioning: boolean;
+  /** 交叉淡化进度 0–1 */
+  transitionProgress: number;
+  /** 交叉淡化剩余毫秒 */
+  transitionRemainingMs: number;
 }
 
 type Listener = (state: PlayerState) => void;
@@ -382,6 +400,10 @@ let state: PlayerState = {
   liked: false,
   mode: readMode(),
   streamQuality: '',
+  streamInfo: null,
+  transitioning: false,
+  transitionProgress: 0,
+  transitionRemainingMs: 0,
 };
 
 attachAudioTap(audio);
@@ -446,7 +468,13 @@ export interface TrackEndedDetail {
 }
 
 function snapshot(): PlayerState {
-  return { ...state, queue: state.queue.slice() };
+  return {
+    ...state,
+    queue: state.queue.slice(),
+    transitioning: crossfadeIsFading(),
+    transitionProgress: crossfadeProgress(),
+    transitionRemainingMs: crossfadeRemainingMs(),
+  };
 }
 
 function emit(): void {
@@ -727,6 +755,15 @@ function silenceWatchdog(): void {
     silentStreak = 0;
     return;
   }
+  // 投送中本地输出是「故意静音」的（audioTap 的 localGain=0，声音只走 AirPlay）。
+  // 这时候 outputAnalyser 读到 0 是正常状态，不是故障：以前它会被判成「在放但没声」，
+  // 每 4×700ms 走一次自愈 → audio.load() → loadstart/seeking → FLUSH → 接收端缓冲被清空，
+  // 听感就是固定约 3 秒一次的卡顿。投送期间这里必须直接退出。
+  if (audioTapState().running) {
+    silentStreak = 0;
+    silenceHealCount = 0;
+    return;
+  }
   if (state.positionMs < 2500) {
     silentStreak = 0;
     return;
@@ -783,6 +820,9 @@ function silenceWatchdog(): void {
     kickAudioContext();
     try {
       const at = audio.currentTime;
+      // load() 会连带触发 emptied/loadstart/seeking；那三个事件是「切歌/暂停」的信号，
+      // 直接放行会把投送接收端的缓冲清空（固定几秒一次卡顿）。自愈不是用户操作，先屏蔽。
+      suppressAirplayFlush(2500);
       audio.load();
       audio.addEventListener(
         'loadedmetadata',
@@ -1171,6 +1211,9 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
   const startPositionMs = startOffsetSec > 0 ? Math.round(startOffsetSec * 1000) : 0;
   // 任何显式切歌都放弃上一首的无缝衔接计划（B 的预加载一并清掉）。
   cancelSeamless('load');
+  // V3 六轨 deck 挂在元素上：换源前先拆掉，否则旧 span 的持续 bed 会留在图里。
+  disposeV3(audio);
+  disposeV3(standby);
   // 后台切歌时上下文可能已被系统挂起：先 resume，否则新的一首「在放但没声音」。
   resumeAudioContext();
   resetBarLoop();
@@ -1187,17 +1230,17 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
     loading: true,
   });
   refreshLiked(track);
-  setState({ streamQuality: '' });
+  setState({ streamQuality: '', streamInfo: null });
   if (track.source !== 'local') {
     void fetchStreamInfo(track.source, track.id, qualityForSource(track.source))
       .then((info) => {
         if (state.track?.id !== track.id) return;
         const parts = [info.quality, info.format ? info.format.toUpperCase() : ''];
         if (info.bitrate >= 1000) parts.push(`${Math.round(info.bitrate / 1000)}k`);
-        setState({ streamQuality: parts.filter(Boolean).join(' · ') });
+        setState({ streamQuality: parts.filter(Boolean).join(' · '), streamInfo: info });
       })
       .catch(() => {
-        if (state.track?.id === track.id) setState({ streamQuality: '' });
+        if (state.track?.id === track.id) setState({ streamQuality: '', streamInfo: null });
       });
   }
 
@@ -1603,11 +1646,22 @@ export function toggle(): void {
       return;
     }
     void startPlayback();
-  } else if (pauseFadePending) {
+  } else if (pauseFadePending && fadeRaf) {
     // 正在暂停淡出：按播放应撤销淡出直接恢复，而不是再排一次暂停（否则淡出结束后会被再按一次）。
     void startPlayback();
   } else {
     pausePlayback();
+    // 兜底：淡出链被取消/卡住时 1.5s 内强制落暂停，避免按钮看起来失灵。
+    const token = fadeToken;
+    window.setTimeout(() => {
+      if (token !== fadeToken) return;
+      if (!pauseFadePending) return;
+      pauseFadePending = false;
+      audio.pause();
+      fadeScale = 1;
+      applyPlaybackVolume(true);
+      setState({ playing: false });
+    }, 600);
   }
 }
 
@@ -2330,6 +2384,9 @@ function planSingleLoop(current: OnlineTrack, token: number): void {
  * Web Audio 图已建立时改走图内增益淡化（引擎会把两个 deck 接图）。
  */
 function prepareSeamlessNext(): void {
+  // 正在淡化时不允许重排：音量/设置等任何路径的「重新准备」都不能替换当前计划，
+  // 否则会 cancelCrossfade('replace')，A 被拉回原地、过渡中断。
+  if (crossfadeIsFading()) return;
   seamlessToken += 1;
   const token = seamlessToken;
   // 上一份计划作废（引擎内部会恢复 A 音量、暂停 B）；若界面已在过渡中切到 B，先退回 A。
@@ -2517,17 +2574,17 @@ function commitSeamless(
     loading: false,
   });
   refreshLiked(track);
-  setState({ streamQuality: '' });
+  setState({ streamQuality: '', streamInfo: null });
   if (track.source !== 'local') {
     void fetchStreamInfo(track.source, track.id, qualityForSource(track.source))
       .then((info) => {
         if (state.track !== track) return;
         const parts = [info.quality, info.format ? info.format.toUpperCase() : ''];
         if (info.bitrate >= 1000) parts.push(`${Math.round(info.bitrate / 1000)}k`);
-        setState({ streamQuality: parts.filter(Boolean).join(' · ') });
+        setState({ streamQuality: parts.filter(Boolean).join(' · '), streamInfo: info });
       })
       .catch(() => {
-        if (state.track === track) setState({ streamQuality: '' });
+        if (state.track === track) setState({ streamQuality: '', streamInfo: null });
       });
   }
   attachAudioTap(audio);
@@ -2629,6 +2686,110 @@ onMediaControl((control: MediaControl) => {
       if (typeof control.positionMs === 'number') seek(control.positionMs);
       break;
   }
+});
+
+/* AirPlay 接收端反控（Siri / iPhone 遥控器）：命令由接收端经 UDP 控制通道回传，
+ * 宿主转发成 event 'airplayCommand'，这里按系统媒体键同一套语义执行。 */
+const REMOTE_SEEK_STEP_MS = 10_000;
+const REMOTE_STATE_DRIFT_MS = 8_000;
+const REMOTE_STATE_COOLDOWN_MS = 20_000;
+
+/** 接收端的 shuffle/repeat 只有「切一下」的语义：把播放模式转到目标态（三档循环，最多转三圈）。 */
+function cycleModeUntil(target: PlayMode): void {
+  for (let step = 0; step < 3 && state.mode !== target; step += 1) cycleMode();
+}
+
+subscribeAirplayCommands((command: AirplayRemoteCommand) => {
+  switch (command.kind) {
+    case 'Play':
+      if (audio.paused) toggle();
+      break;
+    case 'Pause':
+      if (!audio.paused) toggle();
+      break;
+    case 'Toggle':
+      toggle();
+      break;
+    case 'Stop':
+      stop();
+      break;
+    case 'NextItem':
+      next();
+      break;
+    case 'PreviousItem':
+      prev();
+      break;
+    case 'SetVolume':
+      if (command.volume !== null) setVolume(command.volume / 100);
+      break;
+    case 'Seek':
+      if (command.positionMs !== null) seek(command.positionMs);
+      break;
+    case 'FastForward':
+      seek(state.positionMs + REMOTE_SEEK_STEP_MS);
+      break;
+    case 'Rewind':
+      seek(Math.max(0, state.positionMs - REMOTE_SEEK_STEP_MS));
+      break;
+    case 'Shuffle':
+      cycleModeUntil('shuffle');
+      break;
+    case 'Repeat':
+      cycleModeUntil(state.mode === 'single' ? 'list' : 'single');
+      break;
+    case 'QueueItem':
+      if (command.queueIndex !== null && command.queueIndex < state.queue.length) playAt(command.queueIndex);
+      break;
+    default:
+      break;
+  }
+});
+
+/* 接收端回读的播放状态（updateInfo）：只做两件事 —— 播放态对账和大幅进度纠偏。
+ * 进度纠偏设了 8 秒阈值 + 20 秒冷却，避免接收端每秒上报时把本机 seek 打散。 */
+let lastRemoteStateSync = 0;
+let remotePausedStreak = 0;
+subscribeAirplayPlaybackState((remote: AirplayPlaybackState) => {
+  if (!state.track) return;
+
+  if (remote.playing === false && !audio.paused) {
+    remotePausedStreak += 1;
+    if (remotePausedStreak >= 2) {
+      remotePausedStreak = 0;
+      pausePlayback();
+      toast('接收端已暂停，本机同步暂停', 'info');
+    }
+    return;
+  }
+  remotePausedStreak = 0;
+
+  if (audio.paused || remote.positionMs === null) return;
+  if (Math.abs(remote.positionMs - state.positionMs) < REMOTE_STATE_DRIFT_MS) return;
+  const now = Date.now();
+  if (now - lastRemoteStateSync < REMOTE_STATE_COOLDOWN_MS) return;
+  lastRemoteStateSync = now;
+  seek(remote.positionMs);
+});
+
+/* AirPlay 打断：手机接力 / Siri 换内容会把接收端抢走，宿主这时会暂停并后台重试。
+ * 这里同步停下本机播放，等接收端空出来（宿主重连成功）再接着播。 */
+let resumeAfterOccupancy = false;
+subscribeAirplayOccupancy((occupied: boolean) => {
+  if (occupied) {
+    resumeAfterOccupancy = !audio.paused;
+    if (!audio.paused) pausePlayback();
+    toast('接收端被其它设备占用，暂停等待恢复', 'info');
+    return;
+  }
+
+  if (resumeAfterOccupancy && audio.paused && state.track) {
+    resumeAfterOccupancy = false;
+    toggle();
+    toast('接收端已恢复，继续投送', 'info');
+    return;
+  }
+
+  resumeAfterOccupancy = false;
 });
 
 /* 退出前把最后状态落盘 */

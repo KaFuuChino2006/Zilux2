@@ -38,7 +38,60 @@ export type AirplayErrorCode =
   | 'busy'
   | 'network'
   | 'capture'
+  | 'occupied'
   | 'internal';
+
+/** 宿主按 Bonjour 的 am/model 归类后的设备类型；UI 用它选图标。 */
+export type AirplayDeviceKind = 'homepod' | 'homepod-mini' | 'mac' | 'appletv' | 'speaker' | 'unknown';
+
+/** 投送音源：本软件音频（默认）/ 整台电脑 / 单个 App。 */
+export type AirplayCaptureMode = 'app' | 'system' | 'process';
+
+/** 可以被单独投送的 App（宿主枚举当前有音频会话的进程）。 */
+export interface AirplayAudioApp {
+  processId: number;
+  name: string;
+  /** 可执行文件路径；宿主拿不到时为空串。 */
+  path: string;
+  /** 是否为 Zilux2 自己（选它等于投送软件内音频）。 */
+  isSelf: boolean;
+  /** 进程图标的 PNG data URL；宿主取不到时为空串（UI 回落到通用图标）。 */
+  icon: string;
+}
+
+/** 接收端发来的遥控命令（Siri / 手机遥控）。 */
+export interface AirplayRemoteCommand {
+  kind:
+    | 'Play'
+    | 'Pause'
+    | 'Stop'
+    | 'NextItem'
+    | 'PreviousItem'
+    | 'SetVolume'
+    | 'Toggle'
+    | 'Seek'
+    | 'FastForward'
+    | 'Rewind'
+    | 'Shuffle'
+    | 'Repeat'
+    | 'QueueItem'
+    | 'Unknown';
+  /** 宿主看到的原始命令名，排障用。 */
+  command: string;
+  /** kind === 'SetVolume' 时为 0–100。 */
+  volume: number | null;
+  /** 命令的目标位置（毫秒）：Seek 时是目标，其它命令上出现时只是顺带带过来的进度。 */
+  positionMs: number | null;
+  /** kind === 'QueueItem' 时为播放队列下标。 */
+  queueIndex: number | null;
+}
+
+/** 接收端回读的播放状态（updateInfo）；只用于校准进度/播放态，不是命令。 */
+export interface AirplayPlaybackState {
+  playing: boolean | null;
+  positionMs: number | null;
+  type: string;
+}
 
 export interface AirplayDevice {
   id: string;
@@ -47,6 +100,12 @@ export interface AirplayDevice {
   host: string;
   /** 设备型号，如 AudioAccessory5,1；宿主可能给空串。 */
   model: string;
+  /** 友好型号名（Bonjour 的 am）；宿主可能给空串。 */
+  modelName: string;
+  /** 设备类型，决定设备行图标；宿主没给时按 unknown 处理。 */
+  kind: AirplayDeviceKind;
+  /** 立体声/分组 id（gid）；同组两台共享同一个值，非分组设备为 null。 */
+  groupId: string | null;
   requiresPassword: boolean;
   airPlay2: boolean;
 }
@@ -79,6 +138,12 @@ export interface AirplaySnapshot {
   pinMessage: string | null;
   /** 已回传配对码、正在等 Mac 确认（用户不应重复提交；宿主重新要码时会复位）。 */
   pinSubmitted: boolean;
+  /** 宿主连接队列里的设备 id（等前一台握手完成，连上后自动出队）。 */
+  queuedIds: readonly string[];
+  /** 当前投送音源。 */
+  captureMode: AirplayCaptureMode;
+  /** 音源为单个进程时的进程 id；0 表示没选。 */
+  captureProcessId: number;
 }
 
 /** 单台接收端的连接诊断（契约 §12.5，event 'airplayStats' 的 receivers[]）。 */
@@ -170,6 +235,7 @@ export const AIRPLAY_ERROR_LABEL: Record<AirplayErrorCode, string> = {
   busy: '设备正忙，稍后再试',
   network: '网络异常，连不上设备',
   capture: '音频采集失败，正在重试',
+  occupied: '接收端被其它设备占用，等待恢复…',
   internal: '宿主内部错误',
 };
 
@@ -187,6 +253,9 @@ function emptySnapshot(): AirplaySnapshot {
     pinDeviceId: null,
     pinMessage: null,
     pinSubmitted: false,
+    queuedIds: [],
+    captureMode: 'app',
+    captureProcessId: 0,
   };
 }
 
@@ -194,6 +263,11 @@ let snapshot: AirplaySnapshot = emptySnapshot();
 const listeners = new Set<(snapshot: AirplaySnapshot) => void>();
 const statsListeners = new Set<(stats: AirplayStats) => void>();
 let latestStats: AirplayStats | null = null;
+const audioAppListeners = new Set<(apps: readonly AirplayAudioApp[]) => void>();
+const commandListeners = new Set<(command: AirplayRemoteCommand) => void>();
+const stateListeners = new Set<(state: AirplayPlaybackState) => void>();
+/** 占用状态订阅：true=接收端被别人抢走（我们暂停等待），false=空出来了（自动续播）。 */
+const occupancyListeners = new Set<(occupied: boolean) => void>();
 let listening = false;
 /**
  * 页面卸载/路由销毁后置 true：bridge.onMessage 没有 remove API，无法真正摘掉监听，
@@ -262,9 +336,105 @@ function parseDevice(raw: unknown): AirplayDevice | null {
     name: readText(raw.name, MAX_NAME_LENGTH) || id,
     host: readText(raw.host, 64),
     model: readText(raw.model, 64),
+    modelName: readText(raw.modelName, 64),
+    kind: parseDeviceKind(raw.kind),
+    groupId: readText(raw.groupId, 128) || null,
     requiresPassword: raw.requiresPassword === true,
     airPlay2: raw.airPlay2 === true,
   };
+}
+
+const DEVICE_KINDS: readonly AirplayDeviceKind[] = [
+  'homepod',
+  'homepod-mini',
+  'mac',
+  'appletv',
+  'speaker',
+  'unknown',
+];
+
+function parseDeviceKind(raw: unknown): AirplayDeviceKind {
+  return typeof raw === 'string' && (DEVICE_KINDS as readonly string[]).includes(raw)
+    ? (raw as AirplayDeviceKind)
+    : 'unknown';
+}
+
+function parseCaptureMode(raw: unknown): AirplayCaptureMode | null {
+  return raw === 'app' || raw === 'system' || raw === 'process' ? raw : null;
+}
+
+function parseAudioApps(raw: unknown): AirplayAudioApp[] {
+  if (!Array.isArray(raw)) return [];
+  const apps: AirplayAudioApp[] = [];
+  const seen = new Set<number>();
+  for (const item of raw) {
+    if (apps.length >= 64) break;
+    if (!isRecord(item)) continue;
+    const processId = typeof item.processId === 'number' ? Math.round(item.processId) : 0;
+    if (processId <= 0 || seen.has(processId)) continue;
+    seen.add(processId);
+    apps.push({
+      processId,
+      name: readText(item.name, 120) || `PID ${processId}`,
+      path: readText(item.path, 260),
+      isSelf: item.isSelf === true,
+      icon: readText(item.icon, 400_000),
+    });
+  }
+  return apps;
+}
+
+const REMOTE_COMMAND_KINDS = [
+  'Play',
+  'Pause',
+  'Stop',
+  'NextItem',
+  'PreviousItem',
+  'SetVolume',
+  'Toggle',
+  'Seek',
+  'FastForward',
+  'Rewind',
+  'Shuffle',
+  'Repeat',
+  'QueueItem',
+  'Unknown',
+] as const;
+
+function parsePlaybackState(raw: unknown): AirplayPlaybackState | null {
+  if (!isRecord(raw)) return null;
+  const playing = typeof raw.playing === 'boolean' ? raw.playing : null;
+  const positionMs = readMillis(raw.positionMs);
+  if (playing === null && positionMs === null) return null;
+  return { playing, positionMs, type: readText(raw.type, 64) };
+}
+
+function parseRemoteCommand(raw: unknown): AirplayRemoteCommand | null {
+  if (!isRecord(raw)) return null;
+  const kind =
+    typeof raw.kind === 'string' &&
+    (REMOTE_COMMAND_KINDS as readonly string[]).includes(raw.kind)
+      ? (raw.kind as AirplayRemoteCommand['kind'])
+      : 'Unknown';
+  return {
+    kind,
+    command: readText(raw.command, 64),
+    volume: readPercent(raw.volume),
+    positionMs: readMillis(raw.positionMs),
+    queueIndex: readQueueIndex(raw.queueIndex),
+  };
+}
+
+function readMillis(value: unknown): number | null {
+  const number = typeof value === 'number' ? value : Number.NaN;
+  if (!Number.isFinite(number) || number < 0) return null;
+  return Math.min(number, 24 * 3600 * 1000);
+}
+
+function readQueueIndex(value: unknown): number | null {
+  const number = typeof value === 'number' ? value : Number.NaN;
+  if (!Number.isFinite(number) || number < 0) return null;
+  return Math.floor(number);
 }
 
 function parseDevices(raw: unknown): AirplayDevice[] {
@@ -393,6 +563,55 @@ function onHostMessage(message: HostMessage): void {
     if (stats) emitStats(stats);
     return;
   }
+  if (message.event === 'audioApps') {
+    if (audioAppListeners.size === 0) return;
+    const payload = message.payload;
+    const apps = isRecord(payload) ? parseAudioApps(payload.apps) : [];
+    audioAppListeners.forEach((listener) => {
+      try {
+        listener(apps);
+      } catch (error) {
+        console.warn('[airplay] 音源列表订阅回调抛错', error);
+      }
+    });
+    return;
+  }
+  if (message.event === 'airplayCommand') {
+    const command = parseRemoteCommand(message.payload);
+    if (!command) return;
+    commandListeners.forEach((listener) => {
+      try {
+        listener(command);
+      } catch (error) {
+        console.warn('[airplay] 遥控命令订阅回调抛错', error);
+      }
+    });
+    return;
+  }
+  if (message.event === 'airplayPlaybackState') {
+    const state = parsePlaybackState(message.payload);
+    if (!state) return;
+    stateListeners.forEach((listener) => {
+      try {
+        listener(state);
+      } catch (error) {
+        console.warn('[airplay] 播放状态订阅回调抛错', error);
+      }
+    });
+    return;
+  }
+  if (message.event === 'airplayOccupancy') {
+    const payload = message.payload;
+    const occupied = isRecord(payload) && payload.occupied === true;
+    occupancyListeners.forEach((listener) => {
+      try {
+        listener(occupied);
+      } catch (error) {
+        console.warn('[airplay] 占用订阅回调抛错', error);
+      }
+    });
+    return;
+  }
   if (message.event !== 'airplay') return;
   const payload = message.payload;
   if (!isRecord(payload)) return;
@@ -422,6 +641,18 @@ function onHostMessage(message: HostMessage): void {
     actives = snapshot.actives;
   }
   const active = actives[0] ?? null;
+
+  // 宿主队列（一次只握一台手，其余排队；连上后宿主自动接力并回推新的队列）
+  const activeIds = new Set(actives.map((entry) => entry.id));
+  const queuedIds = state === 'idle'
+    ? []
+    : payload.queuedDeviceIds === undefined
+      ? snapshot.queuedIds.filter((id) => !activeIds.has(id))
+      : Array.isArray(payload.queuedDeviceIds)
+        ? payload.queuedDeviceIds
+          .filter((value): value is string => typeof value === 'string' && value.length > 0)
+          .filter((id) => !activeIds.has(id))
+        : [];
 
   // 宿主在 second device / transient failure 时会保持 state='streaming' 但带 code/error
   // （见 AirPlayService.SetTransientError）；只解析 error 态会把这些失败完全丢掉。
@@ -467,6 +698,14 @@ function onHostMessage(message: HostMessage): void {
     pinDeviceId,
     pinMessage,
     pinSubmitted: samePinRequest ? snapshot.pinSubmitted : false,
+    queuedIds,
+    captureMode: parseCaptureMode(payload.captureMode) ?? snapshot.captureMode,
+    captureProcessId:
+      typeof payload.captureProcessId === 'number' && payload.captureProcessId >= 0
+        ? Math.round(payload.captureProcessId)
+        : snapshot.captureMode === 'process'
+          ? snapshot.captureProcessId
+          : 0,
   });
 
   // 只有目标设备真正连上（出现在 actives）、或明确失败/空闲时才解锁。
@@ -561,8 +800,19 @@ export function stopAirplayScan(): boolean {
 
 const FLUSH_THROTTLE_MS = 250;
 let lastFlushAt = 0;
+/**
+ * 内部重载屏蔽窗。播放器为了救回卡住的输出会 `audio.load()`（player.ts 的静音自愈），
+ * 那会连带触发 emptied / loadstart / seeking，若照常发 FLUSH，接收端已经排好的缓冲会被
+ * 整段清空 —— 听感就是「固定几秒一次断音」。这类内部重载不许打扰投送端。
+ */
+let flushSuppressedUntil = 0;
 /** 媒体元素 → 已绑定的事件处理函数；dispose 时需要逐个 removeEventListener（P2-88）。 */
 const mediaFlushHandlers = new Map<HTMLAudioElement, Array<[string, () => boolean]>>();
+
+/** 屏蔽接下来 ms 毫秒内由媒体事件触发的 FLUSH（用于播放器自身的兜底重载）。 */
+export function suppressAirplayFlush(ms = 2000): void {
+  flushSuppressedUntil = Date.now() + Math.max(0, ms);
+}
 
 /**
  * 让接收端丢弃已排队的音频：暂停/seek/切歌后旧缓冲仍会继续播放
@@ -571,6 +821,7 @@ const mediaFlushHandlers = new Map<HTMLAudioElement, Array<[string, () => boolea
 export function flushAirplay(reason = 'media'): boolean {
   if (!hostAvailable()) return false;
   const now = Date.now();
+  if (now < flushSuppressedUntil) return false;
   if (now - lastFlushAt < FLUSH_THROTTLE_MS) return false;
   lastFlushAt = now;
   return send('flush', { reason });
@@ -642,18 +893,25 @@ function armConnectGuard(deviceId: string): void {
 /**
  * 连接设备；可选密码（requiresPassword 的设备首次不带密码会收到 passwordRequired）。
  *
- * 单台握手：已有设备在连接中时直接返回 false（UI 会把其它设备的按钮置灰），
- * 等宿主推送 streaming（设备进入 actives）后再允许连下一台——宿主会取消并发的握手。
+ * 单台握手：已有设备在连接中时不再拒绝，而是交给宿主连接队列（一次握一台手，连上后
+ * 自动接力下一台），页面把它显示成「排队中」，所以可以连续点选多台设备。
  */
 export function connectAirplay(deviceId: string, password?: string): boolean {
   ensureListening();
   const id = typeof deviceId === 'string' ? deviceId.trim() : '';
   if (!id || !hostAvailable()) return false;
   if (snapshot.actives.some((entry) => entry.id === id)) return true;
-  if (snapshot.state === 'connecting') return false;
+  const alreadyQueued = snapshot.queuedIds.includes(id);
+  const alreadyTarget = snapshot.state === 'connecting' && snapshot.targetDeviceId === id;
+  if (alreadyQueued || alreadyTarget) return true;
   const extra: Record<string, unknown> = { deviceId: id };
   if (typeof password === 'string' && password.length > 0) extra.password = password;
   if (!send('connect', extra)) return false;
+  if (snapshot.state === 'connecting') {
+    // 一次只握一台手：宿主会把这台排进队列，前一台连上后自动接力，页面先本地标成「排队中」。
+    commit({ queuedIds: [...snapshot.queuedIds, id] });
+    return true;
+  }
   commit({
     state: 'connecting',
     code: null,
@@ -664,6 +922,7 @@ export function connectAirplay(deviceId: string, password?: string): boolean {
     pinMessage: null,
     pinSubmitted: false,
     targetDeviceId: id,
+    queuedIds: snapshot.queuedIds.filter((queued) => queued !== id),
   });
   armConnectGuard(id);
   return true;
@@ -903,8 +1162,8 @@ export function resetAirplayState(): void {
  * 每次启动/改动都下发给宿主；宿主在「下一次建立连接」时使用，正在投送的会话不变。
  */
 const LATENCY_KEY = 'zilux2.airplayLatencyMs';
-/** 与宿主默认值一致：300ms 能吸收 WiFi 抖动（120ms 会偶发爆音）。 */
-const LATENCY_DEFAULT_MS = 300;
+/** 与宿主默认值一致：120ms 是实时档（airflash 的 realtime profile 也是这个数）。 */
+const LATENCY_DEFAULT_MS = 120;
 /** AP2 SETUP 允许的范围（宿主侧同样钳制 100–600ms）。 */
 export const AIRPLAY_LATENCY_MIN = 100;
 export const AIRPLAY_LATENCY_MAX = 600;
@@ -961,11 +1220,11 @@ export function syncAirplayLatency(): void {
  * 数值同样存 localStorage，面板打开时重新下发。
  */
 const BUFFER_KEY = 'zilux2.airplayBufferMs';
-export const AIRPLAY_BUFFER_MIN = 40;
+export const AIRPLAY_BUFFER_MIN = 30;
 export const AIRPLAY_BUFFER_MAX = 400;
 export const AIRPLAY_BUFFER_STEP = 20;
-/** 与宿主 AirPlayStreamer.DefaultBufferTargetMilliseconds 一致。 */
-export const AIRPLAY_BUFFER_DEFAULT = 200;
+/** 与宿主 AirPlayStreamer.DefaultBufferTargetMilliseconds 一致：实时档从 60ms 起步。 */
+export const AIRPLAY_BUFFER_DEFAULT = 60;
 
 function clampBuffer(milliseconds: number): number {
   if (!Number.isFinite(milliseconds)) return AIRPLAY_BUFFER_DEFAULT;
@@ -978,18 +1237,7 @@ export function airplayBufferTargetMs(): number {
   try {
     const raw = localStorage.getItem(BUFFER_KEY);
     if (!raw) return AIRPLAY_BUFFER_DEFAULT;
-    const value = clampBuffer(Number(raw));
-    // 160 ms 以下的存量值是旧版默认，页面的取流是成批到达的（实测间隔可达 240 ms），
-    // 那个水位必然把环抽空、听成每两三秒一顿；迁到新默认，用户想更跟手可以手动拉回来。
-    if (value < 160) {
-      try {
-        localStorage.setItem(BUFFER_KEY, String(AIRPLAY_BUFFER_DEFAULT));
-      } catch {
-        // 忽略存储失败
-      }
-      return AIRPLAY_BUFFER_DEFAULT;
-    }
-    return value;
+    return clampBuffer(Number(raw));
   } catch {
     return AIRPLAY_BUFFER_DEFAULT;
   }
@@ -1055,7 +1303,101 @@ export function syncAirplayAutoBuffer(): void {
   send('autoBuffer', { enabled: airplayAutoBuffer() });
 }
 
+// ── 一次性迁移到实时档 ─────────────────────────────────────────────────────────────────
+/**
+ * 旧档位是 300ms 接收端缓冲 + 200ms 本机缓冲（端到端约 500ms），而且拖过缓冲滑杆会把自适应关掉，
+ * 于是水位永远停在 200 不再跟随实测抖动。实时档是 120ms + 60ms 起步、自适应打开（宿主按 underrun
+ * 自己抬水位）。迁移只做一次：之后用户改的数字一律以他的为准，不再覆盖。
+ */
+const REALTIME_MIGRATION_KEY = 'zilux2.airplayRealtimeProfile.v1';
+
+function migrateToRealtimeProfile(): void {
+  try {
+    if (localStorage.getItem(REALTIME_MIGRATION_KEY)) return;
+    localStorage.setItem(LATENCY_KEY, String(LATENCY_DEFAULT_MS));
+    localStorage.setItem(BUFFER_KEY, String(AIRPLAY_BUFFER_DEFAULT));
+    localStorage.setItem(AUTO_BUFFER_KEY, '1');
+    localStorage.setItem(REALTIME_MIGRATION_KEY, '1');
+  } catch {
+    // 隐私模式/配额满：本次会话直接用默认值
+  }
+}
+
+migrateToRealtimeProfile();
+
 /** AirPlay/RAOP 投送单例：UI 与宿主之间的唯一入口。 */
+/**
+ * 切换投送音源：'app' = 本软件音频，'system' = 整台电脑，'process' = 指定进程。
+ * 音源在宿主起流时绑定，所以正在投送时宿主会把受影响的接收端重连一次（会有一拍静音）。
+ */
+export function setAirplayCaptureSource(mode: AirplayCaptureMode, processId = 0): boolean {
+  const normalized = mode === 'process' ? Math.max(0, Math.round(processId)) : 0;
+  if (!hostAvailable()) {
+    commit({ captureMode: mode, captureProcessId: normalized });
+    return false;
+  }
+
+  const ok = send('captureSource', { mode, processId: normalized });
+  if (ok) {
+    commit({ captureMode: mode, captureProcessId: normalized });
+  }
+  return ok;
+}
+
+/** 拉取「可以被单独投送的 App」列表；结果走 subscribeAirplayAudioApps。 */
+export function listAirplayAudioApps(): boolean {
+  if (!hostAvailable()) return false;
+  ensureListening();
+  return send('listAudioApps');
+}
+
+/** 订阅可投送的 App 列表（event 'audioApps'）。 */
+export function subscribeAirplayAudioApps(
+  listener: (apps: readonly AirplayAudioApp[]) => void,
+): () => void {
+  subscriptionDisposed = false;
+  ensureListening();
+  audioAppListeners.add(listener);
+  return () => {
+    audioAppListeners.delete(listener);
+  };
+}
+
+/** 订阅接收端发来的遥控命令（Siri / 手机遥控，event 'airplayCommand'）。 */
+export function subscribeAirplayOccupancy(
+  listener: (occupied: boolean) => void,
+): () => void {
+  subscriptionDisposed = false;
+  ensureListening();
+  occupancyListeners.add(listener);
+  return () => {
+    occupancyListeners.delete(listener);
+  };
+}
+
+export function subscribeAirplayCommands(
+  listener: (command: AirplayRemoteCommand) => void,
+): () => void {
+  subscriptionDisposed = false;
+  ensureListening();
+  commandListeners.add(listener);
+  return () => {
+    commandListeners.delete(listener);
+  };
+}
+
+/** 订阅接收端回读的播放状态（event 'airplayPlaybackState'）。 */
+export function subscribeAirplayPlaybackState(
+  listener: (state: AirplayPlaybackState) => void,
+): () => void {
+  subscriptionDisposed = false;
+  ensureListening();
+  stateListeners.add(listener);
+  return () => {
+    stateListeners.delete(listener);
+  };
+}
+
 export const airplay = {
   hostAvailable,
   subscribe: subscribeAirplay,
@@ -1078,6 +1420,12 @@ export const airplay = {
   autoBuffer: airplayAutoBuffer,
   setAutoBuffer: setAirplayAutoBuffer,
   syncAutoBuffer: syncAirplayAutoBuffer,
+  setCaptureSource: setAirplayCaptureSource,
+  listAudioApps: listAirplayAudioApps,
+  subscribeAudioApps: subscribeAirplayAudioApps,
+  subscribeCommands: subscribeAirplayCommands,
+  subscribePlaybackState: subscribeAirplayPlaybackState,
+  subscribeOccupancy: subscribeAirplayOccupancy,
   subscribeStats: subscribeAirplayStats,
   requestStats: requestAirplayStats,
   reset: resetAirplayState,

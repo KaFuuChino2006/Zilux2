@@ -600,6 +600,7 @@ internal sealed class QqProvider : IOnlineMusicProvider
             Mid = song.Mid,
             Title = song.Title,
             Artist = song.Artist,
+            ArtistId = song.ArtistMid.Length > 0 ? song.ArtistMid : null,
             Album = song.Album,
             DurationMs = song.IntervalSeconds * 1000,
             Playable = song.PayPlay == 0,
@@ -994,6 +995,7 @@ internal sealed class QqProvider : IOnlineMusicProvider
             var title = FirstNonEmpty(ReadString(item, "name"), ReadString(item, "songname"));
 
             var artists = new List<string>();
+            var artistId = string.Empty;
             if (item.TryGetProperty("singer", out var singerElement) && singerElement.ValueKind == JsonValueKind.Array)
             {
                 foreach (var singer in singerElement.EnumerateArray())
@@ -1002,6 +1004,10 @@ internal sealed class QqProvider : IOnlineMusicProvider
                     if (name.Length > 0)
                     {
                         artists.Add(name);
+                    }
+                    if (artistId.Length == 0)
+                    {
+                        artistId = FirstNonEmpty(ReadString(singer, "mid"), ReadString(singer, "id"));
                     }
                 }
             }
@@ -1048,6 +1054,7 @@ internal sealed class QqProvider : IOnlineMusicProvider
                 Playable = payPlay == 0,
                 Vip = payPlay != 0,
                 CoverKey = coverKey.Length > 0 ? coverKey : null,
+                ArtistId = artistId.Length > 0 ? artistId : null,
             });
         }
 

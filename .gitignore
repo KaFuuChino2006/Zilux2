@@ -19,6 +19,10 @@ dist/
 *.log
 .tmp/
 
+# 性能审计产物（截图、逐次测量结果）
+tools/perf/out/
+tools/perf/shots/
+
 # 本机工具链 / WebView2 临时 profile（体积大且与代码无关）
 .tmp-edge/
 aurora-toolchainclihome/

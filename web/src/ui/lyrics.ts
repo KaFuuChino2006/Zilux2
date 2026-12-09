@@ -34,6 +34,7 @@ import { createFlowStage, type FlowStage } from './flow';
 import { perfEvent, perfMark, perfOn } from './perfProbe';
 import { createPoemStage, type PoemStage } from './poem';
 import { createPressureStage, type PressureStage } from './pressure';
+import { AmStage } from './amStage';
 import type { Theme } from './lumiere-folia/types';
 import type { LyricTextSettings } from './lumiereSettings';
 import { LYRIC_STYLES, lyricStyle, lyricStyleNeedsCharTiming, onLyricStyle, reloadLyricStyle } from './lyricStyle';
@@ -1446,6 +1447,8 @@ export class LyricsView {
   private textBetaStage: LumiereStage | null = null;
   private poemStage: PoemStage | null = null;
   private pressureStage: PressureStage | null = null;
+  /** 播放效果（AM 样式）：独立 DOM 舞台，左侧大封面 + 右侧弹簧歌词列。 */
+  private amStage: AmStage | null = null;
   /** 进页时等画布第一次出像的监听（见 watchStagePaint）。 */
   private stageObserver: MutationObserver | null = null;
   /** 已出像但 is-covered 还没挂上时，撤「准备中」的短计时器。 */
@@ -2173,6 +2176,7 @@ export class LyricsView {
     }
     const mode = lumiereMode();
     const textOn = mode === 'text';
+    const amOn = mode === 'am';
     const roomOn = mode === 'room';
     const vinylOn = mode === 'vinyl';
     const flowOn = (mode === 'flow' || mode === 'overlap' || mode === 'wenflash');
@@ -2181,13 +2185,13 @@ export class LyricsView {
     const textbetaOn = mode === 'textbeta';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn;
+    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || amOn;
     // 纯字 / 房间 / 唱片都由 canvas 画歌词，DOM 歌词与封面栏让位；什么时候藏由 CSS 的 is-painted 门槛决定，
     // 画布还没出像时默认歌词页仍然可见，不会闪灰。
     // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
     // 其它舞台等切到该模式时再补建，下面所有使用处都有 null 守卫。
     let createdStage = false;
-    if (anyOn && !this.lumiereText) {
+    if (textOn && !this.lumiereText) {
       const stage = createLumiereStage({ textOnly: true });
       this.mountStage(stage.root);
       this.lumiereText = stage;
@@ -2242,6 +2246,12 @@ export class LyricsView {
       this.pressureStage = stage;
       createdStage = true;
     }
+    if (amOn && !this.amStage) {
+      const stage = new AmStage();
+      this.mountStage(stage.root);
+      this.amStage = stage;
+      createdStage = true;
+    }
     // 新补建的舞台需要继承当前主题 / 调色板；纯字舞台创建时也要走一次。
     if (createdStage) this.applyLumiereTheme();
     this.root.classList.toggle('is-lumiere', anyOn);
@@ -2257,6 +2267,7 @@ export class LyricsView {
     this.root.classList.toggle('is-overlap', mode === 'overlap' || mode === 'wenflash');
     this.root.classList.toggle('is-poem', poemOn);
     this.root.classList.toggle('is-pressure', pressureOn);
+    this.root.classList.toggle('is-am', amOn);
     // 进页暗场里那句「… · 准备中」按当前播放效果写：canvas 舞台全走 is-lumiere-text，
     // 固定写「纯字」会让重合 / 拼合也显示成纯字。CSS 里用 attr() 读这个属性。
     const stageLabel =
@@ -2268,6 +2279,7 @@ export class LyricsView {
       : mode === 'huayu' ? '话语'
       : mode === 'shijian' ? '时之狭间'
       : mode === 'textbeta' ? 'BETA'
+      : mode === 'am' ? 'AM'
       : '歌词';
     this.root.dataset.lumiereHint = anyOn ? `${stageLabel} · 准备中` : '';
     // 播放效果开启/关闭会改变「封面在左」是否生效，切完模式立即重算一次。
@@ -2324,7 +2336,10 @@ export class LyricsView {
     const pressure = this.pressureStage;
     if (pressureOn) pressure?.activate();
     else pressure?.deactivate();
-    const stageRoot = pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
+    const am = this.amStage;
+    if (amOn) am?.activate();
+    else am?.deactivate();
+    const stageRoot = amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
     const painted = stageRoot ? stageRoot.classList.contains('is-painted') : false;
     const failed = stageRoot ? stageRoot.classList.contains('is-failed') : false;
     if (anyOn && stageRoot && !painted && !failed) {
@@ -3139,7 +3154,7 @@ export class LyricsView {
   private lumiereCoversLyrics(): boolean {
     const mode = lumiereMode();
     if (mode === 'off') return false;
-    const stage = mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
+    const stage = mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
     if (!stage) return false;
     const classes = stage.root.classList;
     return classes.contains('is-on') && classes.contains('is-ready')
@@ -3168,6 +3183,14 @@ export class LyricsView {
             this.root.classList.add('is-covered');
           }
         }
+        this.amStage?.update(
+          this.doc,
+          (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey),
+          this.state?.durationMs ?? 0,
+          !!this.state?.playing,
+          this.state?.track ?? null,
+          lyricOffsetOf(this.lastTrackKey),
+        );
         this.syncCoveredText();
       } else {
         this.coverStart = 0;
@@ -3175,6 +3198,14 @@ export class LyricsView {
           this.restoreDomLyrics();
         }
         this.syncProgress();
+        this.amStage?.update(
+          this.doc,
+          (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey),
+          this.state?.durationMs ?? 0,
+          !!this.state?.playing,
+          this.state?.track ?? null,
+          lyricOffsetOf(this.lastTrackKey),
+        );
       }
       this.schedule();
     });
@@ -3597,6 +3628,7 @@ export class LyricsView {
     this.poemStage?.dispose();
     this.poemStage = null;
     this.pressureStage?.dispose();
+    this.amStage?.dispose();
     this.pressureStage = null;
     this.stageObserver?.disconnect();
     this.stageObserver = null;

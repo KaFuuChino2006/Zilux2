@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
+ * 参数范围与归一化逻辑改编自 Folia v0.7.21 的 src/utils/lumiereTuning.ts。
+ * 修改：适配 Zilux2 的文字设置面板与本地存储（2026-11-06）。
+ * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
+ */
 /**
  * 歌词「文字设置」：把 folia 绘光运行时里可以自定义、且对纯字档有效的那部分参数暴露出来。
  * 数值存本机（localStorage），保存后由舞台实时应用；面板里的每一次拖动都走同一套应用逻辑做实时预览。

@@ -249,7 +249,10 @@ public partial class MainWindow : Window
         // 任务栏重建时会广播 TaskbarCreated，收到后重新挂一层。
         _taskbarCreatedMessage = NativeMethods.RegisterWindowMessage("TaskbarCreated");
         StartHotkeyHook();
-        StartMouseNavigationHook();
+        // WH_MOUSE_LL 会让全系统每个鼠标事件都绕行本进程的钩子线程；
+        // 推荐式卡片多时这个线程被拖慢，表现就是整机鼠标拖不动。
+        // 侧键导航改由页面内 auxclick 处理，见 web/src/ui/app.ts。
+        // StartMouseNavigationHook();
         ApplyShortcutSettings("startup");
         InstallMediaKeyHook();
     }

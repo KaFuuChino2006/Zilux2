@@ -319,9 +319,10 @@ internal sealed partial class LocalMusicServer : IDisposable
                 // 离线节拍分析（契约 docs/zilux2-beat-analysis-contract.md；本地 rel / 在线 id 共用）。
                 "/api/analysis" => isGet ? await HandleAnalysisAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/analysis/features" => isGet ? HandleAnalysisFeatures(context) : MethodNotAllowed(context),
-                // 离线 2 轨人声分离（契约 docs/zilux2-stems-contract.md）：算窗口 / 取窗口 WAV。
+                // 离线人声分离（契约 docs/zilux2-stems-contract.md）：算窗口 / 取窗口 WAV。
+                // stems=2/4 走旧缓存布局，stems=6 走 htdemucs_6s 的 six\ 缓存。
                 "/api/stems" => isGet ? await HandleStemsAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
-                // 按需下载分离模型（安装包不再带它）：GET 查进度，POST 开始/复用下载。
+                // 按需下载分离模型（发布包默认已带）：GET 查进度，POST 开始/复用下载。
                 "/api/stems/model" => isGet
                     ? HandleStemsModelStatus(context)
                     : isPost
@@ -1104,8 +1105,8 @@ internal sealed partial class LocalMusicServer : IDisposable
     }
 
     // Contract docs/zilux2-stems-contract.md §3.1：离线分轨。首次请求同步算完
-    //（约 7 s），之后命中磁盘缓存；全局一次只算一个窗口，别的请求回 busy 让页面用 EQ 兜底。
-    // stems=4 时同一次计算多落 drums/bass/other 三轨；不带 stems 或 stems=2 仍是旧的 2 轨行为。
+    //（GPU 约 1–2 s/30 s 窗口），之后命中磁盘缓存；全局一次只算一个窗口，别的请求回 busy 让页面用 EQ 兜底。
+    // stems=4 多落 drums/bass/other；stems=6 用 htdemucs_6s 再落 guitar/piano，写进 six\。
     private async Task<int> HandleStemsAsync(HttpListenerContext context)
     {
         if (!TryReadStemsRequest(context, out var request) || request is null)
@@ -1165,6 +1166,13 @@ internal sealed partial class LocalMusicServer : IDisposable
             return WriteStemsError(context, 503, 0, "internal-error", "人声分离服务不可用");
         }
 
+        // 目前只有 6s 一个模型；显式拒绝别的 model，避免旧前端传 4s 时静默算错轨。
+        var model = (context.Request.QueryString["model"] ?? string.Empty).Trim().ToLowerInvariant();
+        if (model.Length > 0 && model is not ("6s" or "6"))
+        {
+            return WriteStemsError(context, 400, 0, "model-not-supported", "model 只支持 6s");
+        }
+
         if (!StemSeparationService.AutoDownloadEnabled)
         {
             return WriteStemsError(context, 501, 0, "download-disabled", "已禁用模型下载（ZILUX2_STEMS_NO_DOWNLOAD=1）");
@@ -1195,6 +1203,8 @@ internal sealed partial class LocalMusicServer : IDisposable
 
             writer.WriteString("downloadUrl", StemSeparationService.ModelDownloadUrl);
             writer.WriteString("sha256", StemSeparationService.ModelSha256);
+            writer.WriteString("model", StemSeparationService.ModelFileName);
+            writer.WriteNumber("stems", StemsContract.SixStemCount);
             writer.WriteEndObject();
         }
 
@@ -1209,19 +1219,19 @@ internal sealed partial class LocalMusicServer : IDisposable
             return 400;
         }
 
-        // 2 轨老值 vocals/instrumental 语义不变；4 轨新增 drums/bass/other。
+        // 2 轨老值 vocals/instrumental 语义不变；4 轨有 drums/bass/other；6 轨再加 guitar/piano。
         var stem = (context.Request.QueryString["stem"] ?? "vocals").Trim().ToLowerInvariant();
-        if (stem is not ("vocals" or "instrumental" or "drums" or "bass" or "other"))
+        if (stem is not ("vocals" or "instrumental" or "drums" or "bass" or "other" or "guitar" or "piano"))
         {
             return WriteStemsError(
                 context,
                 400,
                 request.Window,
                 "bad-request",
-                "stem 只支持 vocals、instrumental、drums、bass、other");
+                "stem 只支持 vocals、instrumental、drums、bass、other、guitar、piano");
         }
 
-        // 请求里写的是 stems=2，却来取 4 轨专属分轨：这是契约冲突，不该取决于「磁盘上是否
+        // 请求里写的是 stems=2 却来取 4 轨专属分轨：这是契约冲突，不该取决于「磁盘上是否
         // 恰好有别人算过的 4 轨文件」。显式 409，让状态码与请求参数一致（可复现）。
         if (request.Stems < 4 && stem is "drums" or "bass" or "other")
         {
@@ -1231,6 +1241,16 @@ internal sealed partial class LocalMusicServer : IDisposable
                 request.Window,
                 "busy",
                 $"stems={request.Stems} 只提供 vocals/instrumental；要 {stem} 请带 stems=4");
+        }
+
+        if (request.Stems < 6 && stem is "guitar" or "piano")
+        {
+            return WriteStemsError(
+                context,
+                409,
+                request.Window,
+                "busy",
+                $"stems={request.Stems} 不提供 {stem}；要 6 轨请带 stems=6");
         }
 
         var stems = _stems;
@@ -1348,15 +1368,15 @@ internal sealed partial class LocalMusicServer : IDisposable
             return false;
         }
 
-        // stems 只允许 2|4：2 是历史行为（vocals + inst），4 额外落 drums/bass/other。
-        // 单轨取值走 /api/stems/audio 的 stem 参数，不在这里。
+        // stems 只允许 2|4|6：2 是历史行为（vocals + inst），4 额外落 drums/bass/other，
+        // 6 用 htdemucs_6s 再落 guitar/piano。单轨取值走 /api/stems/audio 的 stem 参数。
         var stemsText = query["stems"];
         var stemsCount = 2;
         if (!string.IsNullOrWhiteSpace(stemsText) &&
             (!int.TryParse(stemsText, NumberStyles.Integer, CultureInfo.InvariantCulture, out stemsCount) ||
-             stemsCount is not (2 or 4)))
+             stemsCount is not (2 or 4 or 6)))
         {
-            WriteStemsError(context, 400, 0, "bad-request", "stems 只允许 2 或 4");
+            WriteStemsError(context, 400, 0, "bad-request", "stems 只允许 2、4 或 6");
             return false;
         }
 

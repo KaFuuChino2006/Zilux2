@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
+ * 改编自 Folia v0.7.21 的 src/components/visualizer/tempera/VisualizerTempera.tsx。
+ * 修改：改写为原生 TypeScript 场景层，接入 Zilux2 毫秒时钟与歌词模型（2026-11-06）。
+ * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
+ */
 import { FLOW_SETTINGS_EVENT, FLOW_SETTINGS_KEY, flowSettings, flowTuning, normalizeFlowSettings, type FlowSettings } from './flowSettings';
 import { setFxOwner, type FxOwner } from './overlapSettings';
 import type { LumiereSongInput } from './lumiere';

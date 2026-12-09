@@ -22,7 +22,7 @@
  * 注意 v2 与 advanced 是**两条互斥的实现**：v2 走 `web/src/audio/automixV2Graph.ts`
  * 自己的分频链，不碰分轨、不碰标准路径的节点；切回 standard 就是完全回到旧行为。
  */
-export type MixTransitionMode = 'auto' | 'standard' | 'automixV2' | 'advanced' | 'advancedSafe';
+export type MixTransitionMode = 'auto' | 'standard' | 'automixV2' | 'v3' | 'advanced' | 'advancedSafe';
 
 /** 与壁纸的 `transitionMode` 区分开，别复用。 */
 export const MIX_TRANSITION_KEY = 'mixTransitionMode';
@@ -31,17 +31,19 @@ export const MIX_TRANSITION_LABELS: Record<MixTransitionMode, string> = {
   auto: '自动（按两首判断）',
   standard: '标准（整轨等功率）',
   automixV2: '进阶混音（智能选点）',
-  advanced: '进阶（分轨换手·已停用）',
-  advancedSafe: '进阶·稳妥（分轨换手·已停用）',
+  v3: '六轨 V3（独立引擎）',
+  advanced: '进阶（分轨换手）',
+  advancedSafe: '进阶·稳妥（分轨换手）',
 };
 
 export const MIX_TRANSITION_HINTS: Record<MixTransitionMode, string> = {
-  auto: '按两首的拍点、速度差、调性与人声数据，自动在标准与进阶之间选择；数据不够就退回标准。',
+  auto: '按两首的拍点、速度差、调性与人声数据，自动在标准、进阶 v2 与六轨 V3 之间选择；数据不够就退回标准。',
   standard: '保持现在的整轨等功率交叉，一分钱不加，行为与旧版完全一致。',
   automixV2:
     '按两首歌的重拍、鼓点、低音活动和人声位置选择接歌点，速度相近时自动对拍。',
-  advanced: '旧的四轨分轨换手，播放期要跑分离、会变调发糊，已停用；保留只为对照。',
-  advancedSafe: '旧分轨路线的稳妥档，同样已停用。',
+  v3: 'htdemucs_6s 六轨常驻播放：显式选择后固定走 V3，不再因 BPM 差或六轨未就绪自动降级；自动档仍按两首判断。',
+  advanced: '四轨分轨换手：播放期实时分轨，按模板逐轨换手并做速度门控；适合想听轨间交接的场合。',
+  advancedSafe: '四轨分轨换手的稳妥档：置信度不足时直接回落标准，不做降级硬换。',
 };
 
 /**
@@ -55,6 +57,7 @@ export const MIX_TRANSITION_UI_ORDER: readonly MixTransitionMode[] = [
   'auto',
   'standard',
   'automixV2',
+  'v3',
   'advanced',
   'advancedSafe',
 ];
@@ -97,6 +100,11 @@ export function seedMixTransitionModeDefault(): void {
 /** 是否是进阶混音 v2（低频换手路径）。 */
 export function isAutomixV2(mode: MixTransitionMode): boolean {
   return mode === 'automixV2';
+}
+
+/** 是否是六轨 V3 独立引擎。 */
+export function isV3(mode: MixTransitionMode): boolean {
+  return mode === 'v3';
 }
 
 /** 写模式；返回最终生效值（写失败也不抛）。 */

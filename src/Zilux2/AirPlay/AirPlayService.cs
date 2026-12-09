@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using Zilux2.AirPlay.Audio;
@@ -45,6 +46,19 @@ internal sealed class AirPlayStatus
 
     public int VolumePercent { get; init; }
 
+    /// <summary>还在连接队列里等着的设备数（正握着的那台不计）。</summary>
+    public int QueuedCount { get; init; }
+
+    /// <summary>队列中的设备 id（按先后顺序），页面用来把设备行标成「排队中」。</summary>
+    public IReadOnlyList<string> QueuedDeviceIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>当前音源：本软件音频 / 整台电脑 / 单个进程。</summary>
+    public AirPlayService.AirPlayCaptureMode CaptureMode { get; init; } = AirPlayService.AirPlayCaptureMode.App;
+
+    /// <summary>音源为单个进程时的进程 id；0 表示没选。</summary>
+    public int CaptureProcessId { get; init; }
+
+
     /// <summary>Machine-readable failure code: passwordRequired | pinRequired | unsupported | busy | network | capture | internal.</summary>
     public string? Code { get; init; }
 
@@ -73,7 +87,62 @@ internal sealed class AirPlayService : IDisposable
     private string? _pinDeviceId;
     /// <summary>正在握手的目标设备；只用于 CancelConnectAsync(deviceId) 精确中止。</summary>
     private string? _connectingDeviceId;
+
+    /// <summary>
+    /// 连接队列：一次只握一台手，握手期间再点别的设备就排在这里，上一台连上（或失败）后
+    /// 自动接着起下一台。UI 因此可以连续点选，不必等。
+    /// </summary>
+    private readonly List<(string DeviceId, string? Password)> _connectQueue = new();
+
     private IReadOnlyList<AirPlayDeviceInfo> _devices = Array.Empty<AirPlayDeviceInfo>();
+
+    /// <summary>
+    /// 设备名册：mDNS 记录会因为 TTL/goodbye/睡眠代理短暂消失，直接拿解析结果当列表会让设备行
+    /// 反复闪。名册记最后一次看到的时间和最后一版信息，正在投送/排队/握手的设备永不过期，
+    /// 其它设备保留一段宽限期（<see cref="DeviceRosterGraceMilliseconds"/>）。
+    /// </summary>
+    private readonly Dictionary<string, DeviceRosterEntry> _deviceRoster = new(StringComparer.Ordinal);
+
+    private sealed class DeviceRosterEntry
+    {
+        public required AirPlayDeviceInfo Info { get; set; }
+
+        public long LastSeenTicks { get; set; }
+    }
+
+    private const long DeviceRosterGraceMilliseconds = 5 * 60_000;
+
+    /// <summary>整台电脑投送时静音本机扬声器用的看门狗（500ms 对账一次，顺便做自愈）。</summary>
+    private Timer? _systemMuteTimer;
+
+    private bool _systemMuteApplied;
+
+    /// <summary>该端点上「静音会掐断 loopback」，踩过一次就不再自动静音。</summary>
+    private bool _systemMuteBlocked;
+    private long _systemMuteTicks;
+
+    /// <summary>
+    /// 接收端被别的设备/语音助手抢走（HomePod 被手机接力、Siri 换内容）：我们这边的会话会被踢掉。
+    /// 此时不停在「网络错误」，而是标记占用、暂停本机播放，并在后台一直重试，等到接收端空出来再自动续播。
+    /// </summary>
+    private bool _occupied;
+
+    private readonly System.Collections.Generic.List<string> _occupiedDeviceIds = new();
+
+    /// <summary>占用状态变化：true=被占用（已暂停等待），false=已恢复（可以续播）。</summary>
+    public event Action<bool>? OccupancyChanged;
+
+    /// <summary>接收端当前是否被其它设备占用（我们正在等待回收）。</summary>
+    public bool IsOccupied
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _occupied;
+            }
+        }
+    }
     private AirPlayState _state = AirPlayState.Idle;
     private string? _code;
     private string? _error;
@@ -105,6 +174,35 @@ internal sealed class AirPlayService : IDisposable
     private int _reconnectAttempts;
 
     /// <summary>
+    /// 投送音源。默认 <see cref="AirPlayCaptureMode.App"/>：只投本软件的声音（页面 tap），
+    /// 其它 App 继续走本机扬声器。<see cref="AirPlayCaptureMode.System"/> 抓默认渲染设备的
+    /// loopback（整台电脑），<see cref="AirPlayCaptureMode.Process"/> 只抓某个进程（含子进程）。
+    /// </summary>
+    private AirPlayCaptureMode _captureMode = AirPlayCaptureMode.App;
+    private int _captureProcessId;
+
+    /// <summary>
+    /// 指定进程采集的工厂（进程 loopback 需要 Windows 10 build 20348+ 的
+    /// <c>ActivateAudioInterfaceAsync</c>）。由 <c>App.xaml.cs</c> 注入，注入失败或平台不支持时
+    /// <see cref="SetCaptureSource"/> 会退回本软件音源，不让投送整段失败。
+    /// </summary>
+    private Func<int, IAirPlayAudioSource?>? _processCaptureFactory;
+
+    /// <summary>接收端回传的遥控命令（Siri「暂停/下一首」走这条链路）。</summary>
+    public event Action<AirPlayRemoteCommand>? RemoteCommandReceived;
+
+    /// <summary>接收端回读的播放状态（updateInfo）；只用来校准页面进度，不是命令。</summary>
+    public event Action<AirPlayPlaybackState>? PlaybackStateReceived;
+
+    /// <summary>投送音源模式：本软件 / 整台电脑 / 指定进程。</summary>
+    public enum AirPlayCaptureMode
+    {
+        App,
+        System,
+        Process,
+    }
+
+    /// <summary>
     /// Lifetime token of the current streaming session. Cancelled when the user stops casting, so a
     /// reconnect loop scheduled by a late ConnectionLost cannot resurrect the session.
     /// </summary>
@@ -122,10 +220,11 @@ internal sealed class AirPlayService : IDisposable
     /// <summary>
     /// Receiver buffer latency (ms) requested from AirPlay 2 receivers in new sessions. Kept for
     /// the transport factories in <c>App.xaml.cs</c> as the process-wide default; per-connection
-    /// values come from <see cref="LatencyForDevice"/>. 300 ms absorbs WiFi jitter; lower values
-    /// feel snappier but may crackle on a noisy network.
+    /// values come from <see cref="LatencyForDevice"/>. 120 ms is the real-time profile (the same
+    /// number airflash ships as its realtime target): the receiver floors it, and whatever
+    /// <c>latencyMin</c> the SETUP reply carries is adopted instead.
     /// </summary>
-    private static int _defaultLatencyMilliseconds = 300;
+    private static int _defaultLatencyMilliseconds = 120;
 
     public static int DefaultLatencyMilliseconds
     {
@@ -191,6 +290,22 @@ internal sealed class AirPlayService : IDisposable
         {
             _discovery.DevicesChanged += OnDevicesChanged;
         }
+
+        _systemMuteTimer = new Timer(_ => SyncSystemMute(), null, 500, 500);
+        HostLog.Info("[airplay] build=capture-diag2-2026-12-09 mute=multi-role+fallback catalog=all-endpoints");
+        SystemAudioOutputService.RestoreRenderSilenceOnStartup();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var probe = AudioAppCatalog.List();
+                HostLog.Info($"[audio] per-app catalog startup apps={probe.Count} [{string.Join(", ", probe.Take(8).Select(a => a.Name))}]");
+            }
+            catch (Exception exception)
+            {
+                HostLog.Warn($"[audio] per-app catalog startup probe failed: {exception.GetType().Name}: {exception.Message}");
+            }
+        });
     }
 
     /// <summary>False when mDNS discovery could not be initialized; the UI then only offers the "unsupported" path.</summary>
@@ -421,7 +536,6 @@ internal sealed class AirPlayService : IDisposable
             return;
         }
 
-        CancelConnect();
         CancelAutoReconnect(deviceId);
         if (!string.IsNullOrEmpty(password))
         {
@@ -431,30 +545,245 @@ internal sealed class AirPlayService : IDisposable
             }
         }
 
-        var cts = new CancellationTokenSource();
-        _connectCts = cts;
-
-        // Publish "connecting" even when another receiver already streams: adding a receiver still
-        // performs a full handshake and the UI must show the new device as connecting. ConnectCore
-        // restores Streaming on success and on a failed add (the first receiver keeps playing).
+        // 一次只握手一台：正在握手时不取消前一台（旧实现会 CancelConnect，导致多选时只剩最后一台
+        // 连上），而是把自己排进队列，前一台结束后自动接力。
+        bool duplicate;
+        CancellationTokenSource? startCts = null;
+        var queued = false;
         lock (_gate)
         {
-            _state = AirPlayState.Connecting;
-            _code = null;
-            _error = null;
-            _connectingDeviceId = device.Id;
+            duplicate = string.Equals(_connectingDeviceId, device.Id, StringComparison.Ordinal);
+            if (!duplicate)
+            {
+                if (_connectCts is null)
+                {
+                    startCts = new CancellationTokenSource();
+                    _connectCts = startCts;
+                    _state = AirPlayState.Connecting;
+                    _code = null;
+                    _error = null;
+                    _connectingDeviceId = device.Id;
+                }
+                else
+                {
+                    queued = EnqueueConnectLocked(device.Id, password);
+                }
+            }
+        }
+
+        if (duplicate)
+        {
+            HostLog.Info($"[airplay] device already connecting id={device.Id}");
+            return;
+        }
+
+        // HomePod 立体声对：点一只就把另一只也排进队列，两路 SETUP 带同一个 groupUUID 才是立体声。
+        EnqueueStereoPartner(device);
+
+        if (startCts is null)
+        {
+            if (queued)
+            {
+                HostLog.Info($"[airplay] connect queued device={device.Name} queue={QueueCountLocked()}");
+            }
+
+            Publish();
+            return;
         }
 
         Publish();
+        StartConnect(device, password, startCts);
+    }
 
+    /// <summary>把一台设备排进连接队列；已在队列里则只更新密码。返回是否新增。</summary>
+    private bool EnqueueConnectLocked(string deviceId, string? password)
+    {
+        for (var index = 0; index < _connectQueue.Count; index++)
+        {
+            if (!string.Equals(_connectQueue[index].DeviceId, deviceId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(password))
+            {
+                _connectQueue[index] = (deviceId, password);
+            }
+
+            return false;
+        }
+
+        _connectQueue.Add((deviceId, password));
+        return true;
+    }
+
+    private int QueueCountLocked() => _connectQueue.Count;
+
+    /// <summary>
+    /// HomePod 立体声对：点到其中一只时把另一只（Bonjour 里 gid 相同的）也排进连接队列。
+    /// 两路都连上、且 SETUP 带同一个 groupUUID，接收端才会把左右声道分给两只一起播。
+    /// </summary>
+    private void EnqueueStereoPartner(AirPlayDeviceInfo device)
+    {
+        if (string.IsNullOrEmpty(device.GroupId))
+        {
+            return;
+        }
+
+        AirPlayDeviceInfo? partner = null;
+        var queuedPartner = false;
+        lock (_gate)
+        {
+            foreach (var other in _devices)
+            {
+                if (string.Equals(other.Id, device.Id, StringComparison.Ordinal) ||
+                    !string.Equals(other.GroupId, device.GroupId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (_actives.Any(active => string.Equals(active.Id, other.Id, StringComparison.Ordinal)) ||
+                    string.Equals(_connectingDeviceId, other.Id, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                partner = other;
+                break;
+            }
+
+            if (partner is null)
+            {
+                return;
+            }
+
+            queuedPartner = EnqueueConnectLocked(
+                partner.Id,
+                _passwords.TryGetValue(partner.Id, out var password) ? password : null);
+        }
+
+        if (queuedPartner)
+        {
+            HostLog.Info($"[airplay] stereo pair partner queued device={partner.Name} group={device.GroupId}");
+        }
+    }
+
+    /// <summary>队列长度快照，供状态回推使用。</summary>
+    public int QueuedConnectCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _connectQueue.Count;
+            }
+        }
+    }
+
+    /// <summary>启动一次握手（调用方已在 _gate 内占好 _connectCts 并发布 connecting）。</summary>
+    private void StartConnect(AirPlayDeviceInfo device, string? password, CancellationTokenSource cts)
+    {
         var token = cts.Token;
-        _connectTask = Task.Run(() => ConnectCore(device, password, token), CancellationToken.None);
+        _connectTask = Task.Run(
+            () =>
+            {
+                try
+                {
+                    ConnectCore(device, password, token);
+                }
+                finally
+                {
+                    FinishConnect(cts);
+                }
+            },
+            CancellationToken.None);
+    }
+
+    /// <summary>一次握手结束：释放 token，并从队列里接着起下一台。</summary>
+    private void FinishConnect(CancellationTokenSource cts)
+    {
+        if (ReferenceEquals(Interlocked.CompareExchange(ref _connectCts, null, cts), cts))
+        {
+            try
+            {
+                cts.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+                // ignored: CancelConnect 已经释放过
+            }
+        }
+
+        AirPlayDeviceInfo? next = null;
+        string? nextPassword = null;
+        CancellationTokenSource? nextCts = null;
+        while (true)
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    _connectQueue.Clear();
+                    _connectingDeviceId = null;
+                    return;
+                }
+
+                while (_connectQueue.Count > 0)
+                {
+                    var (deviceId, password) = _connectQueue[0];
+                    _connectQueue.RemoveAt(0);
+                    var candidate = _devices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal));
+                    if (candidate is null)
+                    {
+                        HostLog.Warn($"[airplay] queued device vanished id={deviceId}");
+                        continue;
+                    }
+
+                    if (_actives.Any(active => string.Equals(active.Id, deviceId, StringComparison.Ordinal)))
+                    {
+                        // 已经被别的路径连上了，跳过，接着看队列里的下一台
+                        continue;
+                    }
+
+                    next = candidate;
+                    nextPassword = password;
+                    nextCts = new CancellationTokenSource();
+                    _connectCts = nextCts;
+                    _state = AirPlayState.Connecting;
+                    _code = null;
+                    _error = null;
+                    _connectingDeviceId = candidate.Id;
+                    break;
+                }
+
+                if (next is null)
+                {
+                    _connectingDeviceId = null;
+                    if (_state == AirPlayState.Connecting && _streamer is { IsRunning: true })
+                    {
+                        _state = AirPlayState.Streaming;
+                        _code = null;
+                        _error = null;
+                    }
+                }
+            }
+
+            if (next is null || nextCts is null)
+            {
+                Publish();
+                return;
+            }
+
+            HostLog.Info($"[airplay] queue next device={next.Name} remaining={QueuedConnectCount}");
+            Publish();
+            StartConnect(next, nextPassword, nextCts);
+            return;
+        }
     }
 
     /// <summary>
     /// P2-54: cancels a handshake only when the given device is the one currently connecting.
-    /// Does not touch receivers that are already streaming; safe to call when idle or after the
-    /// handshake completed (no-op). Never blocks the UI thread (cancellation is asynchronous).
+    /// 排队中的设备则是从队列里摘掉。队列里其它设备继续接力，不受影响。
     /// </summary>
     public Task CancelConnectAsync(string deviceId)
     {
@@ -463,21 +792,35 @@ internal sealed class AirPlayService : IDisposable
             return Task.CompletedTask;
         }
 
+        var removed = false;
+        var connecting = false;
         lock (_gate)
         {
-            if (_state != AirPlayState.Connecting)
+            if (string.IsNullOrEmpty(deviceId))
             {
                 return Task.CompletedTask;
             }
 
-            if (!string.IsNullOrEmpty(_connectingDeviceId) &&
-                !string.Equals(_connectingDeviceId, deviceId, StringComparison.Ordinal))
-            {
-                return Task.CompletedTask;
-            }
+            removed = _connectQueue.RemoveAll(entry => string.Equals(entry.DeviceId, deviceId, StringComparison.Ordinal)) > 0;
+            connecting = _state == AirPlayState.Connecting
+                && (string.IsNullOrEmpty(_connectingDeviceId)
+                    || string.Equals(_connectingDeviceId, deviceId, StringComparison.Ordinal));
         }
 
-        CancelConnect();
+        if (removed)
+        {
+            HostLog.Info($"[airplay] dequeue device={deviceId} remaining={QueuedConnectCount}");
+        }
+
+        if (connecting)
+        {
+            CancelCurrentConnect();
+        }
+        else if (removed)
+        {
+            Publish();
+        }
+
         return Task.CompletedTask;
     }
 
@@ -610,6 +953,26 @@ internal sealed class AirPlayService : IDisposable
 
         HostLog.Info($"[airplay] disconnect requested device={deviceId}");
         CancelAutoReconnect(deviceId);
+
+        // 排队中的设备：点「停止」等于把它从队列里摘掉，别让它轮到时又自己连上。
+        var dequeued = false;
+        var wasConnecting = false;
+        lock (_gate)
+        {
+            dequeued = _connectQueue.RemoveAll(entry => string.Equals(entry.DeviceId, deviceId, StringComparison.Ordinal)) > 0;
+            wasConnecting = _state == AirPlayState.Connecting
+                && string.Equals(_connectingDeviceId, deviceId, StringComparison.Ordinal);
+            if (dequeued)
+            {
+                HostLog.Info($"[airplay] dequeue device={deviceId} remaining={_connectQueue.Count}");
+            }
+        }
+
+        if (wasConnecting)
+        {
+            CancelCurrentConnect();
+        }
+
         AirPlayStreamer? streamer;
         var remaining = 0;
         lock (_gate)
@@ -629,10 +992,23 @@ internal sealed class AirPlayService : IDisposable
         {
             // No live stream: this is a cancel of an in-flight handshake (e.g. the PIN prompt). Stop
             // the connect task and fall back to idle so Publish() restores the local output.
-            CancelConnect();
+            // 队列里还排着别的设备时不能 CancelConnect（那会整队清空），只停当前这一台。
+            if (!wasConnecting && !dequeued)
+            {
+                CancelConnect();
+            }
+            else if (wasConnecting)
+            {
+                WaitForConnectTask();
+            }
+
             lock (_gate)
             {
-                if (_state == AirPlayState.Connecting)
+                if (_state == AirPlayState.Connecting
+                    && _connectingDeviceId is null
+                    && _connectCts is null
+                    && _connectQueue.Count == 0
+                    && _streamer is null)
                 {
                     _state = AirPlayState.Idle;
                     _code = null;
@@ -763,6 +1139,188 @@ internal sealed class AirPlayService : IDisposable
         }
 
         return streamer?.FlushAllAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>当前投送音源模式（本软件 / 整台电脑 / 指定进程）。</summary>
+    public AirPlayCaptureMode CaptureMode
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _captureMode;
+            }
+        }
+    }
+
+    /// <summary>当前选中的进程 id；0 表示没选（此时按本软件音频投送）。</summary>
+    public int CaptureProcessId
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _captureProcessId;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 注册「指定进程 loopback」工厂。<c>App.xaml.cs</c> 注入具体实现：进程采集只在
+    /// Windows 10 build 20348+ 可用，工厂拿不到实现时 <see cref="SetCaptureSource"/> 会退回本软件音源。
+    /// </summary>
+    public void SetProcessCaptureFactory(Func<int, IAirPlayAudioSource?> factory) =>
+        _processCaptureFactory = factory;
+
+    /// <summary>列出当前正在出声、可以被单独投送的 App（页面下拉框用）。</summary>
+    public IReadOnlyList<AudioAppInfo> ListCaptureApps() => AudioAppCatalog.List();
+
+    /// <summary>
+    /// 切换投送音源。音源在 <see cref="AirPlayStreamer.Start"/> 时绑定，改不动正在跑的管线：
+    /// 已经在投送时把受影响的接收端拆掉重连（连接队列会接力把每一台连回来），没在投送时下一次
+    /// 连接直接生效。耗时与改延迟一样是「一拍静音 + 重新握手」。
+    /// </summary>
+    public void SetCaptureSource(AirPlayCaptureMode mode, int processId = 0)
+    {
+        AirPlayCaptureMode previousMode;
+        int previousProcessId;
+        bool rebuild;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            previousMode = _captureMode;
+            previousProcessId = _captureProcessId;
+            _captureMode = mode;
+            _captureProcessId = mode == AirPlayCaptureMode.Process ? Math.Max(0, processId) : 0;
+            rebuild = _streamer is { IsRunning: true };
+        }
+
+        HostLog.Info(
+            $"[airplay] capture source {DescribeCapture(previousMode, previousProcessId)} -> " +
+            $"{DescribeCapture(mode, _captureProcessId)} ({(rebuild ? "rebuilding session" : "applies on next connect")})");
+
+        if (previousMode == mode && previousProcessId == _captureProcessId)
+        {
+            return;
+        }
+
+        if (rebuild)
+        {
+            RebuildActiveSessions();
+        }
+
+        Publish();
+    }
+
+    private static string DescribeCapture(AirPlayCaptureMode mode, int processId) =>
+        mode == AirPlayCaptureMode.Process ? $"process#{processId}" : mode.ToString().ToLowerInvariant();
+
+    /// <summary>
+    /// 接收端（Siri、手机遥控）发来的命令只存在于 AP2 的 UDP 控制/事件通道上；
+    /// 这里把每条连接的 <c>RemoteCommand</c> 汇聚成服务级事件，页面播放器负责执行。
+    /// </summary>
+    private void AttachRemoteCommands(IAirPlayConnection connection)
+    {
+        if (connection is Ap2AudioConnection { Connection: { } ap2 })
+        {
+            ap2.RemoteCommand += OnConnectionRemoteCommand;
+            ap2.PlaybackStateChanged += OnConnectionPlaybackState;
+        }
+    }
+
+    private void OnConnectionPlaybackState(AirPlayPlaybackState state)
+    {
+        PlaybackStateReceived?.Invoke(state);
+    }
+
+    private void OnConnectionRemoteCommand(AirPlayRemoteCommand command)
+    {
+        HostLog.Info($"[airplay] remote command {command.Kind} raw={command.RawCommand}");
+        RemoteCommandReceived?.Invoke(command);
+    }
+
+    /// <summary>
+    /// 把当前音源模式翻成一个可被 <see cref="AirPlayStreamer"/> 拉取的 PCM 源：
+    /// <c>null</c> 交给 streamer 自己建 <see cref="LoopbackCapture"/>（整机），否则用页面 tap 或
+    /// 指定进程 loopback。
+    /// </summary>
+    private IAirPlayAudioSource? CreateCaptureSource() => CreateCaptureSource(out _);
+
+    /// <summary>
+    /// 构建当前音源的采集端。<paramref name="ownsSource"/> 为 true 表示这是本会话新建的采集
+    /// （per-process loopback），流结束时要由 streamer 释放；页面 tap 是长生命周期对象，不释放。
+    /// </summary>
+    private IAirPlayAudioSource? CreateCaptureSource(out bool ownsSource)
+    {
+        ownsSource = false;
+        AirPlayCaptureMode mode;
+        int processId;
+        Func<int, IAirPlayAudioSource?>? factory;
+        lock (_gate)
+        {
+            mode = _captureMode;
+            processId = _captureProcessId;
+            factory = _processCaptureFactory;
+        }
+
+        switch (mode)
+        {
+            case AirPlayCaptureMode.System:
+                HostLog.Info("[airplay] capture source: system loopback (whole computer)");
+                return null;
+            case AirPlayCaptureMode.Process when processId > 0 && factory is not null:
+                try
+                {
+                    var source = factory(processId);
+                    if (source is not null)
+                    {
+                        ownsSource = true;
+                        HostLog.Info($"[airplay] capture source: process pid={processId}");
+                        return source;
+                    }
+
+                    HostLog.Warn($"[airplay] capture source: process pid={processId} unavailable, using in-app audio");
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    HostLog.Warn(
+                        $"[airplay] capture source: process pid={processId} failed " +
+                        $"{ex.GetType().Name}: {ex.Message}; using in-app audio");
+                }
+
+                break;
+        }
+
+        return _audioTap;
+    }
+
+    /// <summary>
+    /// 拆掉所有已在投送的接收端再按连接队列重新连回来（换音源时音源只能在 Start 时绑定）。
+    /// 走 <see cref="_hotLatencyUntil"/> 把这次断开标成「预期内」，免得触发自动重连和错误横幅。
+    /// </summary>
+    private void RebuildActiveSessions()
+    {
+        List<(string Id, string? Password)> targets;
+        lock (_gate)
+        {
+            targets = new List<(string, string?)>(_actives.Count);
+            foreach (var active in _actives)
+            {
+                targets.Add((active.Id, _passwords.TryGetValue(active.Id, out var password) ? password : null));
+                _hotLatencyUntil[active.Id] = Environment.TickCount64 + 20_000;
+            }
+        }
+
+        foreach (var (id, password) in targets)
+        {
+            HostLog.Info($"[airplay] rebuilding session for capture change device={id}");
+            DisconnectDevice(id);
+            Connect(id, password);
+        }
     }
 
     /// <summary>
@@ -1087,6 +1645,11 @@ internal sealed class AirPlayService : IDisposable
     /// </summary>
     private bool CancelAutoReconnect(string? deviceId = null)
     {
+        if (_occupied)
+        {
+            ExitOccupied("user cancelled");
+        }
+
         CancellationTokenSource[] pending;
         lock (_gate)
         {
@@ -1217,6 +1780,9 @@ internal sealed class AirPlayService : IDisposable
                         .ToList();
             }
 
+            // 先把要重建的设备全部停掉，再交给连接队列逐台接力：旧实现是 for 里 Disconnect+Connect，
+            // 而 Connect 内部会取消上一台的握手，于是多设备只剩最后一台真正连上。
+            var rebuild = new List<(string Id, string? Password, int Latency)>();
             foreach (var id in targets)
             {
                 token.ThrowIfCancellationRequested();
@@ -1230,9 +1796,15 @@ internal sealed class AirPlayService : IDisposable
                     _hotLatencyUntil[id] = Environment.TickCount64 + 20_000;
                 }
 
+                rebuild.Add((id, password, latency));
                 HostLog.Info($"[airplay] applying latency {latency}ms device={id}: rebuilding session");
                 DisconnectDevice(id);
-                Connect(id, password);
+            }
+
+            foreach (var entry in rebuild)
+            {
+                token.ThrowIfCancellationRequested();
+                Connect(entry.Id, entry.Password);
             }
         }
         catch (OperationCanceledException)
@@ -1304,12 +1876,12 @@ internal sealed class AirPlayService : IDisposable
     private async Task ReconnectLoopAsync(string deviceId, CancellationTokenSource cts, CancellationTokenSource linked)
     {
         var token = linked.Token;
-        var delaysSeconds = new[] { 1, 2, 4, 8, 15 };
+        var delays = new List<int> { 1, 2, 4, 8, 15 };
         try
         {
-            for (var attempt = 0; attempt < delaysSeconds.Length; attempt++)
+            for (var attempt = 0; attempt < delays.Count; attempt++)
             {
-                await Task.Delay(TimeSpan.FromSeconds(delaysSeconds[attempt]), token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
 
                 AirPlayDeviceInfo? device;
@@ -1330,10 +1902,11 @@ internal sealed class AirPlayService : IDisposable
                 }
 
                 Interlocked.Increment(ref _reconnectAttempts);
-                HostLog.Info($"[airplay] reconnect attempt {attempt + 1}/{delaysSeconds.Length} device={device.Name}");
+                HostLog.Info($"[airplay] reconnect attempt {attempt + 1}/{delays.Count} device={device.Name} occupied={_occupied}");
                 try
                 {
                     await ReconnectOnceAsync(device, token).ConfigureAwait(false);
+                    ExitOccupied($"reconnected to {device.Name}");
                     return;
                 }
                 catch (OperationCanceledException)
@@ -1343,6 +1916,12 @@ internal sealed class AirPlayService : IDisposable
                 catch (Exception ex)
                 {
                     HostLog.Warn($"[airplay] reconnect failed device={device.Name}: {ex.GetType().Name}: {ex.Message}");
+
+                    // 接收端还被占着：继续等，别 30 秒就放弃。
+                    if (_occupied && delays.Count < 65)
+                    {
+                        delays.Add(10);
+                    }
                 }
             }
 
@@ -1404,6 +1983,7 @@ internal sealed class AirPlayService : IDisposable
         {
             Password = string.IsNullOrEmpty(password) ? null : password,
             ReceiverLatencyMilliseconds = AlignLatencyForGroup(device.Id),
+            GroupId = device.GroupId,
         };
 
         var connection = ConnectTransport(device, target, options, token);
@@ -1412,6 +1992,8 @@ internal sealed class AirPlayService : IDisposable
             connection.Dispose();
             throw new OperationCanceledException(token);
         }
+
+        AttachRemoteCommands(connection);
 
         AirPlayStreamer? existing;
         lock (_gate)
@@ -1441,7 +2023,11 @@ internal sealed class AirPlayService : IDisposable
             streamer.ConnectionLost += OnConnectionLost;
             streamer.VolumePercent = Volatile.Read(ref _volumePercent);
             _audioTap.Reset();
-            streamer.Start(new[] { new AirPlayConnectionTarget(device.Id, connection) }, _audioTap);
+            var captureSource = CreateCaptureSource(out var ownsCaptureSource);
+            streamer.Start(
+                new[] { new AirPlayConnectionTarget(device.Id, connection) },
+                captureSource,
+                ownsCaptureSource);
             connection = null; // owned by the streamer
 
             lock (_gate)
@@ -1476,6 +2062,14 @@ internal sealed class AirPlayService : IDisposable
         }
 
         _disposed = true;
+        _systemMuteTimer?.Dispose();
+        _systemMuteTimer = null;
+        if (_systemMuteApplied)
+        {
+            _systemMuteApplied = false;
+            SystemAudioOutputService.SetDefaultMute(false);
+        }
+
         CancelAutoReconnect();
         CancelLatencyApplies();
         if (_discovery is not null)
@@ -1599,6 +2193,8 @@ internal sealed class AirPlayService : IDisposable
             {
                 Password = string.IsNullOrEmpty(password) ? null : password,
                 ReceiverLatencyMilliseconds = AlignLatencyForGroup(device.Id),
+                // HomePod 立体声对：两只共享同一个 gid，AP2 用它当 groupUUID，接收端才会当一组播。
+                GroupId = device.GroupId,
             };
 
 
@@ -1609,6 +2205,8 @@ internal sealed class AirPlayService : IDisposable
                 connection.Dispose();
                 return;
             }
+
+            AttachRemoteCommands(connection);
 
             AirPlayStreamer? existing;
             lock (_gate)
@@ -1660,7 +2258,11 @@ internal sealed class AirPlayService : IDisposable
             // time while the handshake runs; that stale audio is roughly the handshake duration of
             // extra latency, so throw it away right before the streamer starts pulling.
             _audioTap.Reset();
-            streamer.Start(new[] { new AirPlayConnectionTarget(device.Id, connection) }, _audioTap);
+            var captureSource = CreateCaptureSource(out var ownsCaptureSource);
+            streamer.Start(
+                new[] { new AirPlayConnectionTarget(device.Id, connection) },
+                captureSource,
+                ownsCaptureSource);
             connection = null; // owned by the streamer from here on
 
             lock (_gate)
@@ -1804,8 +2406,73 @@ internal sealed class AirPlayService : IDisposable
         }
     }
 
+    /// <summary>标记接收端被占用：暂停本机播放 + 后台继续重试，等到空出来自动续播。</summary>
+    private void EnterOccupied(string deviceId, string reason)
+    {
+        var raise = false;
+        lock (_gate)
+        {
+            if (!_occupied)
+            {
+                _occupied = true;
+                raise = true;
+            }
+
+            if (!string.IsNullOrEmpty(deviceId) && !_occupiedDeviceIds.Contains(deviceId))
+            {
+                _occupiedDeviceIds.Add(deviceId);
+            }
+
+            _state = AirPlayState.Error;
+            _code = "occupied";
+            _error = "接收端被其它设备占用，等待恢复…";
+        }
+
+        HostLog.Info($"[airplay] receiver occupied id={deviceId} reason={reason}");
+        if (raise)
+        {
+            OccupancyChanged?.Invoke(true);
+        }
+
+        Publish();
+    }
+
+    /// <summary>接收端空出来了：清占用状态并通知页面续播。</summary>
+    private void ExitOccupied(string reason)
+    {
+        bool raise;
+        lock (_gate)
+        {
+            raise = _occupied;
+            _occupied = false;
+            _occupiedDeviceIds.Clear();
+        }
+
+        if (!raise)
+        {
+            return;
+        }
+
+        HostLog.Info($"[airplay] receiver free again: {reason}");
+        OccupancyChanged?.Invoke(false);
+        Publish();
+    }
+
     private void OnConnectionLost(string deviceId, Exception exception)
     {
+        CancellationTokenSource? session;
+        lock (_gate)
+        {
+            session = _sessionCts;
+        }
+
+        if (_disposed || session is null || session.IsCancellationRequested)
+        {
+            // 我们自己点的停止 / 切延迟 / 换音源：不算占用，也不该再重连。
+            HostLog.Info($"[airplay] connection closed after our own teardown id={deviceId}");
+            return;
+        }
+
         if (IsHotLatency(deviceId))
         {
             // Expected teardown of the old session while the new latency is negotiated: neither an
@@ -1837,11 +2504,21 @@ internal sealed class AirPlayService : IDisposable
                 _actives.Clear();
             }
 
-            // Network-level loss, not an internal bug: map to the documented "network" code.
-            SetError("network", $"投送中断：{exception.Message}");
             if (streamer is not null)
             {
                 _teardownTask = Task.Run(() => StopStreamer(streamer));
+            }
+
+            // 「对端主动掐断」在 AirPlay 里几乎都是接收端换了主人（手机接力 / Siri 换内容）。
+            // 这种情况按占用处理：暂停本机播放，后台一直重试，等空出来再自动续播。
+            if (LooksLikePeerTakeover(exception))
+            {
+                EnterOccupied(deviceId, exception.Message);
+            }
+            else
+            {
+                // Network-level loss, not an internal bug: map to the documented "network" code.
+                SetError("network", $"投送中断：{exception.Message}");
             }
 
             ScheduleAutoReconnect(deviceId);
@@ -1850,6 +2527,21 @@ internal sealed class AirPlayService : IDisposable
 
         SetTransientError("network", $"设备已断开：{exception.Message}");
         ScheduleAutoReconnect(deviceId);
+    }
+
+    /// <summary>对端主动关闭（而不是超时）就当作「接收端被抢占」。</summary>
+    private static bool LooksLikePeerTakeover(Exception exception)
+    {
+        if (exception is System.Net.Sockets.SocketException)
+        {
+            return true;
+        }
+
+        var text = exception.ToString();
+        return text.Contains("forcibly closed", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("reset by peer", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("中止了一个已建立的连接", StringComparison.Ordinal)
+            || text.Contains("Broken pipe", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnStreamerFaulted(Exception exception)
@@ -1879,13 +2571,179 @@ internal sealed class AirPlayService : IDisposable
 
     private void OnDevicesChanged(IReadOnlyList<AirPlayDeviceInfo> devices)
     {
+        List<AirPlayDeviceInfo> merged;
+        var now = Environment.TickCount64;
         lock (_gate)
         {
-            _devices = devices;
+            var incoming = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var device in devices)
+            {
+                incoming.Add(device.Id);
+                if (_deviceRoster.TryGetValue(device.Id, out var entry))
+                {
+                    entry.Info = device;
+                    entry.LastSeenTicks = now;
+                }
+                else
+                {
+                    _deviceRoster[device.Id] = new DeviceRosterEntry { Info = device, LastSeenTicks = now };
+                }
+            }
+
+            // 过期清理：正在投送 / 排队 / 握手的设备永不消失，其余设备留一段宽限期。
+            foreach (var id in _deviceRoster.Keys.ToArray())
+            {
+                if (incoming.Contains(id))
+                {
+                    continue;
+                }
+
+                if (IsDevicePinnedLocked(id) || now - _deviceRoster[id].LastSeenTicks <= DeviceRosterGraceMilliseconds)
+                {
+                    continue;
+                }
+
+                _deviceRoster.Remove(id);
+            }
+
+            // 已连上的设备即使这一轮 mDNS 没解析出来，也要留在列表里（否则行会凭空消失）。
+            foreach (var active in _actives)
+            {
+                if (incoming.Contains(active.Id))
+                {
+                    continue;
+                }
+
+                if (!_deviceRoster.ContainsKey(active.Id))
+                {
+                    _deviceRoster[active.Id] = new DeviceRosterEntry
+                    {
+                        Info = new AirPlayDeviceInfo
+                        {
+                            Id = active.Id,
+                            Name = active.Name,
+                            Host = string.Empty,
+                            Port = 7000,
+                            Kind = AirPlayDeviceKinds.Unknown,
+                        },
+                        LastSeenTicks = now,
+                    };
+                }
+                else
+                {
+                    _deviceRoster[active.Id].LastSeenTicks = now;
+                }
+            }
+
+            merged = new List<AirPlayDeviceInfo>(devices.Count + 4);
+            merged.AddRange(devices);
+            foreach (var pair in _deviceRoster)
+            {
+                if (!incoming.Contains(pair.Key))
+                {
+                    merged.Add(pair.Value.Info);
+                }
+            }
+
+            merged.Sort(static (left, right) => string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase));
+            _devices = merged;
         }
 
-        HostLog.Info($"[airplay] found {devices.Count} device(s)");
+        HostLog.Info($"[airplay] found {merged.Count} device(s)");
         Publish();
+    }
+
+    private bool IsDevicePinnedLocked(string deviceId)
+    {
+        if (string.Equals(_connectingDeviceId, deviceId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        foreach (var queued in _connectQueue)
+        {
+            if (string.Equals(queued.DeviceId, deviceId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        foreach (var active in _actives)
+        {
+            if (string.Equals(active.Id, deviceId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 整台电脑投送时把本机扬声器静音（声音只从接收端出）。500ms 对账一次：
+    /// 只有「音源=整台电脑 且 正在投送」才静音，其它情况一律恢复；如果静音后采到连续全零，
+    /// 说明这个端点静音会掐断 loopback，立刻恢复并记住不再自动静音。
+    /// </summary>
+    private void SyncSystemMute()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            AirPlayStreamer? streamer;
+            AirPlayCaptureMode mode;
+            lock (_gate)
+            {
+                streamer = _streamer;
+                mode = _captureMode;
+            }
+
+            if (mode != AirPlayCaptureMode.System)
+            {
+                _systemMuteBlocked = false;
+            }
+
+            // 选「整台电脑」之后一按投送就先静音（Connecting 阶段），不用等流真正跑起来；
+            // 取消/失败时状态回 Idle，定时器下一拍就会把扬声器恢复。
+            var wantMute = !_systemMuteBlocked && mode == AirPlayCaptureMode.System &&
+                           (streamer is { IsRunning: true } || _state is AirPlayState.Connecting);
+
+            // 只在「静音之后确实采到过声音，随后又整整 8 秒全零」时才判定「这个端点静音会把
+            // loopback 一起掐断」。之前用 2.5s + 不看是否采到过，歌曲间奏/起播前几秒的空档
+            // 会被误判成端点不支持，于是把扬声器又放开了（用户听感：整台电脑没静音）。
+            if (wantMute && _systemMuteApplied && streamer is not null &&
+                streamer.CaptureSilentMilliseconds > 8000 &&
+                streamer.LastAudibleTicks >= Volatile.Read(ref _systemMuteTicks))
+            {
+                _systemMuteBlocked = true;
+                wantMute = false;
+                HostLog.Warn("[airplay] 静音本机扬声器 8s 内 loopback 仍全零，已恢复扬声器（此端点不支持静音采集）");
+            }
+
+            if (wantMute == _systemMuteApplied)
+            {
+                return;
+            }
+
+            if (SystemAudioOutputService.SetDefaultMute(wantMute))
+            {
+                _systemMuteApplied = wantMute;
+                if (wantMute)
+                {
+                    Volatile.Write(ref _systemMuteTicks, Stopwatch.GetTimestamp());
+                }
+                HostLog.Info(wantMute
+                    ? "[airplay] 整台电脑投送：已静音本机扬声器（停止投送后自动恢复）"
+                    : "[airplay] 本机扬声器已恢复");
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            HostLog.Warn($"[airplay] system mute sync failed: {exception.GetType().Name}: {exception.Message}");
+        }
     }
 
     /// <summary>How long a macOS PIN prompt stays valid before the connect attempt fails.</summary>
@@ -1986,6 +2844,27 @@ internal sealed class AirPlayService : IDisposable
     }
 
     private void CancelConnect()
+    {
+        var cleared = 0;
+        lock (_gate)
+        {
+            cleared = _connectQueue.Count;
+            if (cleared > 0)
+            {
+                _connectQueue.Clear();
+            }
+        }
+
+        if (cleared > 0)
+        {
+            HostLog.Info($"[airplay] connect queue cleared ({cleared} pending)");
+        }
+
+        CancelCurrentConnect();
+    }
+
+    /// <summary>取消当前这一台握手，队列保持不变（下一台由 FinishConnect 接力）。</summary>
+    private void CancelCurrentConnect()
     {
         var cts = Interlocked.Exchange(ref _connectCts, null);
 
@@ -2089,6 +2968,12 @@ internal sealed class AirPlayService : IDisposable
             ActiveDeviceId = actives.Length > 0 ? actives[0].Id : null,
             ActiveDeviceName = actives.Length > 0 ? actives[0].Name : null,
             VolumePercent = _volumePercent,
+            QueuedCount = _connectQueue.Count,
+            QueuedDeviceIds = _connectQueue.Count == 0
+                ? Array.Empty<string>()
+                : _connectQueue.Select(entry => entry.DeviceId).ToArray(),
+            CaptureMode = _captureMode,
+            CaptureProcessId = _captureProcessId,
             Code = _code,
             Error = _error,
         };

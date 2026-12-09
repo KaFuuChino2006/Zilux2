@@ -7,24 +7,6 @@ using System.Text.Json;
 
 namespace Zilux2.Stems;
 
-/// <summary>契约里写死的音频参数（docs/zilux2-stems-contract.md §2.1）。</summary>
-internal static class StemsContract
-{
-    internal const int SampleRate = 44_100;
-
-    /// <summary>一个窗口 30 s；缓存文件名与窗口号都以它为单位。</summary>
-    internal const int WindowMs = 30_000;
-
-    internal const int WindowFrames = WindowMs * SampleRate / 1000;
-
-    /// <summary>HTDemucs 的段长（样本）；模型输入维度必须是它，宿主据此分窗。</summary>
-    internal const int SegmentFrames = 343_980;
-
-    internal const int MinWindowSec = 10;
-    internal const int MaxWindowSec = 30;
-    internal const int DefaultWindowSec = 30;
-}
-
 internal enum StemsState
 {
     Ready,
@@ -51,13 +33,24 @@ internal sealed class StemsRequest
     public int WindowSec { get; init; } = StemsContract.DefaultWindowSec;
 
     /// <summary>
-    /// 请求的分离轨数：2 = vocals/instrumental（契约默认），4 = drums/bass/other/vocals。
-    /// 4 轨供进阶智能过渡的 stem swap 使用；两种模式文件名不同，互不覆盖。
+    /// 请求的分离轨数：2 = vocals/instrumental（契约默认），4 = drums/bass/other/vocals，
+    /// 6 = 6s 模型的 drums/bass/other/vocals/guitar/piano。
+    /// 各档位文件名不同，互不覆盖；4 轨请求也能命中已有的 6 轨缓存。
     /// </summary>
-    public int Stems { get; init; } = 2;
+    public int Stems { get; init; } = StemsContract.TwoStemCount;
 
-    /// <summary>是否要 4 轨结果（drums/bass/other 会额外落盘）。</summary>
-    public bool FourStem => Stems >= 4;
+    /// <summary>是否需要额外的 drums/bass/other 三轨（4 轨，不含 6 轨）。</summary>
+    public bool FourStem => Stems is >= StemsContract.FourStemCount and < StemsContract.SixStemCount;
+
+    /// <summary>是否需要 guitar/piano（6 轨）。</summary>
+    public bool SixStem => Stems >= StemsContract.SixStemCount;
+
+    /// <summary>本次请求实际要求落盘的轨数（2/4/6）。</summary>
+    public int ProducedStems => SixStem
+        ? StemsContract.SixStemCount
+        : FourStem
+            ? StemsContract.FourStemCount
+            : StemsContract.TwoStemCount;
 
     /// <summary>44.1 kHz 下的窗口起点；窗口号永远按 30 s 网格计算。</summary>
     public long StartFrame => Window * (long)StemsContract.WindowFrames;
@@ -280,12 +273,12 @@ internal sealed class StemsMeta
 
     public required int SegmentMs { get; init; }
 
-    /// <summary>这份缓存落了几轨：2 = 旧版（vocals + inst），4 = 额外有 drums/bass/other。</summary>
+    /// <summary>这份缓存落了几轨：2 = 旧版（vocals + inst），4 = drums/bass/other/vocals，6 = 再加 guitar/piano。</summary>
     public int Stems { get; init; } = 2;
 
     /// <summary>
-    /// 残差归位后的浮点四轨重建误差（dBFS，越小越好）。归位之后「四轨之和 == 原音」
-    /// 仅受浮点舍入影响；旧缓存未标明测量阶段时为 NaN。
+    /// 残差归位后的浮点重建误差（dBFS，越小越好）。6 轨时残差只归 other（guitar/piano 不二次归位），
+    /// 归位之后「六轨之和 == 原音」仅受浮点舍入影响；旧缓存未标明测量阶段时为 NaN。
     /// </summary>
     public double ReconErrorDbfs { get; init; } = double.NaN;
 
@@ -340,7 +333,12 @@ internal static class StemsMetaJson
                 DurationMs = ReadInt64(root, "durationMs"),
                 SegmentMs = (int)ReadInt64(root, "segmentMs"),
                 // 旧版 meta 没有 stems 键：ReadInt64 返回 0，这里按 2 处理（T2-4 的读侧容错）。
-                Stems = ReadInt64(root, "stems") >= 4 ? 4 : 2,
+                // 6s 缓存写 6；4 轨缓存写 4。
+                Stems = ReadInt64(root, "stems") >= StemsContract.SixStemCount
+                    ? StemsContract.SixStemCount
+                    : ReadInt64(root, "stems") >= StemsContract.FourStemCount
+                        ? StemsContract.FourStemCount
+                        : StemsContract.TwoStemCount,
                 ReconErrorDbfs = root.TryGetProperty("reconStage", out var stage) && stage.ValueKind == JsonValueKind.String && stage.GetString() == "folded" && root.TryGetProperty("reconErrorDbfs", out var recon) && recon.ValueKind == JsonValueKind.Number
                     ? recon.GetDouble()
                     : double.NaN,

@@ -555,7 +555,10 @@ html[data-theme='dark'] .app.is-fx {
   overflow: hidden;
   background: rgb(var(--overlay-rgb) / 0.06);
   cursor: pointer;
-  isolation: isolate;
+  /* 推荐式一次 1600+ 张卡：离屏卡不参与绘制/合成，避免 1600 个图层把 GPU 拖死，
+     表现是页面动画时整机鼠标都卡。 */
+  content-visibility: auto;
+  contain-intrinsic-size: 160px 160px;
   transition: transform 0.22s var(--ease), box-shadow 0.22s var(--ease);
 }
 
@@ -636,7 +639,6 @@ html[data-theme='dark'] .app.is-fx {
   transform-origin: top center;
   transform: scaleY(calc(1 - var(--fx-collapse, 0) * 0.92));
   opacity: calc(1 - var(--fx-collapse, 0) * 1.15);
-  transition: opacity 0.08s linear;
 }
 .fx-daily {
   transform: translate3d(calc(var(--fx-collapse, 0) * 46vw), 0, 0);
@@ -644,7 +646,8 @@ html[data-theme='dark'] .app.is-fx {
 }
 /* 网格跟着封面带的收起来上移，滚到底就贴顶。 */
 .fx-cards {
-  top: calc((var(--fx-cover-h) - var(--fx-cards-overlap)) * (1 - var(--fx-collapse, 0)));
+  top: calc(var(--fx-cover-h) - var(--fx-cards-overlap));
+  transform: translate3d(0, calc((var(--fx-cover-h) - var(--fx-cards-overlap)) * var(--fx-collapse, 0) * -1), 0);
 }
 
 /* 左侧区块：上面是大封面（歌单第一首），下面是一条纯色条，条上写歌名 / 作者 / 时长。
@@ -774,7 +777,7 @@ html[data-theme='dark'] .app.is-fx {
   object-fit: cover;
   opacity: 0;
   transform-origin: center;
-  transition: opacity 0.5s cubic-bezier(.4, 0, .2, 1), transform 0.5s cubic-bezier(.4, 0, .2, 1), filter 0.5s cubic-bezier(.4, 0, .2, 1);
+  transition: opacity 0.5s cubic-bezier(.4, 0, .2, 1), transform 0.5s cubic-bezier(.4, 0, .2, 1);
 }
 .fx-hero-cover-img.is-on { opacity: 1; }
 .fx-hero-cover-img.is-bloom {
@@ -785,16 +788,14 @@ html[data-theme='dark'] .app.is-fx {
 
 .fx-hero-cover-img.is-out {
   transform: scale(0.94);
-  filter: blur(7px);
   opacity: 0;
   /* 旧层退场也走统一档位，别再单独写 0.5s。 */
-  transition: opacity var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease), filter var(--motion-fast) var(--motion-ease);
+  transition: opacity var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
 }
 
 @keyframes fx-hero-zoom {
   from {
     transform: scale(1.18) translateY(10px);
-    filter: blur(14px);
     opacity: 0;
   }
   55% {
@@ -802,7 +803,6 @@ html[data-theme='dark'] .app.is-fx {
   }
   to {
     transform: scale(1) translateY(0);
-    filter: none;
     opacity: 1;
   }
 }
@@ -832,12 +832,12 @@ html[data-theme='dark'] .app.is-fx {
 @keyframes fx-card-leaf {
   from {
     opacity: 0;
-    transform: perspective(720px) rotateY(-58deg) translateX(14px);
+    transform: translate3d(0, 12px, 0) scale(0.985);
   }
   55% { opacity: 1; }
   to {
     opacity: 1;
-    transform: perspective(720px) rotateY(0deg) translateX(0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -1456,9 +1456,9 @@ html[data-theme='dark'] .fx-name-rail {
 }
 
 @keyframes fx-home-label-in {
-  0%   { opacity: 0; transform: translate3d(-10px, 8px, 0); filter: blur(6px); letter-spacing: 0.22em; }
-  60%  { opacity: 1; letter-spacing: 0.08em; }
-  100% { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); letter-spacing: 0.05em; }
+  0%   { opacity: 0; transform: translate3d(-10px, 8px, 0); }
+  60%  { opacity: 1; }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 /* 首页的十字构图：竖条（skewX(6deg)，边线偏离垂直 6°）+ 横条。
@@ -1650,13 +1650,19 @@ html[data-theme='dark'] .fx-name-rail {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(96deg,rgb(6 6 10 / .36),rgb(6 6 10 / .20) 46%,transparent 85%), var(--lyric-cover-image) center / cover no-repeat;
-  filter: blur(8px);
+  /* 不要在这层挂 blur(8px)：它覆盖整块 hero，逐词扫光时每帧都要重算大图层。
+     用更重的暗渐变把封面压下去，视觉上仍是柔和的底，但不产生离屏 filter。 */
+  background:
+    radial-gradient(ellipse at 38% 48%, rgb(6 6 10 / .18), rgb(6 6 10 / .44) 58%, rgb(6 6 10 / .62) 100%),
+    linear-gradient(96deg, rgb(6 6 10 / .58), rgb(6 6 10 / .34) 48%, transparent 86%),
+    var(--lyric-cover-image) center / cover no-repeat;
+  filter: none;
 }
 .fx-hero-lyric-backdrop.is-current { opacity: 1; }
 .fx-hero-lyric-row, .fx-hero-lyric-trans {
-  filter: blur(0);
-  transition: filter 800ms cubic-bezier(.23,.52,.22,1), translate 420ms ease-in-out;
+  /* 不要给每一行挂 filter: blur(0)：每个 filter 都会单独开一个合成层，
+     逐词扫光时整页都在重绘。只有退场那一行才加 blur。 */
+  transition: translate 420ms ease-in-out;
 }
 .fx-hero-lyric-word { display: inline-block; position: relative; }
 @media (prefers-reduced-motion: no-preference) {
@@ -1666,7 +1672,10 @@ html[data-theme='dark'] .fx-name-rail {
   }
 }
 .fx-hero-lyric.is-retired > .fx-hero-lyric-row,
-.fx-hero-lyric.is-retired > .fx-hero-lyric-trans { filter: blur(1.4px); }
+.fx-hero-lyric.is-retired > .fx-hero-lyric-trans {
+  filter: blur(1.4px);
+  transition: filter 800ms cubic-bezier(.23,.52,.22,1), translate 420ms ease-in-out;
+}
 @media (prefers-reduced-motion: reduce) {
   .fx-hero-lyric-backdrop, .fx-hero-lyric-row, .fx-hero-lyric-trans { transition: none; }
 }
@@ -1674,7 +1683,9 @@ html[data-theme='dark'] .fx-name-rail {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  filter: drop-shadow(0 0 4px white) drop-shadow(0 0 10px rgb(255 255 255 / 0.75));
+  /* 每个词都挂 drop-shadow filter = 每个词一个离屏层，逐词扫光必卡。
+     改用文字自身的 text-shadow，视觉几乎一样，但跟着字形一起栅格化。 */
+  filter: none;
   opacity: 0;
   transition: opacity 320ms var(--ease);
 }
@@ -1685,7 +1696,7 @@ html[data-theme='dark'] .fx-name-rail {
   content: attr(data-text);
   display: block;
   color: #fff;
-  text-shadow: none;
+  text-shadow: 0 0 4px rgb(255 255 255 / .95), 0 0 10px rgb(255 255 255 / .65);
   mask-image: linear-gradient(90deg, black calc(var(--fx-lyric-fill) - min(4px, 100% - var(--fx-lyric-fill))), transparent calc(var(--fx-lyric-fill) + min(4px, var(--fx-lyric-fill))));
 }
 .fx-hero-lyric.is-past {
@@ -2016,11 +2027,8 @@ html[data-theme='dark'] .fx-name-rail {
   background:
     radial-gradient(circle,var(--sleeve-rule) .9px,transparent 1.2px) left top / 4px 5px repeat-y;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .library-lyric-layout .fx-hero-shell::after {
-    animation: sleeve-registration 7s ease-in-out infinite alternate;
-  }
-}
+/* 维护者：推荐式的印刷套准线保持静止。它每帧改 background-position，
+   在 200Hz 屏上会让整页持续产生主帧与样式重算。 */
 @keyframes sleeve-registration { to { background-position: 75% center, 0 0; } }
 /* A record sleeve and a typeset index share the active theme palette. */
 .wall:has(> .library-lyric-layout) {
@@ -2170,9 +2178,8 @@ html[data-theme='dark'] .fx-name-rail {
     background-image: linear-gradient(105deg,transparent 75%,color-mix(in srgb,var(--accent) 12%,transparent) 75%);
   }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .library-lyric-layout .fx-daily-view::before { animation: library-vinyl-turn 36s linear infinite; }
-}
+/* 维护者：推荐式黑胶保持静止。36s 无限旋转会让合成器每 vsync 重绘，
+   即使页面“看起来没动”也会持续占用 GPU 与主线程。 */
 @keyframes library-vinyl-turn { to { rotate: 1turn; } }
 /* Cover browsing uses jacket tiles; playback switches to a ruled track index. */
 .library-lyric-layout .fx-cards:not(.is-list) {
@@ -2339,3 +2346,7 @@ html[data-theme='dark'] .fx-name-rail {
 .wall:has(> .library-lyric-layout) .wall-head > :first-child {
   background: repeating-linear-gradient(90deg,var(--accent) 0 3px,transparent 3px 8px) right bottom / min(24%,78px) 4px no-repeat;
 }
+
+/* 推荐式：2500+ 卡片的离屏布局/绘制跳过，避免滚动时整机输入被拖住 */
+.fx-card-cover { background: var(--surface-hover); opacity: 0; transition: opacity .18s ease; }
+.fx-card-cover[src] { opacity: 1; }

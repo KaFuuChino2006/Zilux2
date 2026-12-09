@@ -23,7 +23,8 @@ internal static class CachePolicy
 
     public const int MaxStemMb = 16384;
 
-    public const int DefaultStemMb = 2048;
+    // 6 轨一个 30 s 窗口约 39 MB；1.5 GB 约 38 个窗口。
+    public const int DefaultStemMb = 1536;
 
     private static readonly object Gate = new();
     private static int _limitMb = DefaultMb;

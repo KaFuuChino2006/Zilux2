@@ -124,6 +124,20 @@ const ICONS: Record<string, string> = {
   plus: '<path d="M12 5.4v13.2M5.4 12h13.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/>',
   target:
     '<circle cx="12" cy="12" r="6.2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2.4v3.2M12 18.4v3.2M2.4 12h3.2M18.4 12h3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+
+  /* 投送接收端图标：按 Bonjour 型号归类，未知设备用 airplay 兜底。
+   * 形状照官方产品的轮廓做（实心剪影 + evenodd 镂空细节），和 Apple 设备图标观感一致。 */
+  homepod:
+    '<path fill-rule="evenodd" fill="currentColor" d="M12 2.6c3.4 0 5.9 2.2 5.9 6.1v6.7c0 3.1-2.5 5.2-5.9 5.2s-5.9-2.1-5.9-5.2V8.7c0-3.9 2.5-6.1 5.9-6.1Zm-4.4 3.9a.6.6 0 1 0 0 1.2h8.8a.6.6 0 1 0 0-1.2z"/>',
+  homepodMini:
+    '<path fill-rule="evenodd" fill="currentColor" d="M12 5.4a6.3 6.3 0 1 0 0 12.6 6.3 6.3 0 0 0 0-12.6ZM8.5 8.3a.56.56 0 1 0 0 1.12h7a.56.56 0 1 0 0-1.12z"/>',
+  mac: '<rect x="2.4" y="4.4" width="19.2" height="10.8" rx="1.9" fill="currentColor"/><path d="M9.7 15.2h4.6l.7 2.9h-6z" fill="currentColor"/><rect x="6.4" y="18.1" width="11.2" height="1.6" rx=".8" fill="currentColor"/>',
+  appletv:
+    '<path fill-rule="evenodd" fill="currentColor" d="M7.1 7.3h9.8a4.1 4.1 0 0 1 4.1 4.1v.7a4.1 4.1 0 0 1-4.1 4.1H7.1A4.1 4.1 0 0 1 3 12.1v-.7a4.1 4.1 0 0 1 4.1-4.1Zm4.28 3.9a.62.62 0 1 0 1.24 0 .62.62 0 0 0-1.24 0Z"/>',
+  speaker:
+    '<path fill-rule="evenodd" fill="currentColor" d="M7.4 2.8h9.2a2.6 2.6 0 0 1 2.6 2.6v13.2a2.6 2.6 0 0 1-2.6 2.6H7.4a2.6 2.6 0 0 1-2.6-2.6V5.4a2.6 2.6 0 0 1 2.6-2.6Zm4.6 2.2a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 0 0 0-3.5Zm0 5.1a4.15 4.15 0 1 0 0 8.3 4.15 4.15 0 0 0 0-8.3Z"/>',
+  appWindow:
+    '<rect x="3.6" y="5.2" width="16.8" height="13.6" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.9 9.1h16.2" stroke="currentColor" stroke-width="1.6"/><circle cx="6.6" cy="7.2" r=".82" fill="currentColor"/><circle cx="9.2" cy="7.2" r=".82" fill="currentColor"/><circle cx="11.8" cy="7.2" r=".82" fill="currentColor"/>',
 };
 
 /** 生成 SVG 图标（16×16 viewBox 24，随 currentColor）。 */

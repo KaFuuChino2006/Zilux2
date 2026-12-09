@@ -23,6 +23,8 @@ export interface OnlineTrack {
   vip?: boolean | null;
   /** 本地 CUE 分轨：在整轨镜像文件里的起始秒（0 表示整个文件） */
   startAt?: number;
+  /** 上游歌手 id（netease/qq 搜索会带；kugou 可能为空，前端按名字兜底）。 */
+  artistId?: string | null;
 }
 
 export interface OnlineSearchResult {

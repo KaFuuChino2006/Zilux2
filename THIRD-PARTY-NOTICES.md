@@ -1,22 +1,42 @@
-# 第三方代码说明（Third-Party Notices）
+# 第三方代码与许可说明（Third-Party Notices）
 
-本仓库整体按根目录 [`LICENSE`](LICENSE) 的 MIT 许可发布，但以下目录/文件包含第三方作品，需同时遵守其原始许可。
+Zilux2 自本许可变更提交起，**整体**按 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布，许可全文见仓库根目录 [`LICENSE`](LICENSE)。该许可覆盖仓库源码、`web/` 前端构建产物、便携版目录以及安装包中分发的全部内容。
 
-## web/src/ui/lumiere-folia/
+> 在此前版本中按 MIT 许可发布的代码，其已发布版本继续适用当时的 MIT 许可（MIT 不可撤销）；本文件描述的是当前仓库与后续分发物的许可状态。
 
-该目录下的文件改编自 **Folia**（https://github.com/chthollyphile/folia-major），版权归其原作者所有，遵循 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布。
+## web/src/ui/lumiere-folia/ —— 来自 Folia
 
-- 该目录及其衍生作品的使用、修改与分发需遵守 AGPL-3.0；
-- 本仓库其余部分（除该目录外）按 MIT 许可发布；
-- 后续版本已推进「纯字」播放效果的自研渲染替换，历史版本与包含该目录代码的构建仍按 AGPL-3.0 约束使用。
+- 上游：<https://github.com/chthollyphile/folia-major>
+- 快照版本：**v0.7.21**
+- 版权：Copyright (c) 2026 chthollyphile 及其贡献者
+- 许可：**AGPL-3.0**（上游 `package.json` 的 `license` 字段为 `AGPL-3.0`；许可全文保存在 `web/src/ui/lumiere-folia/LICENSE`）
 
-## 参考项目（未复制其界面资源或源代码）
+该目录为整目录移植/改编，包含 `components/visualizer/lumiere/`、`components/visualizer/tempera/`、`components/visualizer/sonnet/`、`services/`、`shims/`、`types/`、`utils/lyrics/`、`pixi/` 等。目录内各源文件保留上游版权头。
+
+当前 `web/src/` 下有 19 个模块直接 `import` 该目录（`web/src/main.ts` 与 `web/src/ui/` 下的 18 个文件），它们与它共同编译、打包、运行在同一个前端程序中，因此 **`web/` 前端整体按 AGPL-3.0 发布**，不按 AGPL-3.0 第 5 条末段的「独立程序合集（aggregate）」处理。包含该前端构建的便携版与安装包同样按 AGPL-3.0 分发。
+
+当前「纯字」档仍在调用 `createLumiereStage({ textOnly: true })`，底层使用该目录的 `LumierePixiRuntime` 与 `compileLumiereProgram`；「拼合」档使用该目录的 Tempera 运行时。相关效果并非独立自研渲染。
+
+## 基于 Folia 改写的目录外文件
+
+以下文件改编自 Folia v0.7.21，版权归原作者所有，按 AGPL-3.0 发布，并已在文件头保留版权、许可与修改说明：
+
+| 文件 | 上游来源 | 修改说明 |
+| --- | --- | --- |
+| `web/src/ui/lumiere.ts` | `src/components/visualizer/lumiere/VisualizerLumiere.tsx` | 改写为原生 TypeScript 适配层，接入 Zilux2 歌词模型、播放时钟与频谱 |
+| `web/src/ui/flowScene.ts` | `src/components/visualizer/tempera/VisualizerTempera.tsx` | 改写为原生 TypeScript 场景层，接入 Zilux2 毫秒时钟与歌词模型 |
+| `web/src/ui/lumiereSettings.ts` | `src/utils/lumiereTuning.ts` | 参数范围与归一化逻辑改编 |
+| `web/src/ui/flowSettings.ts` | `src/types.ts`（`DEFAULT_TEMPERA_TUNING`） | 默认参数与字段改编 |
+| `web/src/ui/textSettingsPanel.ts` | `src/components/visualizer/lumiere/LumiereSettingsPanel.tsx` | 滑块范围表改编 |
+| `web/src/online/lrc.ts` | `src/utils/lyrics/parserCore.ts`（`findTranslationsForSortedStartTimes`） | `pairByTime` 的贪心配对逻辑改编 |
+
+## 其他参考项目（未复制其源代码或界面资源）
 
 - Rhine Music Windows（MIT）—— 架构与工程方法参考
 - Mineradio（GPL-3.0）—— 设计思路参考
 
-### 拼合 / Tempera（2026-11-06 移植）
+## 分发与对应源码
 
-`web/src/ui/lumiere-folia/components/visualizer/tempera/` 及所需的 `sonnet/`、Pixi 公共辅助模块来自本地 Folia v0.7.21 源码快照（上游：https://github.com/chthollyphile/folia-major）。原作者保留版权，许可全文保存在 `web/src/ui/lumiere-folia/LICENSE`。本地快照没有可验证的 commit 元数据。
-
-本次复用原版分镜编译、构图、逐字布局、镜头、转场和后处理，并保留默认参数。移植修改限于 MotionValue 导入适配、删除未使用声明以通过本项目 TypeScript 检查，以及不传入针对 AI 代理的指令性注释。`web/src/ui/flowScene.ts` 负责连接 Zilux 歌词、播放时钟和生命周期；未移植 Folia 的 React 设置面板与用户图片库管理界面。默认使用 Folia 午夜主题；主题、字体、歌词时间轴和随机种子均会影响具体画面。
+- 对应源码：<https://github.com/KaFuuChino2006/Zilux2>
+- `tools/publish.ps1` 会把根目录 `LICENSE` 与本文件复制进 `dist/Zilux2/`，安装包随 payload 一并分发；安装后的程序目录内可查阅。
+- 如果你分发修改版，或通过网络向用户提供修改版的功能，请按 AGPL-3.0 第 4、5、6、13 条保留版权声明、标注修改日期，并提供完整对应源码。

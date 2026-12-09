@@ -17,7 +17,7 @@ import { bindAirplayMediaFlush, unbindAirplayMediaFlush } from '../airplay';
 /** 页面取流的固定目标采样率；宿主按同样格式重采样到 44.1k。 */
 const TARGET_RATE = 48000;
 /** 每块取流的帧数（48kHz 下约 21ms）；小块更小延迟，宿主侧再攒到 120ms 水位。 */
-const BLOCK_FRAMES = 1024;
+const BLOCK_FRAMES = 512;
 
 /**
  * AudioWorklet 处理器源码：把输入按 BLOCK_FRAMES 累积成一块 Int16 交织 PCM，
@@ -155,6 +155,19 @@ let outputAnalyser: AnalyserNode | null = null;
 let outputSink: GainNode | null = null;
 let outputBuffer: Uint8Array<ArrayBuffer> | null = null;
 let running = false;
+
+/**
+ * 取流时是否静音本地输出。默认 true（本软件音频就是被投送的那一路，本机不该再响一遍）；
+ * 音源切到「整台电脑」时由调用方关掉 —— 此时页面声音必须进系统混音，宿主管的是扬声器端点静音。
+ */
+let muteWhenCast = true;
+
+/** 切换「取流时是否静音本地输出」，立即作用到当前的 gain。 */
+export function setTapCastSilence(mute: boolean): void {
+  if (muteWhenCast === mute) return;
+  muteWhenCast = mute;
+  applyLocalGain(true);
+}
 let pendingStart = false;
 /** 播放器音量（0~1），取流期间本地 gain 恒为 0，停止取流后回落到这个值。 */
 let localVolume = 1;
@@ -1340,7 +1353,7 @@ function buildLocalGraph(ctx: AudioContext): boolean {
     localVolume = initialVolume;
     audio.volume = 1;
     localGain = ctx.createGain();
-    localGain.gain.value = running ? 0 : initialVolume;
+    localGain.gain.value = running && muteWhenCast ? 0 : initialVolume;
     // 所有 deck 的 gain 先汇到 deckMix，再统一进 EQ：交叉淡化时两首共用同一条 EQ/分析链路。
     deckMix = ctx.createGain();
     deckMix.gain.value = 1;
@@ -1541,7 +1554,7 @@ function ensureScriptProcessor(ctx: AudioContext): boolean {
 
 function applyLocalGain(immediate = false): void {
   if (!context || !localGain) return;
-  const target = running ? 0 : localVolume;
+  const target = running && muteWhenCast ? 0 : localVolume;
   try {
     if (immediate) {
       localGain.gain.cancelScheduledValues(context.currentTime);

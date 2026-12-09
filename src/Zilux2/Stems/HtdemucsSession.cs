@@ -9,17 +9,24 @@ namespace Zilux2.Stems;
 /// <summary>一次 30 s 窗口的分离结果（float32、44.1 kHz、立体声、已按统一 headroom 缩放）。</summary>
 internal sealed class StemSeparationResult
 {
-    /// <summary>模型输出的轨数（drums / bass / other / vocals）。</summary>
-    internal const int StemCount = 4;
+    /// <summary>6s 模型输出的最大轨数（drums/bass/other/vocals/guitar/piano）。</summary>
+    internal const int MaxStemCount = 6;
+
+    /// <summary>本次实际使用的模型轨数：6s 模型为 6，旧 4 轨模型为 4。</summary>
+    public required int StemCount { get; init; }
+
+    /// <summary>true 表示吉他/钢琴两轨可用（<see cref="StemCount"/> == 6）。</summary>
+    public bool HasSixStems => StemCount >= MaxStemCount;
 
     public required float[] VocalsLeft { get; init; }
 
     public required float[] VocalsRight { get; init; }
 
     /// <summary>
-    /// 4 轨分离结果，索引与模型输出槽位一致：0=drums、1=bass、2=other、3=vocals。
+    /// 模型全部轨，索引与模型输出槽位一致：
+    /// 0=drums、1=bass、2=other、3=vocals、4=guitar、5=piano（旧模型只有 0..3）。
     /// 每条都是 44.1 kHz 立体声、长度 <see cref="Frames"/>，与 vocals/inst 乘同一个 headroom 增益，
-    /// 所以 drums+bass+other 可以直接相加（stem swap 依赖这一点）。
+    /// 所以 drums+bass+other+guitar+piano 可以直接相加（stem swap 依赖这一点）。
     /// </summary>
     public required float[][] StemLeft { get; init; }
 
@@ -32,15 +39,18 @@ internal sealed class StemSeparationResult
 
     public required int Frames { get; init; }
 
-    /// <summary>加 headroom 之前的峰值（vocals 与 instrumental 合起来）。</summary>
+    /// <summary>加 headroom 之前的峰值（vocals 与 instrumental 合起来，等于六轨和的峰值）。</summary>
     public float Peak { get; init; }
 
-    /// <summary>两轨统一乘的增益；1 表示没有溢出。</summary>
+    /// <summary>全轨统一乘的增益；1 表示没有溢出。</summary>
     public float Gain { get; init; }
 
     public int Segments { get; init; }
 
     public long ElapsedMs { get; init; }
+
+    /// <summary>实际生效的 provider（cuda/cpu），用于 stems.done 日志。</summary>
+    public string Provider { get; init; } = "unknown";
 }
 
 internal sealed class HtdemucsException : Exception
@@ -56,28 +66,43 @@ internal sealed class HtdemucsException : Exception
 
 /// <summary>
 /// HTDemucs 模型会话：分窗推理 + 25% 重叠三角窗 OLA + 尾段钳位 + 全轨统一 headroom。
-/// 模型一次输出 4 轨（drums/bass/other/vocals），这里全套累加，2 轨视图只是其中的 vocals 槽位加
-/// mix − vocals 的 instrumental。
-/// 算法与 tools/stems-proto/Program.cs 保持一致，只是把缓冲区复用、把推理包成可复用会话。
+/// 一次输出 6 轨（drums/bass/other/vocals/guitar/piano；旧 4 轨模型只有前四轨），
+/// 这里全套累加，2 轨视图只是 vocals 槽位加 mix − vocals 的 instrumental。
+/// 输出布局按维度探测：既支持 (1,6,2,T) 也支持 (1,2,6,T)，不会静默错轨。
 /// </summary>
 internal sealed class HtdemucsSession : IDisposable
 {
     /// <summary>模型输入维度必须等于它；否则说明模型不对，直接拒绝。</summary>
     internal const int RequiredSegmentFrames = StemsContract.SegmentFrames;
 
-    /// <summary>输出 4 轨布局里的槽位：drums, bass, other, vocals。</summary>
+    /// <summary>输出布局里的槽位：drums, bass, other, vocals, guitar, piano。</summary>
     internal const int DrumStemIndex = 0;
 
     internal const int BassStemIndex = 1;
 
     internal const int OtherStemIndex = 2;
 
-    /// <summary>输出 4 轨布局里的 vocals 槽位（drums, bass, other, vocals）。</summary>
     internal const int VocalStemIndex = 3;
+
+    internal const int GuitarStemIndex = 4;
+
+    internal const int PianoStemIndex = 5;
+
+    /// <summary>槽位顺序的唯一定义，写盘/API/日志都以它为准。</summary>
+    internal static readonly string[] StemNames = { "drums", "bass", "other", "vocals", "guitar", "piano" };
 
     private const float OverlapRatio = 0.25f;
     private const float HeadroomPeak = 0.999f;
     private const float WeightFloor = 1e-8f;
+
+    private enum OutputLayout
+    {
+        /// <summary>(1, stems, 2, T)：旧 4 轨与 6s 导出默认布局。</summary>
+        StemMajor,
+
+        /// <summary>(1, 2, stems, T)：部分导出的转置布局。</summary>
+        ChannelMajor,
+    }
 
     private readonly InferenceSession _session;
     private readonly string _inputName;
@@ -86,14 +111,28 @@ internal sealed class HtdemucsSession : IDisposable
     private readonly int _stride;
     private readonly float[] _window;
     private readonly object _runGate = new();
+    private readonly int _stemCount;
+    private readonly OutputLayout _layout;
+    private readonly string _provider;
+    private readonly string _modelPath;
     private int _disposed;
 
-    private HtdemucsSession(InferenceSession session, string inputName, string outputName, int segment)
+    private HtdemucsSession(
+        InferenceSession session,
+        string inputName,
+        string outputName,
+        int segment,
+        int[] outputDimensions,
+        string provider,
+        string modelPath)
     {
         _session = session;
         _inputName = inputName;
         _outputName = outputName;
         _segment = segment;
+        _provider = provider;
+        _modelPath = modelPath;
+        (_stemCount, _layout) = DetectOutputLayout(outputDimensions, segment);
         var overlap = Math.Max(1, (int)MathF.Round(segment * OverlapRatio, MidpointRounding.AwayFromZero));
         _stride = Math.Max(1, segment - overlap);
         _window = MakeTriangleWindow(segment, overlap);
@@ -104,16 +143,28 @@ internal sealed class HtdemucsSession : IDisposable
 
     internal int SegmentFrames => _segment;
 
+    /// <summary>本会话模型实际输出的轨数（4 或 6）。</summary>
+    internal int StemCount => _stemCount;
+
+    internal string Provider => _provider;
+
+    /// <summary>载入的模型路径；模型切换时服务据此重建会话。</summary>
+    internal string ModelPath => _modelPath;
+
     /// <summary>给定窗口长度需要推理几段（用于日志与单元测试）。</summary>
     internal int CountSegments(int frames) => BuildSegmentStarts(frames, _segment, _stride, clampTail: true).Count;
 
-    /// <summary>打开会话；失败抛 <see cref="HtdemucsException"/>（model-load-failed / model-incompatible）。</summary>
+    /// <summary>
+    /// 打开会话；失败抛 <see cref="HtdemucsException"/>（model-load-failed / model-incompatible）。
+    /// 默认先尝试 CUDA EP，DLL 缺失或 session 创建失败时显式回落 CPU，并把原因写日志。
+    /// </summary>
     internal static HtdemucsSession Open(
         string modelPath,
         int threadCount,
         bool enableCpuMemArena = true,
         bool enableMemoryPattern = false,
-        int interOpThreads = 1)
+        int interOpThreads = 1,
+        int gpuDevice = 0)
     {
         if (string.IsNullOrWhiteSpace(modelPath))
         {
@@ -125,7 +176,7 @@ internal sealed class HtdemucsSession : IDisposable
             throw new HtdemucsException("model-load-failed", $"找不到人声分离模型：{modelPath}");
         }
 
-        var options = new SessionOptions
+        SessionOptions CreateOptions() => new()
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             IntraOpNumThreads = Math.Max(1, threadCount),
@@ -134,10 +185,24 @@ internal sealed class HtdemucsSession : IDisposable
             EnableMemoryPattern = enableMemoryPattern,
         };
 
+        var options = CreateOptions();
+        var selection = CudaExecutionProvider.Configure(options, gpuDevice);
         InferenceSession? session = null;
         try
         {
-            session = new InferenceSession(modelPath, options);
+            try
+            {
+                session = new InferenceSession(modelPath, options);
+            }
+            catch (Exception exception) when (selection.Provider == StemExecutionProvider.Cuda)
+            {
+                HostLog.Warn(
+                    $"stems.provider=cpu reason=session-create-failed type={exception.GetType().Name} message={exception.Message}");
+                options.Dispose();
+                options = CreateOptions();
+                session = new InferenceSession(modelPath, options);
+                selection = StemProviderSelection.Cpu("session-create-failed:" + exception.Message);
+            }
 
             var inputs = session.InputMetadata;
             var outputs = session.OutputMetadata;
@@ -158,7 +223,18 @@ internal sealed class HtdemucsSession : IDisposable
                     $"人声分离模型段长 {segment} 与契约要求的 {RequiredSegmentFrames} 不符");
             }
 
-            return new HtdemucsSession(session, inputName, outputName, segment);
+            var outputDimensions = outputs[outputName].Dimensions;
+            _ = DetectOutputLayout(outputDimensions, segment);
+
+            LogProvider(selection, outputDimensions);
+            return new HtdemucsSession(
+                session,
+                inputName,
+                outputName,
+                segment,
+                outputDimensions,
+                selection.Name,
+                modelPath);
         }
         catch
         {
@@ -173,8 +249,7 @@ internal sealed class HtdemucsSession : IDisposable
 
     /// <summary>
     /// 对一整窗 44.1 kHz 立体声做分离。输入数组长度至少为 <paramref name="frames"/>；
-    /// 4 轨（drums/bass/other/vocals）与派生的 vocals/instrumental 都已经是统一 headroom，
-    /// 峰值 ≤ 0.999。
+    /// 模型全部轨与派生的 vocals/instrumental 都已经是统一 headroom，峰值 ≤ 0.999。
     /// </summary>
     internal StemSeparationResult Separate(
         float[] mixLeft,
@@ -225,11 +300,11 @@ internal sealed class HtdemucsSession : IDisposable
 
         var starts = BuildSegmentStarts(frames, _segment, _stride, clampTail: true);
 
-        // 4 轨累加器，索引与模型输出槽位一致（drums/bass/other/vocals）。
-        // 多累加 3 轨只是一点内存带宽，远小于一次 ORT 推理，所以总是累加全套：
-        // 2 轨请求只取 vocals 槽位，4 轨请求直接拿全部；同一窗口的 vocals 在两种模式下
+        // 全部轨累加，索引与模型输出槽位一致（6s: drums/bass/other/vocals/guitar/piano）。
+        // 多累加几轨只是一点内存带宽，远小于一次 ORT 推理，所以总是累加全套：
+        // 2 轨请求只取 vocals 槽位，4/6 轨请求直接拿全部；同一窗口的 vocals 在各模式下
         // 逐样本一致，切换模式不会听到音色变化。
-        var stemCount = StemSeparationResult.StemCount;
+        var stemCount = _stemCount;
         var stemLeft = new float[stemCount][];
         var stemRight = new float[stemCount][];
         for (var stem = 0; stem < stemCount; stem++)
@@ -268,8 +343,6 @@ internal sealed class HtdemucsSession : IDisposable
 
         void Accumulate(ReadOnlySpan<float> output, int start)
         {
-            // 输出布局 (1, 4, 2, segment)：槽位 0..3 = drums/bass/other/vocals，
-            // 每个槽位里两个声道各占一段。
             if (output.Length < stemCount * 2 * _segment)
             {
                 throw new HtdemucsException(
@@ -279,8 +352,7 @@ internal sealed class HtdemucsSession : IDisposable
 
             for (var stem = 0; stem < stemCount; stem++)
             {
-                var leftOffset = stem * 2 * _segment;
-                var rightOffset = leftOffset + _segment;
+                var (leftOffset, rightOffset) = StemOffsets(stem);
                 var targetLeft = stemLeft[stem];
                 var targetRight = stemRight[stem];
                 for (var i = 0; i < _segment; i++)
@@ -298,7 +370,7 @@ internal sealed class HtdemucsSession : IDisposable
             }
         }
 
-        // 就地归一化：stemLeft/stemRight 从累加缓冲直接变成最终 4 轨，省掉一份 42 MB 的拷贝。
+        // 就地归一化：stemLeft/stemRight 从累加缓冲直接变成最终各轨，省掉一份大数组拷贝。
         var vocalLeft = new float[outputFrames];
         var vocalRight = new float[outputFrames];
         var instrumentalLeft = new float[outputFrames];
@@ -324,8 +396,8 @@ internal sealed class HtdemucsSession : IDisposable
             instrumentalLeft[i] = instLeft;
             instrumentalRight[i] = instRight;
 
-            // peak 只看 vocals + instrumental：headroom 增益必须与旧 2 轨实现逐样本一致，
-            // 否则同一窗口在旧版/新版算出的音轨对不上。4 轨沿用同一增益，保证仍可与 inst 相加。
+            // peak 只看 vocals + instrumental：这正是六轨和（inst = mix − vocals）；
+            // 统一增益保证所有轨仍可与 inst 相加。
             var magnitude = MathF.Max(
                 MathF.Max(MathF.Abs(left), MathF.Abs(right)),
                 MathF.Max(MathF.Abs(instLeft), MathF.Abs(instRight)));
@@ -356,6 +428,7 @@ internal sealed class HtdemucsSession : IDisposable
 
         return new StemSeparationResult
         {
+            StemCount = stemCount,
             VocalsLeft = vocalLeft,
             VocalsRight = vocalRight,
             StemLeft = stemLeft,
@@ -367,7 +440,79 @@ internal sealed class HtdemucsSession : IDisposable
             Gain = gain,
             Segments = starts.Count,
             ElapsedMs = watch.ElapsedMilliseconds,
+            Provider = _provider,
         };
+    }
+
+    /// <summary>(stem, channel) → 输出平面里的偏移；按探测到的布局计算。</summary>
+    private (int Left, int Right) StemOffsets(int stem)
+    {
+        if (_layout == OutputLayout.ChannelMajor)
+        {
+            // (1, 2, stems, T)：先声道后轨。
+            var left = stem * _segment;
+            return (left, (_stemCount + stem) * _segment);
+        }
+
+        // (1, stems, 2, T)：先轨后声道（旧 4 轨导出与 6s fp32 都是这种）。
+        var leftOffset = stem * 2 * _segment;
+        return (leftOffset, leftOffset + _segment);
+    }
+
+    private static (int StemCount, OutputLayout Layout) DetectOutputLayout(int[] dimensions, int segment)
+    {
+        var dims = dimensions ?? Array.Empty<int>();
+        if (dims.Length < 3 || dims[^1] != segment)
+        {
+            throw new HtdemucsException(
+                "model-incompatible",
+                $"人声分离模型输出维度非法：[{string.Join(",", dims)}]（期望 [1,4|6,2,{segment}] 或 [1,2,4|6,{segment}]）");
+        }
+
+        var a = dims[^3];
+        var b = dims[^2];
+        if (b == 2 && (a == 4 || a == 6))
+        {
+            return (a, OutputLayout.StemMajor);
+        }
+
+        if (a == 2 && (b == 4 || b == 6))
+        {
+            return (b, OutputLayout.ChannelMajor);
+        }
+
+        throw new HtdemucsException(
+            "model-incompatible",
+            $"人声分离模型输出布局无法识别：[{string.Join(",", dims)}]（期望 [1,6,2,{segment}] 或 [1,2,6,{segment}]）");
+    }
+
+    private static void LogProvider(StemProviderSelection selection, int[] outputDimensions)
+    {
+        try
+        {
+            var stemCount = (outputDimensions.Length >= 3 && outputDimensions[^2] == 2)
+                ? outputDimensions[^3]
+                : outputDimensions[^2];
+            HostLog.Info(
+                $"stems.provider={selection.Name} device={selection.DeviceId} reason={selection.Reason} " +
+                $"stems={stemCount} output=[{string.Join(",", outputDimensions)}] " +
+                $"dirs=[{string.Join(";", selection.Directories)}] preloaded={selection.Preloaded.Length} " +
+                $"missing=[{string.Join(",", selection.Missing)}]");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // 日志失败不影响分离。
+        }
+
+        try
+        {
+            var providers = OrtEnv.Instance().GetAvailableProviders();
+            HostLog.Info($"stems.providers-available=[{string.Join(",", providers)}]");
+        }
+        catch (Exception exception) when (exception is OnnxRuntimeException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            HostLog.Warn($"stems.providers-available=unknown reason={exception.GetType().Name}:{exception.Message}");
+        }
     }
 
     private Tensor<float> FindOutput(IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results)

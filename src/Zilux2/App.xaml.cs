@@ -608,7 +608,7 @@ public partial class App : Application
         {
             // Classic RAOP is always available; the AirPlay 2 factory is tried first for devices that
             // advertise it (HomePod / Apple TV) and falls back to RAOP when pairing fails (§12.3).
-            return new AirPlayService(
+            var service = new AirPlayService(
                 new AirPlayDiscovery(),
                 static () => new AlacAudioEncoder(),
                 // AirPlay 2 receivers decode ALAC regardless of the advertised ct, so the AP2 path
@@ -633,6 +633,11 @@ public partial class App : Application
                         ? options.ReceiverLatencyMilliseconds
                         : AirPlayService.DefaultLatencyMilliseconds,
                     pinProvider: pinProvider));
+
+            // 指定进程 loopback（VAD\Process_Loopback）只有 Win10 build 20348+ 才有；
+            // 这里只注入工厂，真正用不用由页面选的音源决定。
+            service.SetProcessCaptureFactory(static processId => Zilux2.Audio.PerAppLoopbackCapture.TryCreate(processId));
+            return service;
         }
         catch (Exception exception)
         {

@@ -523,6 +523,13 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
             // 契约默认 7000：有 RAOP SRV 端口（通常 5000）就用它，否则用 AirPlay 端口（7000）。
             Port = device.Port > 0 ? device.Port : 7000,
             Model = string.IsNullOrEmpty(model) ? null : model,
+            // 图标分类只看 Apple 型号标识 am，不看自定义 model：第三方音箱的 model 是自家名字。
+            ModelName = string.IsNullOrEmpty(device.ModelName) ? null : device.ModelName,
+            Kind = AirPlayDeviceKinds.Classify(device.ModelName, device.Model),
+            // HomePod 立体声对的两只在 mDNS 里共享同一个 gid；单只音箱通常没有这个键。
+            GroupId = device.Txt.TryGetValue("gid", out var groupId) && !string.IsNullOrWhiteSpace(groupId)
+                ? groupId
+                : null,
             RequiresPassword = device.IsPasswordProtected,
             SupportsAirPlay2 = device.SupportsAirPlay2,
         };

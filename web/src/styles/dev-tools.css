@@ -254,6 +254,14 @@
 }
 
 .mixhud-kv-value.is-bad { color: var(--danger); }
+.mixhud-kv-value.is-working {
+  color: var(--accent, #7ad7ff);
+  animation: mixhud-working 1.2s ease-in-out infinite;
+}
+@keyframes mixhud-working {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
 
 .mixhud-sep {
   height: 1px;

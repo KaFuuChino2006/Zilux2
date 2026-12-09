@@ -19,6 +19,21 @@ internal sealed class AirPlayDeviceInfo
 
     public string? Model { get; init; }
 
+    /// <summary>TXT 的 <c>am</c>（Apple 型号标识，如 <c>AudioAccessory5,1</c>）；第三方设备常为空。</summary>
+    public string? ModelName { get; init; }
+
+    /// <summary>
+    /// 图标分类，取值见 <see cref="AirPlayDeviceKinds"/>：页面按它画 HomePod / HomePod mini /
+    /// Mac / Apple TV 的图标，未知设备回落到默认图标。
+    /// </summary>
+    public string Kind { get; init; } = AirPlayDeviceKinds.Unknown;
+
+    /// <summary>
+    /// Bonjour TXT 的 <c>gid</c>：HomePod 立体声对的两只共享同一个值。非空表示这可能是成对
+    /// 设备，投送时两路 SETUP 带同一个 <c>groupUUID</c>，接收端才会把两只当一组播。
+    /// </summary>
+    public string? GroupId { get; init; }
+
     /// <summary>True when the TXT record says the device asks for a password.</summary>
     public bool RequiresPassword { get; init; }
 

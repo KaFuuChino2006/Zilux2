@@ -5,6 +5,7 @@
   <img alt=".NET" src="https://img.shields.io/badge/.NET-10-512bd4?style=flat-square">
   <img alt="Vite" src="https://img.shields.io/badge/Vite-7-646cff?style=flat-square">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178c6?style=flat-square">
+  <img alt="license" src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square">
 </p>
 
 > **Zilux2** — 新一代创意播放器：把歌词、封面和节奏变成画面。
@@ -216,14 +217,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1 -Version <
 
 ## 许可与致谢
 
-本项目以 **MIT License** 开源（见仓库根目录 [`LICENSE`](LICENSE)）：代码可自由使用、修改、分发（含商用），保留原作者版权声明即可。
+本项目整体以 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布（见仓库根目录 [`LICENSE`](LICENSE)）：可自由使用、修改、分发，但分发修改版或通过网络向用户提供修改版功能时，必须按 AGPL-3.0 保留原作者版权声明、标注修改日期，并提供完整对应源码。仓库源码、`web/` 前端构建产物、便携版目录与安装包适用同一许可。
 
-> **例外说明**：「纯字」与「拼合」播放效果包含移植 / 改编自 Folia（[chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)，AGPL-3.0）。`web/src/ui/lumiere-folia/` 目录下的文件版权归原作者所有，遵循 AGPL-3.0 许可（详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)）；「拼合」当前直接使用 Folia v0.7.21 的渲染实现；包含该部分代码的构建须遵守其 AGPL-3.0 许可。
+`web/src/ui/lumiere-folia/` 移植自 [Folia v0.7.21](https://github.com/chthollyphile/folia-major)（AGPL-3.0），版权归原作者所有；「纯字」「拼合」等效果当前直接使用其渲染实现，`web/src/ui/` 下多个模块直接导入并与其一起构建，因此前端整体按 AGPL-3.0 发布。详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
+
+> 此前按 MIT 许可发布的版本继续适用其发布时的 MIT 许可（MIT 不可撤销）。
+
+对应源码：<https://github.com/KaFuuChino2006/Zilux2>
 
 架构与工程方法参考了以下开源项目（未复制其界面资源）：
 
 - Rhine Music Windows（MIT）
-- Folia（AGPL-3.0，歌词渲染代码来源，见上方说明）
 - Mineradio（GPL-3.0，参考设计思路）
 
 

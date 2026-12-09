@@ -8,10 +8,10 @@ using System.Threading;
 namespace Zilux2.Stems;
 
 /// <summary>
-/// 按需下载人声分离模型（约 130 MB）。
+/// 按需下载 6 轨人声分离模型（258 MB）。
 ///
-/// 安装包不再带模型：首次要用分离时才落盘到 %LOCALAPPDATA%\Zilux2\models\。
-/// 下载走 <see cref="Mirrors"/> 里的镜像（hf-mirror 优先，官方站兜底），
+/// 安装包默认把模型一起放进 models\（发布脚本 -WithModel）；只有在缺失时才落盘到
+/// %LOCALAPPDATA%\Zilux2\models\。下载走 <see cref="Mirrors"/>（hf-mirror 优先，官方站兜底），
 /// 落成 .part 后先校验 SHA-256 再改名，避免半截文件被会话加载。
 /// </summary>
 internal sealed class StemModelInstaller : IDisposable
@@ -36,8 +36,10 @@ internal sealed class StemModelInstaller : IDisposable
                 list.Add(custom.Trim());
             }
 
-            list.Add("https://hf-mirror.com/itamiArika/htdemucs-int8-memory/resolve/main/" + StemSeparationService.ModelFileName);
-            list.Add("https://huggingface.co/itamiArika/htdemucs-int8-memory/resolve/main/" + StemSeparationService.ModelFileName);
+            list.Add("https://hf-mirror.com/StemSplitio/htdemucs-6s-onnx/resolve/main/" +
+                     StemSeparationService.ModelDownloadFileName);
+            list.Add("https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/" +
+                     StemSeparationService.ModelDownloadFileName);
             return list;
         }
     }
@@ -81,6 +83,8 @@ internal sealed class StemModelInstaller : IDisposable
                     Error = _error,
                     Attempt = _attempt,
                     Path = TargetPath,
+                    Model = StemSeparationService.ModelFileName,
+                    Stems = StemsContract.SixStemCount,
                 };
             }
         }
@@ -310,4 +314,10 @@ internal sealed class StemModelStatus
     public int Attempt { get; set; }
 
     public string Path { get; set; } = string.Empty;
+
+    /// <summary>当前模型文件名（6s），旧前端忽略即可。</summary>
+    public string Model { get; set; } = string.Empty;
+
+    /// <summary>模型能输出的轨数（6）。</summary>
+    public int Stems { get; set; }
 }

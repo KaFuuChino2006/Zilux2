@@ -28,8 +28,15 @@ export const V2_A_SWEEP_LP_MIN_HZ = 700;
 export const V2_B_SWEEP_HP_MAX_HZ = 12000;
 
 /** 曲线采样步长（进度 0–1）。100 点足够让 AudioParam 排出听不出台阶的斜坡。 */
-/** B 进场起始电平（dB）：-18 dB ≈ 从走廊尽头传进来。 */
+/**
+ * B 进场起始电平（dB），仅保留作调试口径对照。
+ *
+ * 旧实现直接从这里起：前奏当窗口时 B 第一帧就是 −18 dB，用户听感是「B 突然插进来、
+ * 一上来就很大声」。现在的曲线从真正的 0 起（见 bEntryGain）。
+ */
 export const V2_B_ENTRY_FROM_DB = -18;
+/** B 进场前这段进度保持绝对静音：避开起始瞬态与「第二首歌提前露头」。 */
+export const V2_B_ENTRY_SILENT_P = 0.08;
 /** 紧凑换手时 B 在「换手前」的电平：−60 dB ≈ 只有一点空气感，听不出第二首歌。 */
 export const V2_B_GHOST_DB = -60;
 /** 到这个进度（占整条过渡）B 已经到 0 dB，之后保持满音量等唱词。 */
@@ -139,6 +146,9 @@ export interface V2PlanInput {
    * 不参与曲线计算；不传时 `V2Plan` 对象与旧版完全一致。
    */
   duckScale?: number;
+  /** 产品默认：三层频段错峰铺开（低频先、中频次、人声后），而不是集中在末尾。
+   *  单测/离线旧快照不传，保持旧曲线逐位不变。 */
+  distributed?: boolean;
 }
 
 export interface V2Plan {
@@ -241,14 +251,17 @@ export function logSweep(fromHz: number, toHz: number, p: number): number {
  *   末小节：A 只剩 700 Hz 以下的一层薄影，自然消失。
  */
 /**
- * B 的进场音量（线性增益）。平滑用 smoothstep，避免 0 dB 处出现折角。
- * `p >= V2_B_ENTRY_END_P` 时恒为 1。
+ * B 的进场音量（线性增益）：必须是「从无到有」。
+ *
+ * 0–8% 硬静音；8–90% 用 smoothstep 的平方缓入——前段几乎听不见，中段才慢慢浮出来，
+ * 90% 到满音量。这样无论 B 的前奏多满，听感都是从空气里长出来，而不是半路插进来。
  */
 export function bEntryGain(p: number): number {
   const t = Math.max(0, Math.min(1, p / V2_B_ENTRY_END_P));
-  const eased = t * t * (3 - 2 * t);
-  const from = 10 ** (V2_B_ENTRY_FROM_DB / 20);
-  return from + (1 - from) * eased;
+  const u = Math.max(0, Math.min(1, (t - V2_B_ENTRY_SILENT_P) / (1 - V2_B_ENTRY_SILENT_P)));
+  const eased = u * u * (3 - 2 * u);
+  // 再平方一次：把起步压得更轻，避免「刚过静音段就有一层可闻的 B」。
+  return eased * eased;
 }
 
 export function buildV2Plan(input: V2PlanInput): V2Plan {
@@ -347,12 +360,12 @@ export function buildV2Plan(input: V2PlanInput): V2Plan {
       //   80% 之后 ：人声交换，A 的中/高频收掉，B 中频抬满、低频补到 1
       // 百分比是**整段过渡的进度**，不是换手段内部进度。
       // 两侧低频律动越不像，越晚开始叠（lowStartP 由 bassCorrelation 决定）。
-      const bassStart = clamp(input.lowStartP ?? 0.30, 0.30, 0.45);
-      const bassEnd = bassStart + 0.20;
-      // 用户听感：B 的乐器还是进得太快，把中频入口再往后推（默认 58%）。
-      const midAt = clamp(input.midAt ?? 0.58, 0.45, 0.70);
-      // 交换点可被外部按强拍微调（0.65–0.90），默认 0.80。
-      const vocalAt = clamp(input.vocalAt ?? 0.80, 0.65, 0.90);
+      const distributed = input.distributed === true;
+      const bassStart = clamp(input.lowStartP ?? (distributed ? 0.10 : 0.30), distributed ? 0.10 : 0.30, 0.45);
+      const bassEnd = bassStart + (distributed ? 0.36 : 0.20);
+      // 分布式：中频 24% 就开始垫，但只到 mid 目标；人声 64% 才开始让位。
+      const midAt = clamp(input.midAt ?? (distributed ? 0.24 : 0.58), distributed ? 0.24 : 0.45, 0.70);
+      const vocalAt = clamp(input.vocalAt ?? (distributed ? 0.64 : 0.80), distributed ? 0.64 : 0.65, 0.90);
       const smooth = (t: number) => t * t * (3 - 2 * t);
       const bTarget = clamp(input.bassTarget ?? 0.62, 0.5, 0.7);
       const aKeep = clamp(input.aLowKeep ?? 0.6, 0.55, 0.65);
@@ -456,7 +469,7 @@ export function buildV2Plan(input: V2PlanInput): V2Plan {
   }
 
   const entryNote = !compact && input.bEntry
-    ? `，B 从 ${V2_B_ENTRY_FROM_DB}dB 渐入到 ${Math.round(V2_B_ENTRY_END_P * 100)}% 满音量`
+    ? `，B 从静音缓入到 ${Math.round(V2_B_ENTRY_END_P * 100)}% 满音量`
     : '';
   const compactNote = compact
     ? `，A 在 ${Math.round(swapStartP * 100)}% 前保持原样，最后 ${(swapShare * 100).toFixed(0)}% 才换手`

@@ -1,3 +1,11 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
+ * 本文件中的 pairByTime 改编自 Folia v0.7.21 的
+ * src/utils/lyrics/parserCore.ts（findTranslationsForSortedStartTimes）。
+ * 修改：适配 Zilux2 的 LyricLine 模型（2026-11-06）。
+ * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
+ */
 /** LRC 解析与时间轴查找（网易云 / QQ 的歌词都是 LRC 文本）。 */
 
 export interface LyricLine {

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 
 namespace Zilux2.Audio;
@@ -192,6 +193,251 @@ internal static class SystemAudioOutputService
             {
                 Marshal.ReleaseComObject(enumerator);
             }
+        }
+    }
+
+    /// <summary>
+    /// 静音/取消静音系统默认播放端点。整台电脑投送时用：本机扬声器静音，声音只从接收端出。
+    /// 注意：部分设备在端点静音后 loopback 采集会变全零，调用方需要有自己的兜底检测。
+    /// </summary>
+    public static bool SetDefaultMute(bool mute) => ApplyRenderSilence(mute);
+
+    /// <summary>
+    /// 上次静音时记下的每个端点原始音量（端点 id → 0..1），进程崩溃后靠它还原音量。
+    /// </summary>
+    private static readonly Dictionary<string, float> SavedVolumes = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object SilenceGate = new();
+
+    private static string SilenceStatePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Zilux2", "state", "render-silence.json");
+
+    /// <summary>
+    /// 把所有「活动」渲染端点静音 + 主音量拉到 0，并记下原音量；解除时逐个还原。
+    /// <para>
+    /// 为什么要全部端点而不是只动默认端点：用户的实际出声设备经常不是默认端点
+    /// （前置面板 / HDMI / 2nd output），只静音默认端点会出现「日志说静音了，扬声器还在响」。
+    /// 同时写音量 0 是因为有些 Realtek 驱动会忽略端点 mute 标志。
+    /// </para>
+    /// </summary>
+    public static bool ApplyRenderSilence(bool mute)
+    {
+        lock (SilenceGate)
+        {
+            LoopbackCapture.IMMDeviceEnumerator? enumerator = null;
+            IMMDeviceCollection? devices = null;
+            var silenced = 0;
+            var total = 0;
+
+            try
+            {
+                if (mute)
+                {
+                    LoadSavedVolumes();
+                }
+
+                enumerator = (LoopbackCapture.IMMDeviceEnumerator)new LoopbackCapture.MMDeviceEnumeratorComObject();
+                if (enumerator.EnumAudioEndpoints(DataFlowRender, 1, out devices) != 0 || devices is null)
+                {
+                    return false;
+                }
+
+                if (devices.GetCount(out var count) != 0)
+                {
+                    return false;
+                }
+
+                for (var index = 0u; index < count; index++)
+                {
+                    LoopbackCapture.IMMDevice? device = null;
+                    IAudioEndpointVolume? endpoint = null;
+                    try
+                    {
+                        if (devices.Item(index, out device) != 0 || device is null)
+                        {
+                            continue;
+                        }
+
+                        total++;
+
+                        if (device.GetId(out var deviceId) != 0 || string.IsNullOrWhiteSpace(deviceId))
+                        {
+                            continue;
+                        }
+
+                        var iid = typeof(IAudioEndpointVolume).GUID;
+                        if (device.Activate(ref iid, 23, IntPtr.Zero, out var activated) != 0 ||
+                            activated is not IAudioEndpointVolume endpointVolume)
+                        {
+                            continue;
+                        }
+
+                        endpoint = endpointVolume;
+
+                        if (mute)
+                        {
+                            if (!SavedVolumes.ContainsKey(deviceId) &&
+                                endpoint.GetMasterVolumeLevelScalar(out var current) >= 0)
+                            {
+                                SavedVolumes[deviceId] = current;
+                            }
+
+                            var hr = endpoint.SetMute(true, Guid.Empty);
+                            var hr2 = endpoint.SetMasterVolumeLevelScalar(0f, Guid.Empty);
+                            var mutedOk = endpoint.GetMute(out var nowMuted) >= 0 && nowMuted;
+                            var quietOk = endpoint.GetMasterVolumeLevelScalar(out var nowVolume) >= 0 && nowVolume <= 0.001f;
+                            if (mutedOk || quietOk)
+                            {
+                                silenced++;
+                            }
+                            else
+                            {
+                                HostLog.Warn(
+                                    $"[audioOutput] silence ignored on {deviceId} (mute hr=0x{hr:X8} muted={nowMuted} " +
+                                    $"volume hr=0x{hr2:X8} volume={nowVolume:F3})");
+                            }
+                        }
+                        else
+                        {
+                            endpoint.SetMute(false, Guid.Empty);
+                            if (SavedVolumes.TryGetValue(deviceId, out var saved))
+                            {
+                                endpoint.SetMasterVolumeLevelScalar(saved, Guid.Empty);
+                            }
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        HostLog.Warn($"[audioOutput] silence endpoint #{index}: {exception.GetType().Name}: {exception.Message}");
+                    }
+                    finally
+                    {
+                        ReleaseQuietly(endpoint);
+                        ReleaseQuietly(device);
+                    }
+                }
+
+                if (mute)
+                {
+                    SaveSavedVolumes();
+                    HostLog.Info($"[audioOutput] render silence on: {silenced}/{total} endpoints muted");
+                    return silenced > 0;
+                }
+
+                SavedVolumes.Clear();
+                DeleteSavedVolumes();
+                HostLog.Info($"[audioOutput] render silence off: {total} endpoints restored");
+                return true;
+            }
+            catch (Exception exception)
+            {
+                HostLog.Warn($"[audioOutput] render silence failed: {exception.GetType().Name}: {exception.Message}");
+                return false;
+            }
+            finally
+            {
+                ReleaseQuietly(devices);
+                ReleaseQuietly(enumerator);
+            }
+        }
+    }
+
+    /// <summary>启动时把上次残留的静音/音量还原掉（进程被杀导致的「电脑一直没声」）。</summary>
+    public static void RestoreRenderSilenceOnStartup()
+    {
+        try
+        {
+            if (!File.Exists(SilenceStatePath))
+            {
+                return;
+            }
+
+            LoadSavedVolumes();
+            HostLog.Info($"[audioOutput] restoring {SavedVolumes.Count} endpoint volume(s) left by a previous run");
+            ApplyRenderSilence(false);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[audioOutput] restore render silence failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private static void LoadSavedVolumes()
+    {
+        try
+        {
+            if (!File.Exists(SilenceStatePath))
+            {
+                return;
+            }
+
+            var json = File.ReadAllText(SilenceStatePath);
+            var map = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, float>>(json);
+            if (map is null)
+            {
+                return;
+            }
+
+            foreach (var pair in map)
+            {
+                SavedVolumes[pair.Key] = pair.Value;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void SaveSavedVolumes()
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(SilenceStatePath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            File.WriteAllText(
+                SilenceStatePath,
+                System.Text.Json.JsonSerializer.Serialize(SavedVolumes));
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[audioOutput] save silence state failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private static void DeleteSavedVolumes()
+    {
+        try
+        {
+            if (File.Exists(SilenceStatePath))
+            {
+                File.Delete(SilenceStatePath);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void ReleaseQuietly(object? comObject)
+    {
+        if (comObject is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Marshal.IsComObject(comObject))
+            {
+                Marshal.ReleaseComObject(comObject);
+            }
+        }
+        catch
+        {
         }
     }
 

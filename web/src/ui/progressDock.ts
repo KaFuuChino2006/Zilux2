@@ -40,7 +40,7 @@ export interface ProgressDockOptions {
 }
 
 /** 显示优先级：越靠前越优先。 */
-const TASK_ORDER = ['model', 'stem', 'transition'];
+const TASK_ORDER = ['model', 'stem', 'v3', 'transition'];
 const FINISH_HOLD_MS = 1400;
 
 export class ProgressDock {

@@ -81,6 +81,38 @@ foreach ($file in $rootFiles) {
     }
 }
 
+# ---- 3b) cuda\ 与 models\ 子目录：按大小 + 修改时间跳过，不做全量哈希（cuda 约 1.6 GB）----
+function Sync-Subdirectory {
+    param([string]$Name, [switch]$AdditiveOnly)
+    $srcDir = Join-Path $Source $Name
+    if (-not (Test-Path $srcDir)) { return }
+    $dstDir = Join-Path $Target $Name
+    if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+    $copied = 0
+    $bytes = 0L
+    foreach ($file in Get-ChildItem $srcDir -File) {
+        $dest = Join-Path $dstDir $file.Name
+        $same = (Test-Path $dest) -and
+                ((Get-Item $dest).Length -eq $file.Length) -and
+                ((Get-Item $dest).LastWriteTimeUtc -eq $file.LastWriteTimeUtc)
+        if ($same) { continue }
+        Step ("sync {0}\{1}" -f $Name, $file.Name)
+        if (-not $DryRun) { Copy-Item $file.FullName $dest -Force }
+        $copied++
+        $bytes += $file.Length
+    }
+    if ($copied -gt 0) {
+        Write-Host ("  {0}: {1} 个文件（{2:N0} bytes）" -f $Name, $copied, $bytes)
+    } elseif (-not $AdditiveOnly) {
+        Write-Host ("  {0}: 已是最新" -f $Name)
+    }
+}
+
+Step 'sync cuda\ (size + mtime)'
+Sync-Subdirectory -Name 'cuda'
+Step 'sync models\ (additive, size + mtime)'
+Sync-Subdirectory -Name 'models' -AdditiveOnly
+
 # ---- 4) 校验 ----
 if (-not $DryRun) {
     $srcHash = (Get-FileHash (Join-Path $Source 'Zilux2.exe')).Hash

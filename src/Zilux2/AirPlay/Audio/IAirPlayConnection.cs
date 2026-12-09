@@ -29,6 +29,17 @@ internal interface IAirPlayConnection : IDisposable
     /// <summary>Drops the receiver-side buffer (used before recovery attempts).</summary>
     void Flush();
 
+    /// <summary>
+    /// Skips <paramref name="packets"/> audio slots without putting them on the wire: the RTP
+    /// sequence number and rtptime advance exactly as if they had been sent, so the receiver's
+    /// timeline keeps moving while the stale audio is dropped. This is AirFlash's
+    /// <c>MediaSchedule::recover</c> / <c>packetizer.skip_packets</c> behaviour, and the reason a
+    /// late sender never grows the receiver-side latency.
+    /// </summary>
+    void SkipAudioFrames(int packets)
+    {
+    }
+
     /// <summary>Ends the RTSP session politely; safe before <see cref="IDisposable.Dispose"/>.</summary>
     void Teardown();
 
