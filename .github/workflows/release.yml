@@ -229,6 +229,7 @@ jobs:
           }
           foreach ($asset in $release.assets) {
             if (-not $labels.ContainsKey($asset.name)) { continue }
-            gh api -X PATCH "repos/$repo/releases/assets/$($asset.id)" -f label=$labels[$asset.name] | Out-Null
+            $value = [string]$labels[$asset.name]
+            gh api -X PATCH "repos/$repo/releases/assets/$($asset.id)" -f "label=$value" | Out-Null
             Write-Host ("asset label: {0} -> {1}" -f $asset.name, $labels[$asset.name])
           }
