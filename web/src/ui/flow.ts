@@ -1,3 +1,4 @@
+import { pageVisible, registerPage } from './pageLifecycle';
 import type { LumiereMode, LumiereSongInput, LumiereStage } from './lumiere';
 import { lumiereThemeForCover } from './lumiere';
 import { onPlayer, playerState, peekUpcoming, getTransitionTarget } from './player';
@@ -155,6 +156,11 @@ export function createFlowStage():FlowStage {
    raf=requestAnimationFrame(frame);
   }catch(error){console.error('[flow] scene frame failed',error);root.classList.add('is-failed');}
  };
+ /** 歌词页不在台上：整条 rAF 停掉（切回来先 sync() 对齐播放位置，视觉不跳）。 */
+ const suspend=()=>{cancelAnimationFrame(raf);raf=0;};
+ const resume=()=>{if(!active||disposed||raf)return;sync();raf=requestAnimationFrame(frame);};
+ registerPage('lyrics',{onShow:resume,onHide:suspend});
+ if(!pageVisible('lyrics'))suspend();
  const deactivate=()=>{
   active=false;++token;pendingKey='';cancelAnimationFrame(raf);raf=0;unsubscribe?.();unsubscribe=null;
   release(current);release(standby);release(outgoing);release(spare);current=standby=outgoing=null;spare=null;

@@ -1,3 +1,4 @@
+import { amSettings } from './amSettings';
 import { openFlowSettingsSheet } from './flowSettingsPanel';
 import { openOverlapSettingsSheet } from './overlapSettingsPanel';
 import { openWenflashSettingsSheet } from './wenflashSettingsPanel';
@@ -230,7 +231,8 @@ import { openTagEditor } from './tagEditor';
 import { buildEqPresetManager } from './eqPresets';
 import { buildSearchHistoryPanel, recordSearch, type SearchHistoryPanelHandle } from './searchHistory';
 import { openTrackMenu, type TrackMenuItem } from './trackMenu';
-import { buildSettingsIOActions, clearLocalCaches } from './settingsIO';
+import { clearLocalCaches } from './settingsIO';
+import { buildSettingsPresetPanel } from './settingsPresets';
 import {
   CACHE_LIMIT_MAX_MB,
   CACHE_LIMIT_MIN_MB,
@@ -275,6 +277,7 @@ import { loudnessEnabled, nightModeEnabled, setLoudnessEnabled, setNightModeEnab
 import { MOOD_DEFS, matchMood, type MoodDef } from './moods';
 import { orderUpcomingByMix } from './automix';
 import { installStagePulse } from './stagePulse';
+import { setVisiblePages } from './pageLifecycle';
 import { LYRIC_STYLES, lyricStyle, setLyricStyle } from './lyricStyle';
 import {
   LYRIC_VIS_LIMITS,
@@ -286,7 +289,7 @@ import {
   type LyricVisualPrefs,
   type LyricVisualStyle,
 } from './lyricsVisualizer';
-import { LYRIC_FONT_LANGS, lyricFontFamily, lyricFontOverrides, lyricFontStackOf, onLyricFont, setLyricFontFamily, type LyricFontLang } from './lyricFont';
+import { LYRIC_FONT_LANGS, lyricFontFamily, lyricFontOverrides, lyricFontStackOf, modeFont, modeFontFamily, onLyricFont, setLyricFontFamily, setModeFontFamily, type LyricFontLang } from './lyricFont';
 import {
   analysisForTrack,
   clearHotCue,
@@ -298,6 +301,7 @@ import {
   next,
   onPlayer,
   playAt,
+  playAtHard,
   playQueue,
   playerState,
   peekUpcoming,
@@ -323,8 +327,130 @@ import {
   setPauseAtTrackEnd,
   activeAudioElement,
 } from './player';
-import { host, hostAvailable, getSystemFonts, getWindowState, getShortcutsState, onMiniMode, onShortcutsState, onSystemFonts, onWindowState, reportAppVolume, updateDesktopLyrics, type UpdateSnapshot } from '../core/bridge';
+import { host, hostAvailable, getSystemFonts, getWindowState, getShortcutsState, onMiniMode, onMiniCover, onShortcutsState, onSystemFonts, onWindowState, onScreens, reportAppVolume, updateDesktopLyrics, type HostScreen, type UpdateSnapshot } from '../core/bridge';
 import { BlockEntrance } from './blockEntrance';
+
+/*
+ * 桌面背景歌词的多选屏。
+ * 宿主在页面 ready 时就推一次 screens 事件（见 WebViewHost.PostScreens），这里只缓存 + 重绘，
+ * 打开设置面板不会再向宿主「读显示屏」；万一没收到，3 秒内最多补问一次。
+ */
+let hostScreens: HostScreen[] = [];
+let hostScreensBound = false;
+let hostScreensRequestedAt = 0;
+interface ScreenPickerEntry {
+  el: HTMLElement;
+  paint: () => void;
+}
+const screenPickers = new Set<ScreenPickerEntry>();
+let screenSettingsBound = false;
+
+function bindHostScreens(): void {
+  if (hostScreensBound) return;
+  hostScreensBound = true;
+  onScreens((list) => {
+    hostScreens = list;
+    for (const entry of Array.from(screenPickers)) {
+      if (!entry.el.isConnected) {
+        screenPickers.delete(entry);
+        continue;
+      }
+      entry.paint();
+    }
+  });
+  // 设置变化（在另一处改了勾选）时，已挂载的选择器跟着回读。
+  if (!screenSettingsBound) {
+    screenSettingsBound = true;
+    onSettingsChange(() => {
+      for (const entry of Array.from(screenPickers)) {
+        if (entry.el.isConnected) entry.paint();
+      }
+    });
+  }
+}
+
+function requestScreensSoon(): void {
+  if (hostScreens.length > 0) return;
+  const now = Date.now();
+  if (now - hostScreensRequestedAt < 3000) return;
+  hostScreensRequestedAt = now;
+  host.requestScreens();
+}
+
+/** 屏幕多选框：设置页与便捷设置共用同一份宿主缓存。 */
+function createScreenPicker(): { el: HTMLElement; setVisible: (visible: boolean) => void } {
+  // 旧面板整体重建后，它留下的注册已经脱离文档：这里顺手清掉，注册表不会越切越多。
+  for (const entry of Array.from(screenPickers)) {
+    if (!entry.el.isConnected) screenPickers.delete(entry);
+  }
+  const el = document.createElement('div');
+  el.className = 'bg-lyrics-screens';
+  const paint = (): void => {
+    el.replaceChildren();
+    if (hostScreens.length === 0) {
+      const loading = document.createElement('div');
+      loading.className = 'field-hint';
+      loading.textContent = '未取到显示器信息';
+      el.append(loading);
+      return;
+    }
+    const picked = getSettings().general.backgroundLyricsScreens;
+    for (const screen of hostScreens) {
+      const row = document.createElement('label');
+      row.className = 'bg-lyrics-screen';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'bg-lyrics-screen-input';
+      box.dataset.screenKey = screen.key;
+      box.checked = picked.length === 0 ? screen.primary : picked.includes(screen.key);
+      box.addEventListener('change', () => {
+        const keys = Array.from(el.querySelectorAll<HTMLInputElement>('input[data-screen-key]'))
+          .filter((input) => input.checked)
+          .map((input) => input.dataset.screenKey ?? '')
+          .filter((key) => key.length > 0);
+        patchSettings({ general: { backgroundLyricsScreens: keys } });
+        toast(keys.length === 0 ? '背景歌词：回到主屏' : `背景歌词：已选择 ${keys.length} 块屏`);
+      });
+      // 版式对齐系统「显示」设置：左侧勾选框，中间两行（显示器 N / 分辨率），右侧「主显示器」标记。
+      const body = document.createElement('span');
+      body.className = 'bg-lyrics-screen-body';
+      const title = document.createElement('span');
+      title.className = 'bg-lyrics-screen-title';
+      title.textContent = `显示器 ${screen.index}`;
+      const meta = document.createElement('span');
+      meta.className = 'bg-lyrics-screen-meta';
+      meta.textContent = screen.width > 0 && screen.height > 0
+        ? `${screen.width} × ${screen.height}`
+        : '分辨率未知';
+      body.append(title, meta);
+      // 勾选框：真实 input 隐藏，视觉层用矢量勾（CSS 描边勾容易歪，改成 SVG 路径）。
+      const check = document.createElement('span');
+      check.className = 'bg-lyrics-check';
+      check.setAttribute('aria-hidden', 'true');
+      check.innerHTML = '<svg viewBox="0 0 16 16" focusable="false"><path d="M3.8 8.5 6.7 11.4 12.2 4.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      row.append(box, check, body);
+      if (screen.primary) {
+        const tag = document.createElement('span');
+        tag.className = 'bg-lyrics-screen-tag';
+        tag.textContent = '主显示器';
+        row.append(tag);
+      }
+      row.title = `${screen.key}${screen.primary ? '（主显示器）' : ''}`;
+      el.append(row);
+    }
+  };
+  screenPickers.add({ el, paint });
+  bindHostScreens();
+  paint();
+  requestScreensSoon();
+  return {
+    el,
+    setVisible(visible: boolean): void {
+      el.hidden = !visible;
+      if (visible) requestScreensSoon();
+    },
+  };
+}
 import { navDockGuidePending, showNavDockGuide } from './navDockGuide';
 import { HomeView } from './home';
 import { DiscoverView } from './discover';
@@ -358,6 +484,7 @@ import { openLyricPicker } from './lyricPicker';
 import { openTextSettingsSheet } from './textSettingsPanel';
 import { openHuayuSettingsSheet } from './huayuSettingsPanel';
 import { openShijianSettingsSheet } from './shijianSettingsPanel';
+import { openZhiyeSettingsSheet } from './zhiyeSettingsPanel';
 import { openAnimationSettings } from './animationSettingsPanel';
 import { textBetaSettings } from './textbetaSettings';
 import { openRoomSettingsSheet } from './roomSettingsPanel';
@@ -904,7 +1031,7 @@ export class App {
   /** 标准界面的「今日推荐」整页：复用原来 FX 那套（大封面 + 竖条 + 卡片网格 + 横条列表）。 */
   private dailyView!: HTMLDivElement;
   private dailyFx!: FxDailyStage;
-  /** 动态壁纸页宿主与视图（不占歌曲墙，直接覆盖在 stage 上）。 */
+  /** 动态壁零散宿主与视图（不占歌曲墙，直接覆盖在 stage 上）。 */
   private wallpaperHost: HTMLDivElement | null = null;
   private wallpaperView: WallpaperView | null = null;
   private wallpaperOpening = false;
@@ -1075,8 +1202,8 @@ export class App {
   private stemProgressTimer = 0;
   /** 正在播的这一次切歌过渡（false→true 的那一下才出一张手法卡）。 */
   private transitionLive = false;
-  /** 六轨 V3 分离卡是否正在显示（完成时只收一次）。 */
-  private v3DockLive = false;
+  /** 上一次已提示过的六轨失败时间戳；同一次失败只弹一次。 */
+  private v3FailureAt = 0;
   /** 分轨预分析卡是否正在显示（完成时只收一次）。 */
   private transitionLabel = '';
   /** 手法卡的收卡定时器（显示 2.4 秒，不等淡化结束）。 */
@@ -1138,7 +1265,12 @@ export class App {
   private pbLoaded!: HTMLDivElement;
   private pbTrackEl!: HTMLDivElement;
   private pbLoadedPct = -1;
-  private pbFillRatio = -1;
+  private pbProgressRaf = 0;
+  private pbProgressAnchorMs = 0;
+  private pbProgressAnchorAt = 0;
+  private pbProgressDurationMs = 0;
+  private pbProgressRate = 1;
+  private pbProgressPlaying = false;
   private pbLoadedRatio = -1;
   private pbModeKey = '';
   private upNextKey = '';
@@ -1152,6 +1284,7 @@ export class App {
   private playerbarWrap!: HTMLDivElement;
   private upnextRoot!: HTMLDivElement;
   private upnextSummary!: HTMLButtonElement;
+  private upnextKicker!: HTMLDivElement;
   private upnextCover!: HTMLImageElement;
   private upnextTitle!: HTMLDivElement;
   private upnextArtist!: HTMLDivElement;
@@ -1188,7 +1321,7 @@ export class App {
   private quickModeBtn!: HTMLButtonElement;
   private quickThumb!: HTMLDivElement;
   private quickTabBtns: Record<string, HTMLButtonElement> = {};
-  private quickTab: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download' = 'cover';
+  private quickTab: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download' = 'cover';
   private quickBody!: HTMLDivElement;
   private quickBodyInner!: HTMLDivElement;
   private quickRenderKey = '';
@@ -1208,6 +1341,9 @@ export class App {
   private downloadNoticeSeen = new Set<string>();
   /** 迷你播放器（紧凑置顶小窗）：状态以宿主回推的 window/miniMode 事件为准。 */
   private miniMode = false;
+  private miniToggleAt = 0;
+  private miniIdleTimer = 0;
+  private lastMiniWidth = 0;
   /** 当前界面模板：standard=完整界面；fx=新样板（只留底部播放条）。 */
   private miniBtn!: HTMLButtonElement;
   /** 迷你态切换过渡：宿主补间窗口期间页面先切「悬浮小卡」，等 window/miniMode 回推再落最终布局。 */
@@ -1240,11 +1376,14 @@ export class App {
   private readonly disposers = new Disposers();
 
   constructor() {
+    // 启动时读一次 AM 设置，顺带把旧默认值（6s）迁成 2s 并落盘。
+    amSettings();
     // 控制色是整站主题的一部分：先按本机保存的颜色覆盖语义令牌，再建界面。
     applyAccentColor(readAccentColor());
     // 背景模糊度/取景位置也走 CSS 变量，先写入再挂载，避免首帧跳变。
     applyAppBgStyle();
     this.root = h('div', { class: 'app' });
+    this.syncMotionBlur();
     // 歌曲行/卡片/播放条里的歌手名统一走这里：捕获阶段拦下，避免同时触发播放行。
     this.root.addEventListener('click', this.onArtistLinkClick, true);
     document.addEventListener('click', this.onArtistDockLeave, true);
@@ -1253,8 +1392,8 @@ export class App {
       document.removeEventListener('click', this.onArtistDockLeave, true);
       closeArtistPage();
     });
-    // 别处（壁纸页「应用到软件内」）会把背景模式改成 none 让壁纸露出来，
-    // 这里跟着换，不然用户在壁纸页点了应用、回到主界面还是封面背景，看不到刚选的壁纸。
+    // 别处（壁零散「应用到软件内」）会把背景模式改成 none 让壁纸露出来，
+    // 这里跟着换，不然用户在壁零散点了应用、回到主界面还是封面背景，看不到刚选的壁纸。
     window.addEventListener(APP_BG_MODE_EVENT, (event) => {
       this.setBackgroundMode((event as CustomEvent<AppBgMode>).detail);
     });
@@ -1273,6 +1412,7 @@ export class App {
     // 所有内容页共用一套「滚到顶 / 顶栏随滚动隐退」状态：以前只有首页自己加类，
     // 墙面、歌单、全部歌曲这些页面滚起来顶栏一直杵着，内容也被挡在下面。
     this.installContentScrollState();
+    this.installScrollMotionBlur();
     this.installMouseSideNav();
     this.wallHost = h('div', { class: 'wall' });
     this.buildWallShortcuts();
@@ -1350,6 +1490,7 @@ export class App {
     // 迷你播放器：宿主回推窗口状态（含用户在系统层还原窗口的情况）。页面刷新后宿主会把当前
     // 迷你态重新推一次，所以这里不需要再用 localStorage 抢先请求（会和宿主的回推抢时序）。
     this.disposers.add(onMiniMode((enabled) => this.applyMiniMode(enabled)));
+    this.disposers.add(onMiniCover((expanded) => this.applyMiniCover(expanded)));
     // 启动首帧先按上次状态预置迷你布局，避免「先画完整模式再被宿主纠正」的跳变。
     //   宿主事件随后到达会覆盖这里的结果（宿主始终是权威）。
     if (this.restoreMiniModeSeed()) this.applyMiniMode(true);
@@ -1559,6 +1700,15 @@ export class App {
       if (action === 'togglePlay') toggle();
       else if (action === 'prev') prev();
       else if (action === 'next') next();
+      else if (action === 'playIndex') {
+        const index = typeof message.index === 'number' ? message.index : NaN;
+        if (Number.isFinite(index)) playAtHard(index);
+      }
+      else if (action === 'seek') {
+        const positionMs = typeof message.positionMs === 'number' ? message.positionMs : NaN;
+        if (Number.isFinite(positionMs)) seek(positionMs);
+      }
+      else if (action === 'openQuickSettings') this.openQuick();
       else if (action === 'volumeUp' || action === 'volumeDown') {
         const delta = action === 'volumeUp' ? 0.05 : -0.05;
         const next = Math.max(0, Math.min(1, playerState().volume + delta));
@@ -1813,6 +1963,14 @@ export class App {
     };
     document.addEventListener('pointermove', onPeekWatch, { passive: true });
     this.disposers.add(() => document.removeEventListener('pointermove', onPeekWatch));
+
+    // 迷你方形态：鼠标一动就把控件唤回来，静止 2.2 秒再淡出。
+    const onMiniAwake = (): void => {
+      if (!this.root.classList.contains('is-mini') || !this.root.classList.contains('is-mini-cover')) return;
+      this.wakeMiniChrome();
+    };
+    document.addEventListener('pointermove', onMiniAwake, { passive: true });
+    this.disposers.add(() => document.removeEventListener('pointermove', onMiniAwake));
     this.root.append(peek);
     this.root.append(peekBar);
 
@@ -1875,7 +2033,7 @@ export class App {
       airplay.subscribe((snapshot) => {
         // 整台电脑投送时页面声音要留在系统混音里（宿主负责静音扬声器端点），
         // 只投送本软件/单个 App 时才把本地输出压掉。
-        setTapCastSilence(snapshot.captureMode === 'app');
+        setTapCastSilence(snapshot.captureMode === 'app' || snapshot.captureMode === 'mirror');
         if (snapshot.state === 'connecting' || snapshot.state === 'streaming') {
           void startAudioTap();
         } else {
@@ -2145,6 +2303,72 @@ export class App {
         el = el.parentElement;
       }
     }, { capture: true, passive: true });
+  }
+
+  /** 内容滚动时的速度驱动运动模糊。只动 .stage，顶栏/导航/播放条保持清晰。 */
+  private installScrollMotionBlur(): void {
+    let frame = 0;
+    let current = 0;
+    let target = 0;
+    let source: HTMLElement | null = null;
+    let lastTop = 0;
+    let lastAt = 0;
+    const clear = (): void => {
+      target = 0;
+      current = 0;
+      this.stage.classList.remove('is-scroll-motion');
+      this.stage.style.removeProperty('--scroll-blur');
+    };
+    const tick = (): void => {
+      frame = 0;
+      const settings = getSettings();
+      const strength = Math.max(0, Math.min(12, settings.appearance.motionBlur));
+      if (strength <= 0 || settings.appearance.reduceMotion || prefersReducedMotion()) {
+        clear();
+        return;
+      }
+      // 滚动停下后目标快速衰减，模糊随即收回；不做残留。
+      target *= 0.86;
+      current += (target - current) * 0.42;
+      if (current < 0.08 && target < 0.08) {
+        clear();
+        return;
+      }
+      this.stage.style.setProperty('--scroll-blur', `${current.toFixed(2)}px`);
+      this.stage.classList.add('is-scroll-motion');
+      frame = requestAnimationFrame(tick);
+    };
+    const onScroll = (event: Event): void => {
+      const el = event.target;
+      if (!(el instanceof HTMLElement) || el.closest('.is-hidden')) return;
+      if (el.scrollHeight <= el.clientHeight + 1) return;
+      const top = Math.max(0, el.scrollTop);
+      const now = performance.now();
+      if (el !== source) {
+        source = el;
+        lastTop = top;
+        lastAt = now;
+        return;
+      }
+      const dt = Math.max(8, now - lastAt);
+      const dy = Math.abs(top - lastTop);
+      lastTop = top;
+      lastAt = now;
+      if (dy < 1) return;
+      const settings = getSettings();
+      const strength = Math.max(0, Math.min(12, settings.appearance.motionBlur));
+      if (strength <= 0 || settings.appearance.reduceMotion || prefersReducedMotion()) return;
+      const velocity = dy / dt;
+      target = Math.min(strength, Math.max(target, velocity * 1.35));
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
+    this.stage.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    this.disposers.add(() => {
+      this.stage.removeEventListener('scroll', onScroll, { capture: true });
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      clear();
+    });
   }
 
   /** 悬浮导航 dock：按住任意位置拖动即可搬走，位置存 localStorage。
@@ -2619,7 +2843,7 @@ export class App {
       // 否则它会一直按「首页常驻」处理（右键只退场、不随光标召唤）。
       this.homeView = false;
       this.dockSetPinned?.(false);
-      // 歌词页（整窗覆盖层）先退出，否则壁纸页会被它挡在下面。
+      // 歌词页（整窗覆盖层）先退出，否则壁零散会被它挡在下面。
       this.closeLyrics();
       this.wallShortcuts?.classList.remove('is-visible');
       if (!this.wallpaperHost) this.wallpaperHost = h('div', { class: 'wallpaper-host is-hidden' });
@@ -2654,7 +2878,7 @@ export class App {
     this.paintRailActive();
     if (this.guideReady && activeKey) guidePageEntered(activeKey);
     // 壁纸层的显隐只在 switchStageLayer 里改：从这里直接 toggle 会把它瞬间掐掉，
-    // 表现为「一切页面，壁纸页连同退场动画一起消失，只剩背景色」。
+    // 表现为「一切页面，壁零散连同退场动画一起消失，只剩背景色」。
   }
 
   private paintRailActive(): void {
@@ -2900,6 +3124,8 @@ export class App {
 
   /** 舞台上当前露着的那一层（home / wall / daily / wallpaper 之一）。 */
   private stageLayer: HTMLElement | null = null;
+  /** 页面级运动模糊的连击序号：连续切页时只让最后一次收尾。 */
+  private stageMotionSeq = 0;
   /** 正在进入「今日推荐 / 私人雷达」整页：期间别的渲染不要把它收起来。 */
   private flowPending = false;
 
@@ -2920,8 +3146,16 @@ export class App {
     return this.wallEntrance;
   }
 
-  private async switchStageLayer(next: HTMLElement | null): Promise<void> {
-    // 换页时先把「内容页滚过顶」的表现复位：新页面还没滚，顶栏得完整露出来。
+  /** 舞台层元素 → 可见性注册表里的页面名；认不出来的当首页（首屏本来就是首页）。 */
+  private pageNameOf(layer: HTMLElement | null): string {
+    if (!layer || layer === this.homeHost) return 'home';
+    if (layer === this.wallHost) return 'wall';
+    if (layer === this.dailyView) return 'daily';
+    if (layer === this.wallpaperHost) return 'wallpaper';
+    return 'home';
+  }
+
+  private async switchStageLayer(next: HTMLElement | null): Promise<void> {    // 换页时先把「内容页滚过顶」的表现复位：新页面还没滚，顶栏得完整露出来。
     // （同一层内部换内容会在这里早退，所以放在早退之前。）
     this.root.classList.remove('is-content-scrolled', 'is-search-away');
     // 舞台目标不是整页时，说明用户已经离开那一页：解除进门标记，
@@ -2935,6 +3169,11 @@ export class App {
     if (prev === this.wallHost) this.wallDaily?.hide();
     if (next === this.wallHost) this.wallDaily?.show('daily');
     this.stageLayer = next;
+    // 舞台层切换是「当前在哪一页」的唯一收口：在这里告诉可见性注册表，
+    // 台下的页面才有机会把自己的 rAF / 定时器 / 视频解码停下来。
+    // 交叉淡入期间只报「新上台的那一层」——旧层正在 260ms 内退场，
+    // 它的内容在退场途中不该被冻住（会看出卡顿），交给它自己的 is-hidden 处理。
+    setVisiblePages([this.pageNameOf(next)]);
     // 其余层直接收起来，只留「正在退场」和「正在进场」两层同场。
     for (const layer of [this.homeHost, this.wallHost, this.dailyView, this.wallpaperHost]) {
       if (layer && layer !== next && layer !== prev) layer.classList.add('is-hidden');
@@ -2947,6 +3186,16 @@ export class App {
       }
       return;
     }
+    // 页面级运动模糊：整块舞台在换页的位移里轻微失焦再收回。
+    // 只影响舞台内容，顶栏、播放条和导航保持清晰；连续切页时重新起一段，
+    // 旧延时用序号作废，不会把新一段的模糊提前摘掉。
+    const motionSeq = ++this.stageMotionSeq;
+    this.stage.classList.remove('is-page-motion');
+    void this.stage.offsetWidth;
+    this.stage.classList.add('is-page-motion');
+    window.setTimeout(() => {
+      if (motionSeq === this.stageMotionSeq) this.stage.classList.remove('is-page-motion');
+    }, 460);
     // 交叉：新层立刻显形并开始入场，旧层同时退场——两段动画重叠，看起来是一层里的内容在换，而不是两个页面。
     const jobs: Promise<void>[] = [];
     if (next) {
@@ -4196,6 +4445,9 @@ export class App {
       this.playlistsScope?.dispose();
       this.playlistsScope = null;
     }
+    // 本地收藏跟在线收藏一起铺，一次成型；否则同步完成后为了补这几首会整页重铺，
+    // 把刚播到一半的入场全部抹掉（「我喜欢的音乐」看着就是直接出现、没有进退场）。
+    if (!skipEnter && this.wall.kind === 'liked') this.mergeLocalLikesIntoTracks();
     const { title, subtitle } = this.wall;
     let tracks = this.wall.tracks;
     if (this.wall.kind === 'local' && this.localMode === 'songs' && this.localQuery.trim().length > 0) {
@@ -4838,15 +5090,17 @@ export class App {
           : '尚未登录在线平台',
       tracks: anyOnline ? [] : tracksOfKeys(localKeys),
     };
-    this.renderWall();
+    // 在线同步期间先在后台铺空壳，不把舞台切走：否则首页先退场，墙上却还是空的，
+    // 等接口回来内容才突然出现，看起来就是「直接进来」。数据到了再让整页一起进退场。
+    // 离线时本地收藏就是最终内容，照常入场。
+    this.renderWall(anyOnline, !anyOnline);
     if (!anyOnline) return;
     if (this.likedMode === 'all') await this.loadLikedMerged();
     else await this.loadLiked(this.likedMode);
-    this.mergeLocalLikesIntoWall();
   }
 
-  /** 把本地收藏的歌合并进「我喜欢的音乐」融合墙（本地收藏与在线收藏互不影响）。 */
-  private mergeLocalLikesIntoWall(): void {
+  /** 把本地收藏并进当前「我喜欢的音乐」墙，只改数据，不重铺 DOM。 */
+  private mergeLocalLikesIntoTracks(): void {
     if (this.wall.kind !== 'liked') return;
     const localTracks = tracksOfKeys(likedLocalKeys());
     if (localTracks.length === 0) return;
@@ -4859,16 +5113,13 @@ export class App {
       added.push(track);
     }
     if (added.length === 0) return;
-    const before = this.wall.tracks.length;
-    const tracks = this.wall.tracks.concat(added);
+    // 在线数据每次重铺都会重新生成 wall，这个后缀只保留一份。
+    const baseSubtitle = this.wall.subtitle.replace(/ · 含本地收藏 \d+ 首$/, '');
     this.wall = {
       ...this.wall,
-      subtitle: `${this.wall.subtitle} · 含本地收藏 ${added.length} 首`,
-      tracks,
+      subtitle: `${baseSubtitle} · 含本地收藏 ${added.length} 首`,
+      tracks: this.wall.tracks.concat(added),
     };
-    // 静默重铺，只让「这一批本地收藏」落地：整页 renderWall() 会把在线那几百首连同标题
-    // 再演一遍，读起来就是「内容已经全出来了，过半秒又重新入场」（2026-11-22 维护者报的）。
-    this.paintWall(true, true, before);
   }
 
   /** rail 双击快捷播放：先进入对应列表页，再从第一首开始整列表播放（单击仍然只进页面）。 */
@@ -5905,9 +6156,11 @@ export class App {
     this.closeSearchDock();
     // 换面板时先走 close()：它会摘掉 Esc 监听并 dispose 上层面板的 scope。
     // 直接 root.remove() 会把 document 上的捕获 keydown 留在那里，越开越多。
-    if (this.sheet) {
-      this.sheet.close();
-      this.sheet.root.remove();
+    const previousSheet = this.sheet;
+    if (previousSheet) {
+      previousSheet.close();
+      // close() 会把 this.sheet 置空，先从局部引用拿 root，避免空引用。
+      previousSheet.root.remove();
     }
     this.sheet = null;
     this.sheetScope?.dispose();
@@ -7110,6 +7363,83 @@ export class App {
       h('div', { class: 'set-actions' }, devtoolsBtn, logsBtn, cacheDirBtn),
     );
 
+    const copyContact = (text: string, label: string): void => {
+      const legacyCopy = (value: string): boolean => {
+        const area = document.createElement('textarea');
+        area.value = value;
+        area.setAttribute('readonly', '');
+        area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.append(area);
+        area.select();
+        area.setSelectionRange(0, value.length);
+        let ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch {
+          ok = false;
+        }
+        area.remove();
+        return ok;
+      };
+      const done = (): void => toast(`已复制${label}`);
+      const fallback = (): void => {
+        if (legacyCopy(text)) {
+          done();
+          return;
+        }
+        toast('复制失败', 'error');
+      };
+      const clipboard = navigator.clipboard;
+      if (!clipboard?.writeText) {
+        fallback();
+        return;
+      }
+      void clipboard.writeText(text).then(done).catch(fallback);
+    };
+    const contactRow = (label: string, value: string, copyLabel: string): HTMLElement => {
+      const copyBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '复制' });
+      copyBtn.addEventListener('click', () => copyContact(value, copyLabel));
+      return h(
+        'div',
+        { class: 'set-contact-row' },
+        h('span', { class: 'set-contact-label', text: label }),
+        h('span', { class: 'set-contact-value', text: value, title: value }),
+        h('div', { class: 'set-contact-actions' }, copyBtn),
+      );
+    };
+    const feedbackTemplate = [
+      '【Zilux2 使用反馈】',
+      `版本：${updateSnapshot().currentVersion || '未知'}`,
+      '反馈类型：Bug / 新功能建议',
+      '遇到的情况：',
+      '复现步骤（如果方便的话）：',
+      '期望的效果：',
+      '联系方式（可选）：',
+      '不用写得很正式，按上面的内容简单说清楚就好，谢谢。',
+    ].join('\n');
+    const feedbackBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '复制反馈模板' });
+    feedbackBtn.addEventListener('click', () => copyContact(feedbackTemplate, '反馈模板'));
+    const contact = h(
+      'div',
+      { class: 'field is-stacked set-contact' },
+      h('div', { class: 'field-label set-row-label', text: '反馈与联系' }),
+      h('div', {
+        class: 'field-hint set-row-hint',
+        text: '遇到 Bug 或有想要的功能，欢迎告诉我；如果方便，带上版本号、复现步骤和截图，会更容易定位。',
+      }),
+      h(
+        'div',
+        { class: 'set-contact-list' },
+        contactRow('QQ', '1332977057', 'QQ'),
+        contactRow('邮箱', '1332977057@qq.com', '邮箱'),
+      ),
+      h('div', { class: 'set-contact-foot' }, feedbackBtn),
+      h('div', {
+        class: 'field-hint set-row-hint',
+        text: '不用写得很正式，按模板简单说清楚就好。',
+      }),
+    );
+
     return section(
       '开发者选项',
       h(
@@ -7134,6 +7464,7 @@ export class App {
         ),
         h('div', { class: 'set-row-control set-actions' }, reloadBtn, exportBtn, logBtn),
       ),
+      contact,
       note,
     );
   }
@@ -7747,11 +8078,14 @@ export class App {
           (value) => patchSettings({ general: { desktopLyricsTopmost: value } }),
         ),
         (() => {
+          const picker = createScreenPicker();
           const sw = this.pillSwitch(settings.general.backgroundLyrics, (value) => {
             patchSettings({ general: { backgroundLyrics: value, ...(value ? { desktopLyrics: false } : {}) } });
             toast(value ? '已开启桌面背景歌词：歌词效果显示在壁纸层' : '已关闭桌面背景歌词：软件内歌词恢复');
+            picker.setVisible(value);
           });
           backgroundLyricsSwitch = sw;
+          picker.setVisible(settings.general.backgroundLyrics);
           return h(
             'div',
             { class: 'field' },
@@ -7765,6 +8099,7 @@ export class App {
               }),
             ),
             sw.root,
+            picker.el,
           );
         })(),
       );
@@ -7800,6 +8135,12 @@ export class App {
           (value) => patchSettings({ appearance: { lyricsSize: value } }),
         ),
         toggleField(
+          '过滤制作信息',
+          '隐藏歌词里开头的「作词：」「作曲：」「编曲：」这类制作信息与版权声明；关掉后按原文显示（AM 样式与默认样式同时生效）。',
+          settings.appearance.hideCredits,
+          (value) => patchSettings({ appearance: { hideCredits: value } }),
+        ),
+        toggleField(
           '播放条常驻展开',
           '打开后底部播放条不再依赖鼠标悬停，始终保持展开形态（显示进度、音量与完整控制）。',
           settings.appearance.playerBarExpanded,
@@ -7807,9 +8148,18 @@ export class App {
         ),
         toggleField(
           '界面辉光',
-          '关掉后文字发光、当前歌词词的光晕、歌词条呼吸、舞台脉冲与节拍微动全部停止；只影响光效，不改布局与配色。',
+          '只控制界面背景的氛围光与占位封面的光斑；歌词发光、AM 长音辉光、壁纸节拍微动不受影响，也不改布局与配色。',
           settings.appearance.glow,
           (value) => patchSettings({ appearance: { glow: value } }),
+        ),
+        sliderField(
+          '运动模糊强度',
+          0,
+          12,
+          1,
+          settings.appearance.motionBlur,
+          (value) => patchSettings({ appearance: { motionBlur: value } }),
+          (value) => (value === 0 ? '关闭' : `${value}px`),
         ),
         segField(
           '迷你播放器尺寸',
@@ -8298,33 +8648,20 @@ export class App {
           return h('div', { class: 'field' }, h('div', { class: 'field-label', text: '本地歌曲文件夹' }), btn);
         })(),
         (() => {
-          const io = buildSettingsIOActions({
+          const presets = buildSettingsPresetPanel({
             getSettings,
-            onImported: (result) => {
-              if (!result.ok || !result.settings) return;
-              patchSettings(result.settings);
-              // 设置页是打开时的快照：导入后按当前页签重建，确保控件显示导入后的值。
-              // 成功/失败的轻提示由 settingsIO 统一发出，这里不再重复 toast。
-              this.openSettingsSheet(this.settingsPaneKey);
-            },
-            onCacheCleared: (result) => toast(`已清理 ${result.cleared.length} 项本地缓存`),
-            confirmClear: (keyCount) =>
-              confirmDialog({
-                title: '清空本地缓存',
-                message: `清空 ${keyCount} 项本地缓存？`,
-                detail: '只会清理缓存类数据，收藏、歌单、歌词偏移等个人数据不受影响。',
-                confirmText: '清空',
-                tone: 'danger',
-                iconName: 'trash',
-              }),
+            getAppVersion: () => updateSnapshot().currentVersion || '未知',
           });
-          this.sheetScope?.add(() => io.dispose());
+          this.sheetScope?.add(() => presets.dispose());
           return h(
             'div',
             { class: 'field is-stacked' },
-            h('div', { class: 'field-label', text: '设置导入导出' }),
-            h('div', { class: 'field-hint', text: '导出为 JSON 备份；导入会覆盖本地设置。' }),
-            io.element,
+            h('div', { class: 'field-label', text: '设置预设' }),
+            h('div', {
+              class: 'field-hint',
+              text: '保存当前全部设置、歌词与文字效果；可导出、导入，也能加载以前版本保存的预设。',
+            }),
+            presets.element,
           );
         })(),
       );
@@ -8666,7 +9003,7 @@ export class App {
       // 两级设置：左侧主选项，右上子选项（分类没有子项时不出子选项条）。
       type SettingsEntry = { key: string; label: string; node: HTMLElement; sub?: boolean; heading?: boolean };
       // 动态壁纸设置直接嵌进这里：全软件共用一个设置按钮、一套弹窗，
-      // 壁纸只是左侧的一个分类（在壁纸页点齿轮会直接落到这一类）。
+      // 壁纸只是左侧的一个分类（在壁零散点齿轮会直接落到这一类）。
       const wallpaperPanel = new WallpaperSettingsPanel(() => {}, true);
       void wallpaperPanel.mount();
       const guidePane = buildGuideSettingsPanel(() => this.sheet?.close());
@@ -10072,7 +10409,7 @@ export class App {
   /* ------------------------------------------------------------------ */
 
   private buildPlayerBar(): void {
-    this.pbCover = h('img', { class: 'pb-cover-img' });
+    this.pbCover = h('img', { class: 'pb-cover-img', draggable: 'false' });
     this.pbTitle = h('div', { class: 'pb-title', text: '未在播放' });
     this.pbArtist = h('div', { class: 'pb-artist', text: '' });
     this.pbArtist.addEventListener('click', (event) => event.stopPropagation());
@@ -10086,16 +10423,22 @@ export class App {
       { class: 'pb-cover is-clickable', role: 'button', tabindex: '0', title: '查看歌词' },
       this.pbCover,
     );
-    // 播放条封面：没进歌词就进，已经在歌词页就退出（同一个按钮来回切）。
+    // 播放条封面：迷你窗里点它就是「展开方形封面」，其余情况是在歌词页之间来回切。
+    // 迷你窗整条都可以拖动，所以这里按「按下-抬起位移很小」判成点击，避免拖窗时误切。
     const openLyricsFromCover = () => {
-      // 迷你窗只有 420×120，歌词页是整窗覆盖层，先退出迷你再进歌词。
-      if (this.miniMode) {
-        this.toggleMiniMode();
-        return;
-      }
+      if (this.root.classList.contains('is-mini')) return;
       this.toggleLyricsPage();
     };
+    // click 只在「没有拖动」时才会派发，用它判定最稳；pointerdown 的坐标只用来兜底。
+    this.pbCoverWrap.addEventListener('click', () => {
+      if (!this.root.classList.contains('is-mini') || this.miniTransition !== 'idle') return;
+      this.toggleMiniCover();
+    });
     this.pbCoverWrap.addEventListener('click', openLyricsFromCover);
+    // 小窗：鼠标在窗内常亮，移开 1.6 秒后收起信息层（只剩封面）。
+    // 挂在 root 上：这里 this.playerbar 还没创建，之前那两行是空操作。
+    this.root.addEventListener('mouseenter', () => this.wakeMiniChrome());
+    this.root.addEventListener('mouseleave', () => this.scheduleMiniIdle());
     this.pbCoverWrap.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
@@ -10383,21 +10726,76 @@ export class App {
       if (target && target.closest('button, input, a, .slider, .pb-progress')) return;
       host.drag();
     });
-    bar.addEventListener('dblclick', (event) => {
-      if (!this.miniMode || this.miniTransition !== 'idle') return;
-      const target = event.target as HTMLElement | null;
-      if (target && target.closest('button, input, a, .slider, .pb-progress')) return;
-      this.toggleMiniMode();
-    });
+    // 双击退出和小窗里「点封面切方形态」会互相打架：连点两下第二下就变成退出。
+    // 退出只留 Esc 与标题栏按钮，避免误触。
   }
 
   /** 迷你播放器按钮：只向宿主发请求，实际状态以 window/miniMode 回推为准。 */
   private toggleMiniMode(): void {
     if (this.miniTransition !== 'idle') return;
+    // 同一次点击可能同时来自 click 与 pointerup，重复调用会让窗口刚进迷你又立刻退出。
+    const stamp = performance.now();
+    if (stamp - this.miniToggleAt < 700) return;
+    this.miniToggleAt = stamp;
     const enabled = !this.miniMode;
     const dims = MINI_SIZE_DIMS[getSettings().appearance.miniSize] ?? MINI_SIZE_DIMS.standard;
     this.beginMiniTransition(enabled);
     host.setMiniMode(enabled, enabled ? dims.width : undefined, enabled ? dims.height : undefined);
+  }
+
+  /** 宿主确认方形态：只切排版，不再回头请求窗口尺寸。 */
+  private applyMiniCover(expanded: boolean): void {
+    if (!this.root.classList.contains('is-mini')) return;
+    this.root.classList.toggle('is-mini-cover', expanded);
+    document.body.classList.toggle('is-mini-cover', expanded);
+    if (expanded) this.wakeMiniChrome();
+    else this.root.classList.remove('is-mini-idle');
+  }
+
+  /** 迷你小窗两态：只发请求，排版等宿主回推 window/miniCover，避免窗口与排版脱节。 */
+  private toggleMiniCover(): void {
+    const next = !this.root.classList.contains('is-mini-cover');
+    host.setMiniCover(next);
+  }
+
+  /** 鼠标进了小窗就把信息层点亮。 */
+  private wakeMiniChrome(): void {
+    if (!this.miniMode) return;
+    this.root.classList.remove('is-mini-idle');
+    this.applyMiniChromeAlpha('1');
+    if (this.miniIdleTimer) {
+      window.clearTimeout(this.miniIdleTimer);
+      this.miniIdleTimer = 0;
+    }
+  }
+
+  /** 鼠标离开后把标题、进度、控制收起来，只留封面。 */
+  private scheduleMiniIdle(): void {
+    if (!this.miniMode) return;
+    if (this.miniIdleTimer) window.clearTimeout(this.miniIdleTimer);
+    this.miniIdleTimer = window.setTimeout(() => {
+      this.miniIdleTimer = 0;
+      if (!this.miniMode) return;
+      this.root.classList.add('is-mini-idle');
+      this.applyMiniChromeAlpha('0');
+    }, 1600);
+  }
+
+  /** 信息层透明度内联写死：样式表里有 opacity:1 !important，靠类名压不住。 */
+  private applyMiniChromeAlpha(value: '0' | '1'): void {
+    const targets: Array<Element | null> = [
+      this.pbMeta,
+      this.playerbar?.querySelector('.pb-progress') ?? null,
+      this.playerbar?.querySelector('.pb-mini-line') ?? null,
+      this.playerbar?.querySelector('.pb-controls') ?? null,
+      ...Array.from(this.playerbar?.querySelectorAll('.pb-controls .pb-btn') ?? []),
+    ];
+    for (const node of targets) {
+      const el = node as HTMLElement | null;
+      if (!el?.style) continue;
+      if (value === '0') el.style.setProperty('opacity', '0', 'important');
+      else el.style.removeProperty('opacity');
+    }
   }
 
   /**
@@ -10747,9 +11145,14 @@ export class App {
       this.beginMiniRestore();
     }
     this.paintMiniBtn();
-    if (enabled) {
-      // 迷你窗宽度跟着歌名/歌手内容走，进来后先量一次。
+    if (enabled && !wasMini) {
+      // 只在刚进迷你时量一次宽度；宿主回推的重复事件不再触发测量，避免自喂循环。
       window.requestAnimationFrame(() => this.syncMiniWidth());
+    } else if (!enabled) {
+      this.miniIdleTimer = window.clearTimeout(this.miniIdleTimer) as unknown as number;
+      this.root.classList.remove('is-mini-cover', 'is-mini-idle');
+      document.body.classList.remove('is-mini-cover', 'is-mini-idle');
+      host.setMiniCover(false);
     }
   }
 
@@ -10758,7 +11161,10 @@ export class App {
    * 让宽条不再留一大片空白。内容宽度用一次 max-content 测量拿到。
    */
   private syncMiniWidth(): void {
+    // 关闭自适应测宽：宿主与页面会互相改窗口宽度，来回摆。迷你宽度固定由 MINI_SIZE 决定。
+    return;
     if (!this.miniMode || !this.playerbar || this.miniTransition !== 'idle') return;
+    if (this.root.classList.contains('is-mini-cover')) return;
     const el = this.playerbar;
     const prev = el.style.width;
     el.style.width = 'max-content';
@@ -10767,6 +11173,12 @@ export class App {
     if (!Number.isFinite(measured) || measured < 120) return;
     const dims = MINI_SIZE_DIMS[getSettings().appearance.miniSize] ?? MINI_SIZE_DIMS.standard;
     const width = Math.min(900, Math.max(360, Math.ceil(measured)));
+    // 同一宽度不再重发：宿主改窗口 → 页面重排 → 再测宽，很容易自己喂自己形成死循环。
+    if (Math.abs(width - this.lastMiniWidth) < 6) return;
+    this.lastMiniWidth = width;
+    // 宿主每次收到 miniMode 都会回推 window/miniMode 并触发一次 resize；
+    // 内容宽度没变时再发同尺寸消息，会和 resize 回调互相触发，形成每帧几十次的死循环。
+    if (Math.abs(window.innerWidth - width) <= 1) return;
     host.setMiniMode(true, width, dims.height);
   }
 
@@ -10797,6 +11209,7 @@ export class App {
 
   private buildUpNext(): void {
     const kicker = h('div', { class: 'upnext-kicker', text: '下一首' });
+    this.upnextKicker = kicker;
     this.upnextCover = h('img', { class: 'upnext-cover', alt: '' });
     this.upnextTitle = h('div', { class: 'upnext-title', text: '' });
     this.upnextArtist = h('div', { class: 'upnext-artist', text: '' });
@@ -10994,7 +11407,7 @@ export class App {
     this.quickThumb = h('div', { class: 'quick-thumb' });
     // 底部五个选项只在快捷设置这个小窗口内切换内容，不再从侧边打开整页
     const tab = (
-      key: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download',
+      key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download',
       label: string,
     ): HTMLButtonElement => {
       const button = h('button', { class: 'quick-tab', type: 'button', text: label });
@@ -11011,6 +11424,7 @@ export class App {
       this.quickThumb,
       tab('cover', '页面'),
       tab('lyrics', '歌词'),
+      tab('visualizer', '可视化'),
       tab('bgLyrics', '词幕'),
       tab('play', '播放'),
       tab('sound', '音效'),
@@ -11272,6 +11686,8 @@ export class App {
         return '页面背景：关闭 / 随歌曲封面 / 自定义图片 / 动态壁纸，四选一；壁纸会盖住前三种底图。';
       case 'lyrics':
         return '歌词总控：播放效果、颜色、样式、字体、译文都在这里；每个画布效果都有自己的「效果设置」面板。';
+      case 'visualizer':
+        return '音频可视化：固定贴在软件最底部、从左到右铺满；频谱、波形、粒子都只占底部一条带子，播放条会盖在它上面。';
       case 'bgLyrics':
         return '背景歌词：纯壁纸、封面在左或动态壁纸；封面在左只对默认效果生效，画布效果开启时会自动收起。';
       case 'play':
@@ -11421,7 +11837,7 @@ export class App {
         this.setAppBg(false);
         void (async () => {
           // 如果软件还没启用动态壁纸（总开关关着 / 软件内背景层关着），这一下顺手打开：
-          // 用户点「动态壁纸」的意思是「我现在就要看壁纸」，不该再让他去壁纸页里找开关。
+          // 用户点「动态壁纸」的意思是「我现在就要看壁纸」，不该再让他去壁零散里找开关。
           const current = await fetchOptions().catch(() => null);
           const patch: Record<string, boolean> = {};
           if (current && !current.options.enabled) patch.enabled = true;
@@ -11497,6 +11913,21 @@ export class App {
             } else {
               // 先等开关落库再画：否则 paint 读到的还是旧的 pageImmersive，段位会停在「动态壁纸」。
               if (pageImmersiveEnabled()) await setPageWallpaper('immersive', false);
+              // 「动态壁纸」那一下会顺手补开壁纸总开关与软件内背景层（点它的意思就是
+              // 「我现在要看壁纸」，见上面的 motion 分支）。选回「纯壁纸 / 封面在左」时必须
+              // 把这两项一起还回去：只要壁纸层还在铺，桌面背景歌词窗（它强制显示壁纸层，
+              // 否则整块窗是黑的）与歌词页就会继续是动态壁纸画面 —— 表现正是「切回纯壁纸了
+              // 还是动态壁零散面」，而用户在壁纸设置里根本没开桌面层。
+              // 只在「没有任何页面在用壁纸」时收，避免把常规页/房间页的壁纸一起关掉。
+              const current = await fetchOptions().catch(() => null);
+              const live = current?.options;
+              if (live) {
+                const unusedEverywhere = !live.pageNormal && !live.pageImmersive
+                  && !live.pageRoom && !live.pageLogin;
+                if (unusedEverywhere && (live.enabled || live.inAppEnabled)) {
+                  await patchOptions({ enabled: false, inAppEnabled: false }).catch(() => null);
+                }
+              }
               setBgLyricsCoverStyle(option.id);
             }
             paintBgCover();
@@ -11590,13 +12021,16 @@ export class App {
         bgLyricsFillMode,
         setBgLyricsFillMode,
       );
+      const quickScreenPicker = createScreenPicker();
       const backgroundLyricsSwitch = this.pillSwitch(
         getSettings().general.backgroundLyrics,
         (next) => {
           patchSettings({ general: { backgroundLyrics: next, ...(next ? { desktopLyrics: false } : {}) } });
           toast(next ? '桌面背景歌词已开启：歌词效果显示在桌面壁纸层' : '桌面背景歌词已关闭：软件内歌词恢复显示');
+          quickScreenPicker.setVisible(next);
         },
       );
+      quickScreenPicker.setVisible(getSettings().general.backgroundLyrics);
       const bgStyleCell = cell(
         '背景歌词样式',
         true,
@@ -11646,10 +12080,139 @@ export class App {
             backgroundLyricsSwitch.root,
             h('div', { class: 'quick-hint', text: '开启后歌词效果显示在桌面壁纸层，软件内歌词页暂时关闭' }),
           ),
+          cell(
+            '显示在哪几块屏',
+            true,
+            quickScreenPicker.el,
+            h('div', { class: 'quick-hint', text: '可多选；不勾选时只用主屏，拔掉的屏会自动跳过' }),
+          ),
           bgStyleCell,
           bgBlurCell,
           bgFillCell,
           brightnessCell,
+        ),
+      );
+      return;
+    }
+    if (this.quickTab === 'visualizer') {
+      // 可视化独立成页：不再和歌词颜色/字体/样式挤在同一个页签里。
+      const cell = (title: string, wide: boolean, ...children: HTMLElement[]): HTMLElement =>
+        h(
+          'div',
+          { class: `quick-cell${wide ? ' is-wide' : ''}` },
+          h('div', { class: 'quick-cell-title', text: title }),
+          ...children,
+        );
+      const section = (title: string): HTMLElement =>
+        h('div', { class: 'quick-section' }, h('span', { class: 'quick-section-title', text: title }));
+      const visPrefs = lyricVisualPrefs();
+      const visThumb = h('div', { class: 'quick-seg-thumb' });
+      const visBtns: HTMLButtonElement[] = LYRIC_VIS_STYLES.map((item) => {
+        const btn = h('button', {
+          class: `quick-seg-btn${item.id === lyricVisualStyle() ? ' is-on' : ''}`,
+          type: 'button',
+          text: item.label,
+          title: item.hint,
+        }) as HTMLButtonElement;
+        btn.addEventListener('pointerdown', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        btn.addEventListener('click', () => {
+          setLyricVisualStyle(item.id as LyricVisualStyle);
+          paintVisStyle();
+        });
+        return btn;
+      });
+      const paintVisStyle = (): void => {
+        const index = Math.max(0, LYRIC_VIS_STYLES.findIndex((item) => item.id === lyricVisualStyle()));
+        visBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
+        const active = visBtns[index];
+        if (!active) return;
+        visThumb.style.width = `${active.offsetWidth}px`;
+        visThumb.style.transform = `translateX(${active.offsetLeft}px)`;
+      };
+      const visControl = h('div', { class: 'quick-seg-slider' }, visThumb, ...visBtns);
+      paintVisStyle();
+      window.requestAnimationFrame(() => paintVisStyle());
+      const visSlider = (
+        label: string,
+        key: 'height' | 'opacity',
+        unit: string,
+        hint: string,
+      ): HTMLElement => {
+        const limit = LYRIC_VIS_LIMITS[key];
+        const value = h('span', { class: 'quick-value', text: `${visPrefs[key]}${unit}` });
+        const input = h('input', {
+          class: 'slider quick-slider',
+          type: 'range',
+          min: String(limit.min),
+          max: String(limit.max),
+          step: '1',
+          value: String(visPrefs[key]),
+        });
+        input.addEventListener('input', () => {
+          const next = Number(input.value);
+          value.textContent = `${next}${unit}`;
+          setLyricVisualPrefs({ [key]: next } as Partial<LyricVisualPrefs>);
+        });
+        return cell(
+          label,
+          true,
+          h('div', { class: 'quick-slider-row' }, input, value),
+          h('div', { class: 'quick-hint', text: hint }),
+        );
+      };
+      const visBarsOptions = [32, 48, 64, 96, 128];
+      const visBarsThumb = h('div', { class: 'quick-seg-thumb' });
+      const visBarsBtns = visBarsOptions.map((count) => {
+        const btn = h('button', {
+          class: `quick-seg-btn${count === visPrefs.bars ? ' is-on' : ''}`,
+          type: 'button',
+          text: String(count),
+          title: `频谱柱数 ${count}`,
+        }) as HTMLButtonElement;
+        btn.addEventListener('pointerdown', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        btn.addEventListener('click', () => {
+          setLyricVisualPrefs({ bars: count });
+          paintVisBars(count);
+        });
+        return btn;
+      });
+      const paintVisBars = (count: number): void => {
+        const index = Math.max(0, visBarsOptions.indexOf(count));
+        visBarsBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
+        const active = visBarsBtns[index];
+        if (!active) return;
+        visBarsThumb.style.width = `${active.offsetWidth}px`;
+        visBarsThumb.style.transform = `translateX(${active.offsetLeft}px)`;
+      };
+      paintVisBars(visPrefs.bars);
+      window.requestAnimationFrame(() => paintVisBars(lyricVisualPrefs().bars));
+      const visBarsCell = cell(
+        '频谱柱数',
+        true,
+        h('div', { class: 'quick-seg-slider' }, visBarsThumb, ...visBarsBtns),
+        h('div', { class: 'quick-hint', text: '只影响「频谱」；柱数越多，整条越细密' }),
+      );
+      body.append(
+        h(
+          'div',
+          { class: 'quick-grid' },
+          section('音频可视化'),
+          cell(
+            '可视化样式',
+            true,
+            visControl,
+            h('div', { class: 'quick-hint', text: '贴住软件最底部，横向铺满整个窗口；播放条会盖在它上面。' }),
+          ),
+          section('可视化细节'),
+          visSlider('可视化高度', 'height', '%', '底部光带占窗口高度的比例；太高会盖住页面内容'),
+          visSlider('可视化不透明度', 'opacity', '%', '整体透明度；低了更像背景光，不会抢正文'),
+          visBarsCell,
         ),
       );
       return;
@@ -11882,110 +12445,6 @@ export class App {
       // 动效（逐字生长）+ 歌词样式：只对「关闭」档的 DOM 歌词生效，画布效果（纯字/房间）下没有意义，因此仅关闭档显示。
       const growCell = cell('动效', true, growControl);
       const styleCell = cell('歌词样式', true, styleControl);
-      // 音频可视化：与「歌词样式」正交，六种字幕动效都能各配一份。
-      // 原来是壁纸页的选项（第 77 轮），挪到这里之后壁纸只负责画面。
-      const visThumb = h('div', { class: 'quick-seg-thumb' });
-      const visBtns: HTMLButtonElement[] = LYRIC_VIS_STYLES.map((item) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${item.id === lyricVisualStyle() ? ' is-on' : ''}`,
-          type: 'button',
-          text: item.label,
-          title: item.hint,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricVisualStyle(item.id as LyricVisualStyle);
-          paintVisStyle();
-        });
-        return btn;
-      });
-      const paintVisStyle = (): void => {
-        const index = Math.max(0, LYRIC_VIS_STYLES.findIndex((item) => item.id === lyricVisualStyle()));
-        visBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = visBtns[index];
-        if (!active) return;
-        visThumb.style.width = `${active.offsetWidth}px`;
-        visThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      const visControl = h('div', { class: 'quick-seg-slider' }, visThumb, ...visBtns);
-      paintVisStyle();
-      window.requestAnimationFrame(() => paintVisStyle());
-      const visCell = cell('音频可视化', true, visControl);
-      // 可视化细节：条带高度 / 柱数 / 不透明度 / 与播放条的间距。
-      // 条带贴到播放条上方（宿主层用 .playerbar 的 top 算让位区），这里调的是「让位之后」的样子。
-      const visPrefs = lyricVisualPrefs();
-      const visSlider = (
-        label: string,
-        key: 'height' | 'opacity' | 'gap',
-        unit: string,
-        hint: string,
-      ): HTMLElement => {
-        const limit = LYRIC_VIS_LIMITS[key];
-        const value = h('span', { class: 'quick-value', text: `${visPrefs[key]}${unit}` });
-        const input = h('input', {
-          class: 'slider quick-slider',
-          type: 'range',
-          min: String(limit.min),
-          max: String(limit.max),
-          step: '1',
-          value: String(visPrefs[key]),
-        });
-        input.addEventListener('input', () => {
-          const next = Number(input.value);
-          value.textContent = `${next}${unit}`;
-          setLyricVisualPrefs({ [key]: next } as Partial<LyricVisualPrefs>);
-        });
-        return cell(
-          label,
-          true,
-          h('div', { class: 'quick-slider-row' }, input, value),
-          h('div', { class: 'quick-hint', text: hint }),
-        );
-      };
-      const visBarsOptions = [32, 48, 64, 96, 128];
-      const visBarsThumb = h('div', { class: 'quick-seg-thumb' });
-      const visBarsBtns = visBarsOptions.map((count) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${count === visPrefs.bars ? ' is-on' : ''}`,
-          type: 'button',
-          text: String(count),
-          title: `频谱柱数 ${count}`,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricVisualPrefs({ bars: count });
-          paintVisBars(count);
-        });
-        return btn;
-      });
-      const paintVisBars = (count: number): void => {
-        const index = Math.max(0, visBarsOptions.indexOf(count));
-        visBarsBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = visBarsBtns[index];
-        if (!active) return;
-        visBarsThumb.style.width = `${active.offsetWidth}px`;
-        visBarsThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      paintVisBars(visPrefs.bars);
-      window.requestAnimationFrame(() => paintVisBars(lyricVisualPrefs().bars));
-      const visBarsCell = cell(
-        '频谱柱数',
-        true,
-        h('div', { class: 'quick-seg-slider' }, visBarsThumb, ...visBarsBtns),
-        h('div', { class: 'quick-hint', text: '只影响「频谱」样式；其余样式按整页比例绘制' }),
-      );
-      const visDetailCells = [
-        visSlider('可视化高度', 'height', '%', '条带占让位区的高度；太高会顶到歌词行'),
-        visSlider('可视化不透明度', 'opacity', '%', '整体透明度，低了更像背景光'),
-        visSlider('与播放条的间距', 'gap', 'px', '条带底边与播放条上沿的留白；0 就是紧贴'),
-        visBarsCell,
-      ];
       // 歌词字体：自绘选择面板 —— 字体名按自身字面渲染，悬停实时预览到面板与歌词页，点击才落盘。
       const FONT_FALLBACK = '"Zilux2 Sans SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
       const fontFaceCss = (family: string): string => lyricFontStackOf(family, FONT_FALLBACK);
@@ -12106,7 +12565,9 @@ export class App {
           row.addEventListener('click', () => {
             restorePreviewVar?.();
             restorePreviewVar = null;
-            setLyricFontFamily(family, lang || undefined);
+            const scope = fontScopeNow();
+            if (scope === 'default') setLyricFontFamily(family, lang || undefined);
+            else setModeFontFamily(scope, family, lang || '');
             toast(family ? `${title}已切换：${family}` : lang ? `${title}恢复为跟随主字体` : '歌词字体已恢复默认');
             closeNow();
           });
@@ -12154,13 +12615,20 @@ export class App {
         search.focus({ preventScroll: true });
       };
 
+      // 字体按效果分开存：改哪一份由「当前播放效果」决定，不需要在这里再选一次。
+      // 播放效果是「默认」（off，DOM 歌词）时改的是公共那份；否则改的就是这个效果自己的。
+      const fontScopeNow = (): string => {
+        const mode = lyricsLumiereMode();
+        return mode === 'off' ? 'default' : mode;
+      };
       const paintFontField = (): void => {
-        const family = lyricFontFamily();
+        const scope = fontScopeNow();
+        const family = scope === 'default' ? lyricFontFamily() : modeFontFamily(scope);
         fontMainName.textContent = family || '默认（跟随效果）';
         fontMainName.style.fontFamily = family ? fontFaceCss(family) : '';
         fontMainSample.style.fontFamily = fontFaceCss(family);
         fontMainButton.classList.toggle('is-custom', !!family);
-        const saved = lyricFontOverrides();
+        const saved = scope === 'default' ? lyricFontOverrides() : modeFont(scope).overrides;
         for (const item of fontLangButtons) {
           const value = saved[item.id] ?? '';
           item.value.textContent = value || '跟随主字体';
@@ -12186,17 +12654,20 @@ export class App {
         '歌词字体',
         true,
         fontControl,
-        h('div', { class: 'quick-hint', text: '主字体作用于全部歌词效果；可按语言单独覆盖，未指定时跟随主字体。点击后悬停即可实时预览。' }),
+        h('div', {
+          class: 'quick-hint',
+          text: '这一份只属于当前播放效果；换成别的效果就是改那一份的字体。播放效果为「默认」时改的是公共字体。可按语言单独覆盖，未指定时跟随主字体。',
+        }),
       );
       const translationSwitch = this.pillSwitch(lyricTranslationEnabled(), (next) => {
         setLyricTranslationEnabled(next);
       });
       translationSwitch.root.classList.add('quick-switch');
       const translationCell = cell(
-        '底部翻译',
+        '歌词翻译',
         true,
         translationSwitch.root,
-        h('div', { class: 'quick-hint', text: '控制播放条上方的译文兜底条；关闭后歌词行内译文仍然保留。' }),
+        h('div', { class: 'quick-hint', text: '对所有歌词效果生效：有底部译文条的效果会一起收起译文条，歌词本体的译文也关闭；没有底部译文条的页面，这个开关就是歌词译文的开关。' }),
       );
       const lyricDomCells = [styleCell, growCell];
       const syncGrowCell = (): void => {
@@ -12232,10 +12703,11 @@ export class App {
           hint: '唱片：歌词字体/颜色/排布、盘面配色、转速、唱臂与尘埃',
         },
         flow: {action:'拼合设置…',hint:'背景与歌词独立配色、封面取色、段落换色、多角度运镜'},
-        am: {action:'AM 设置…',hint:'抬升延后/抬升时长/滚动手感'},
+        am: {action:'AM 设置…',hint:'抬升节奏/排版/滚动/背景旋转/歌词细节'},
         wenflash: {action:'文闪设置…',hint:'入场、闪烁、亮拍外观与模糊'},
         overlap: {action:'重合设置…',hint:'配色、字号、跟随运镜、旋转概率与角度、落点散开、旧句消散、括号/轨迹/弧线/刻度尺'},
         huayu: {action:'话语设置…',hint:'布局（字号/同屏条数/落点/气泡宽度/圆角/分侧）、外观（气泡外观/贴纸歪斜/浓度/未唱亮度/辉光/译文/双勾/时间戳/头像）、动效（入场/出场/入场时长与位移/回弹/跟随/正在输入）'},
+        zhiye: {action:'零散设置…',hint:'运镜（跟随幅度/换句时长/贝塞尔曲线）、散字（密度/寿命/漂移/自转）、排版（字号/景深）'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
         textbeta: {action:'动画设置…',hint:'文字动效工作台：入场/出场两组动效各自挑、每套自己的参数、曲线与弹簧；改动即时生效并自动保存，关闭即保留'},
       };
@@ -12253,6 +12725,7 @@ export class App {
         if (mode === 'off') return;
         const open =
           mode === 'am' ? openAmSettingsSheet
+            : mode === 'zhiye' ? openZhiyeSettingsSheet
             : mode === 'shijian' ? openShijianSettingsSheet
             : mode === 'textbeta' ? openAnimationSettings
             : mode === 'huayu' ? openHuayuSettingsSheet
@@ -12349,6 +12822,8 @@ export class App {
           paintEffectMode();
           syncGrowCell();
           syncEffectSettingsCell();
+          // 字体那一栏跟着当前效果走：切了效果就立刻换成它自己那份字体重画。
+          paintFontField();
         });
         return btn;
       });
@@ -12430,8 +12905,6 @@ export class App {
           translationCell,
           styleCell,
           growCell,
-          visCell,
-          ...visDetailCells,
         ),
       );
       return;
@@ -12989,7 +13462,7 @@ export class App {
     });
   }
 
-  private setQuickTab(key: 'cover' | 'lyrics' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download'): void {
+  private setQuickTab(key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download'): void {
     const body = this.quickBody;
     const before = body ? body.offsetHeight : 0;
     const beforeWidth = this.quickPanelEl ? this.quickPanelEl.getBoundingClientRect().width : 0;
@@ -13662,8 +14135,13 @@ export class App {
     if (!force && listKey === this.upnextListKey) return;
     this.upnextListKey = listKey;
     this.upnextList.textContent = '';
+    if (state.mode === 'single') {
+      this.upnextList.append(h('li', { class: 'upnext-empty upnext-single', text: '单曲循环中 · 下一首仍是当前曲目' }));
+    }
     if (entries.length === 0) {
-      this.upnextList.append(h('li', { class: 'upnext-empty', text: '队列里没有下一首了' }));
+      if (state.mode !== 'single') {
+        this.upnextList.append(h('li', { class: 'upnext-empty', text: '队列里没有下一首了' }));
+      }
       return;
     }
     entries.forEach(({ index, track }, offset) => {
@@ -13778,10 +14256,14 @@ export class App {
   private syncUpNext(state: PlayerState): void {
     // 下一首以「真正会播放的那一首」为准：shuffle 的随机结果在准备阶段固定，
     // 不能再用 queue[index + 1]（那只是队列里的下一行，随机播放时和实际下一首不一致）。
-    const planned = state.mode === 'single' ? null : peekUpcoming();
-    const upcoming = planned?.track ?? null;
+    // 单曲循环时没有“下一首”，但不该把待播队列收掉：卡片改成显示当前曲目，
+    // 队列里的过渡行显示「单曲循环中」，这样用户切循环模式不会突然丢面板。
+    const single = state.mode === 'single';
+    const planned = single ? null : peekUpcoming();
+    const upcoming = single ? state.track : planned?.track ?? null;
     const visible = state.track !== null && upcoming !== null;
     this.upnextRoot.classList.toggle('is-hidden', !visible);
+    if (this.upnextKicker) this.upnextKicker.textContent = single ? '单曲循环' : '下一首';
     if (!visible || upcoming === null) {
       this.upNextKey = '';
       this.closeUpNext();
@@ -14024,22 +14506,24 @@ export class App {
   /** 120 ms tick：分离进度 + 切歌过渡（手法 / 剩余秒数 / 进度）都写进同一张卡。 */
   private syncProgressDock(): void {
     const live = crossfadeLiveSnapshot();
-    const v3prep = live.v3?.prepare;
-    if (v3prep?.active && live.v3) {
-      this.v3DockLive = true;
-      const stage = v3prep.stage === 'a' ? 'A 轨' : 'B 轨';
+    // 六轨准备正常时不占左侧卡片：它一挂就是整个准备期，会把「本次切歌」压掉。
+    // 只有 prepare 真正失败才留一张失败卡；开始下一次准备时清掉上一张。
+    if (live.v3?.prepare?.active && this.v3FailureAt) {
+      this.v3FailureAt = 0;
+      this.stemDock?.clearTask('v3');
+    }
+    const v3Failure = live.v3Failure;
+    if (v3Failure && v3Failure.at !== this.v3FailureAt) {
+      this.v3FailureAt = v3Failure.at;
       this.progressDock().setTask({
         id: 'v3',
         title: '六轨分离',
-        stage: `正在分离 ${stage} · ${(v3prep.elapsedMs / 1000).toFixed(1)}s`,
-        meta: v3prep.ratio > 0 ? `${(v3prep.ratio * 100).toFixed(0)}%` : '准备中',
-        detail: `${live.v3.name}（${live.v3.recipeId}）· ${live.v3.style}/${live.v3.relation}`,
-        ratio: v3prep.ratio > 0 ? v3prep.ratio : null,
+        stage: '六轨未就绪 · 已回落标准过渡',
+        detail: v3Failure.text,
+        ratio: null,
+        failed: true,
+        retry: false,
       });
-    } else if (this.v3DockLive) {
-      this.v3DockLive = false;
-      const ok = v3prep?.stage === 'done';
-      this.stemDock?.finish('v3', ok ? '六轨就绪' : '六轨未就绪 · 已回落标准过渡');
     }
     if (this.stemMode === 'off' && this.stemProgressWindow < 0) {
       this.stemDock?.clearTask('stem');
@@ -14333,6 +14817,9 @@ export class App {
   private syncPlayer(state: PlayerState): void {
     const track = state.track;
     if (!track) {
+      this.pbProgressPlaying = false;
+      if (this.pbProgressRaf) cancelAnimationFrame(this.pbProgressRaf);
+      this.pbProgressRaf = 0;
       this.root.classList.remove('is-app-bg');
       this.revealPlayerbar();
       this.playerbar.classList.add('is-idle');
@@ -14345,7 +14832,6 @@ export class App {
       this.pbPlayBtn.append(icon('play', 20));
       this.pbFill.style.transform = 'scaleX(0)';
       this.pbLoaded.style.transform = 'scaleX(0)';
-      this.pbFillRatio = 0;
       this.pbLoadedRatio = 0;
       this.pbLoadedPct = -1;
       this.pbTrackEl.title = '点击或拖动跳转';
@@ -14421,16 +14907,7 @@ export class App {
       this.pbPlayBtn.dataset.playing = String(state.playing);
       this.pbPlayBtn.replaceChildren(icon(state.playing ? 'pause' : 'play', 20));
     }
-    const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
-    // 用 transform 而不是 width：进度每帧都在走，改 width 会让整个播放条参与排版，
-    // 卡片页有几百张图时会把主线程拖死。scaleX 只走合成。
-    // 0.1% 的粒度对 300px 进度条不到 0.3px，不必每帧写 style：
-    // 卡片页有 5000+ 节点时，每帧一次 style 失效就是一次全页样式重算。
-    const fillRatio = Math.round(ratio * 1000) / 1000;
-    if (fillRatio !== this.pbFillRatio) {
-      this.pbFillRatio = fillRatio;
-      this.pbFill.style.transform = `scaleX(${fillRatio})`;
-    }
+    this.syncPlaybackProgress(state);
     // 加载底色：已缓冲到的位置；比播放进度短就说明网络/读取跟不上。
     const loadedRatio =
       state.durationMs > 0 ? Math.min(1, Math.max(0, state.loadedMs / state.durationMs)) : 0;
@@ -14486,6 +14963,47 @@ export class App {
     this.syncSeamlessHint(state);
     this.syncUpNextTransition(state);
   }
+
+  /** 播放状态仍由播放器定时器维护；用帧循环补足两次状态同步之间的进度。 */
+  private syncPlaybackProgress(state: PlayerState): void {
+    this.pbProgressAnchorMs = Math.max(0, state.positionMs);
+    this.pbProgressAnchorAt = performance.now();
+    this.pbProgressDurationMs = Math.max(0, state.durationMs);
+    this.pbProgressRate = Number.isFinite(state.rate) && state.rate > 0 ? state.rate : 1;
+    this.pbProgressPlaying = state.playing && this.pbProgressDurationMs > 0;
+
+    if (!this.pbProgressPlaying) {
+      if (this.pbProgressRaf) cancelAnimationFrame(this.pbProgressRaf);
+      this.pbProgressRaf = 0;
+      this.paintPlaybackProgress(this.pbProgressAnchorMs);
+      return;
+    }
+    if (!this.pbProgressRaf) this.pbProgressRaf = requestAnimationFrame(this.paintPlaybackProgressFrame);
+  }
+
+  private paintPlaybackProgress(positionMs: number): void {
+    const ratio = this.pbProgressDurationMs > 0
+      ? Math.min(1, Math.max(0, positionMs / this.pbProgressDurationMs))
+      : 0;
+    // 填充条按 1/4000 量化再写：进度条最宽也就 400px 上下，1/4000 之一步长 ≈ 0.1px，
+    // 肉眼完全看不出来，但原来 toFixed(6) 在 200Hz rAF 下每一帧都会变——一秒钟要写 190 次
+    // 内联样式，而播放条是 backdrop-filter 元素，每写一次就要重算一次全条模糊。
+    // 量化后正常情况下约 20 次/秒，跟手程度不变。
+    const quantized = Math.round(ratio * 4000) / 4000;
+    const transform = `scaleX(${quantized.toFixed(4)})`;
+    if (this.pbFill.style.transform !== transform) this.pbFill.style.transform = transform;
+  }
+
+  private paintPlaybackProgressFrame = (now: number): void => {
+    this.pbProgressRaf = 0;
+    if (!this.pbProgressPlaying) return;
+    const elapsed = Math.max(0, now - this.pbProgressAnchorAt) * this.pbProgressRate;
+    const position = Math.min(this.pbProgressDurationMs, this.pbProgressAnchorMs + elapsed);
+    this.paintPlaybackProgress(position);
+    if (position < this.pbProgressDurationMs) {
+      this.pbProgressRaf = requestAnimationFrame(this.paintPlaybackProgressFrame);
+    }
+  };
 
   /**
    * 迷你态第三行（时间 / 下一首）：只在文本真的变化时写 DOM，避免播放器每秒同步时反复触发布局。
@@ -14566,6 +15084,17 @@ export class App {
   private syncUpNextTransition(state: PlayerState): void {
     const el = this.upnextTransition;
     if (!el) return;
+    // 单曲循环不是“下一次过渡”，但队列还开着时要明确告诉用户现在在循环当前曲，
+    // 不能留空，也不能因为 showPreview 关掉而隐藏。
+    if (state.mode === 'single') {
+      const text = '单曲循环中 · 当前曲目将重复播放';
+      if (this.pbTransitionKey !== text) {
+        this.pbTransitionKey = text;
+        el.textContent = text;
+      }
+      el.classList.remove('is-hidden');
+      return;
+    }
     // 这里反映「这首歌记忆的过渡」，而不是全局设置。
     const settings = effectiveCrossfadeSettings(state.track);
     // 续接/垫底用的是「这首歌自己的尾段」：当前曲一进播放就排队；下一首也提前排，
@@ -15165,8 +15694,14 @@ export class App {
     }
   }
 
+  private syncMotionBlur(): void {
+    const strength = Math.max(0, Math.min(12, getSettings().appearance.motionBlur));
+    this.root.style.setProperty('--motion-blur', `${strength}px`);
+  }
+
   private syncSettingsUi(): void {
     const settings = getSettings();
+    this.syncMotionBlur();
     this.volumeInput.value = String(Math.round(settings.playback.volume * 100));
     this.paintVolumeIcon(Math.round(settings.playback.volume * 100));
     // 只在面板真实打开时回读，避免向已卸载的旧节点写值。
@@ -15261,6 +15796,9 @@ export class App {
     void enterMotion(view.root, { duration: MOTION.slow, rise: MOTION.riseIn + 6 });
     this.stage.inert = true;
     this.root.classList.add('is-lyrics-open');
+    // 歌词页是整窗不透明覆盖层：底下的舞台层此刻起真的看不见了（app.css 给它们加了
+    // visibility:hidden），注册表里就只留歌词页。
+    setVisiblePages(['lyrics']);
     this.syncPlayerbarAutoHide();
     // 歌词页铺满整窗：导航条彻底停用，连悬停也不许出来（维护者 2026-11-24）。
     this.dockSuspend?.(true);
@@ -15278,6 +15816,8 @@ export class App {
     this.navBefore();
     this.lyrics = null;
     this.root.classList.remove('is-lyrics-open');
+    // 歌词页退场后底下的舞台层重新上台：把「当前舞台层」还给注册表。
+    setVisiblePages([this.pageNameOf(this.stageLayer)]);
     this.syncPlayerbarAutoHide();
     syncPageWallpaperClass();
     // 退场也交给运动系统：反向同轨迹，期间点不到；同一层再打开会先 cancel。

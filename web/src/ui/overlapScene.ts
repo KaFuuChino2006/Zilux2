@@ -76,6 +76,92 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
   };
   // 只有重合档听重合的保存事件；文闪的参数已经独立，不再因为「重合改了」重排整场。
   if (!glyphsOnly) window.addEventListener(OVERLAP_SETTINGS_EVENT, refresh);
+
+  // 手动镜头（与「零散」同一套手感）：按住画面拖动 = 平移舞台；滚轮 = 推近/拉远。
+  // 松手后偏移归零，由运行时用更长的时常数滑回去，所以「放开就回正」也是平滑的。
+  const bindManualCamera = (): (() => void) => {
+    const host = type.root;
+    // 舞台本身是 pointer-events:none（DOM 歌词要让出点击），挂在 stage 里一个事件都收不到
+    // ——「零散」当年踩过同一个坑。这里挂 document，事件来了再判断落点是否在歌词页里，
+    // 这样也不依赖「创建时 root 已经插进 DOM」这个时序。
+    const surface: HTMLElement | Document = document;
+    const lyricsView = (): HTMLElement | null => host.closest('.lyrics-view') as HTMLElement | null;
+    const inView = (target: EventTarget | null): boolean => {
+      const view = lyricsView();
+      return Boolean(view && target instanceof Node && view.contains(target));
+    };
+    let dragging = false;
+    let pointerId = -1;
+    let startX = 0;
+    let startY = 0;
+    let offsetX = 0;
+    let offsetY = 0;
+    let zoom = 1;
+    let wheelTimer = 0;
+    const restore = () => type.setManualCamera(0, 0, 1);
+    const ignored = (target: EventTarget | null): boolean => {
+      const node = target as HTMLElement | null;
+      if (!node || !node.closest) return false;
+      // 面板、播放条、歌词占位这些自己有点击语义，别被镜头拖动吃掉。
+      return Boolean(node.closest('button,a,input,select,textarea,[role="button"],.playerbar,.lyrics-head,.lyrics-sub,.ts-sheet,.overlap-panel'));
+    };
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0 || ignored(event.target) || !inView(event.target)) return;
+      dragging = true;
+      pointerId = event.pointerId;
+      startX = event.clientX;
+      startY = event.clientY;
+      const view = lyricsView();
+      try { (view ?? host).setPointerCapture(pointerId); } catch { /* 捕获失败不影响拖动 */ }
+    };
+    const move = (event: PointerEvent) => {
+      if (!dragging || event.pointerId !== pointerId) return;
+      const w = host.clientWidth || window.innerWidth || 1;
+      const h = host.clientHeight || window.innerHeight || 1;
+      // 拖到哪儿画面跟到哪儿，但留一半画面在身上，别拖成空场。
+      offsetX = Math.max(-w * 0.5, Math.min(w * 0.5, event.clientX - startX));
+      offsetY = Math.max(-h * 0.5, Math.min(h * 0.5, event.clientY - startY));
+      type.setManualCamera(offsetX, offsetY, zoom);
+    };
+    const up = (event: PointerEvent) => {
+      if (!dragging || (event.pointerId !== pointerId && event.type !== 'pointercancel')) return;
+      dragging = false;
+      if (pointerId >= 0) {
+        try { (lyricsView() ?? host).releasePointerCapture(pointerId); } catch { /* 已释放 */ }
+      }
+      pointerId = -1;
+      offsetX = 0;
+      offsetY = 0;
+      type.setManualCamera(0, 0, zoom);
+    };
+    const wheel = (event: WheelEvent) => {
+      if (!inView(event.target)) return;
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 400 : event.deltaY;
+      zoom = Math.max(0.5, Math.min(2.4, zoom * Math.exp(-delta * 0.0015)));
+      type.setManualCamera(dragging ? offsetX : 0, dragging ? offsetY : 0, zoom);
+      window.clearTimeout(wheelTimer);
+      // 停手 140ms 后按自己的节奏缓回 1 倍；拖动中改的是偏移，回正仍交给运行时。
+      wheelTimer = window.setTimeout(() => { zoom = 1; type.setManualCamera(dragging ? offsetX : 0, dragging ? offsetY : 0, 1); }, 140);
+    };
+    surface.addEventListener('pointerdown', down);
+    surface.addEventListener('pointermove', move);
+    surface.addEventListener('pointerup', up);
+    surface.addEventListener('pointercancel', up);
+    surface.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      window.clearTimeout(wheelTimer);
+      surface.removeEventListener('pointerdown', down);
+      surface.removeEventListener('pointermove', move);
+      surface.removeEventListener('pointerup', up);
+      surface.removeEventListener('pointercancel', up);
+      surface.removeEventListener('wheel', wheel);
+      restore();
+    };
+  };
+  // 重合与文闪共用这一套手动镜头：两层各自有自己的镜头跟随，这里只叠一层额外的
+  // 屏幕偏移与远近，互不干扰参数。
+  const unbindManualCamera = bindManualCamera();
+  // 换歌/重排不会重建 root，指针监听一直有效。
   return {
     ...type,
     setUsageRecording() {},
@@ -85,6 +171,7 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
       paintBackdrop();
     },
     dispose() {
+      unbindManualCamera();
       if (glyphsOnly) window.removeEventListener(WENFLASH_SPLIT_EVENT, refreshSplit);
       else window.removeEventListener(OVERLAP_SETTINGS_EVENT, refresh);
       setFxOwner('overlap');

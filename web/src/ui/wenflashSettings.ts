@@ -176,6 +176,66 @@ export interface WenflashSettings {
   kineticDensity: number;
   /** 动态图示的旋转、呼吸和流动速度。 */
   kineticSpeed: number;
+  /** 落字压印角标：每句独立抽取的出现概率，0 关掉。 */
+  stampChance: number;
+  /** 落字渗墨：每句独立抽取的出现概率，0 关掉。 */
+  bleedChance: number;
+  /** 进场收束线：每句独立抽取的出现概率，0 关掉。 */
+  gatherChance: number;
+  /** 飞行拖影框：每句独立抽取的出现概率，0 关掉。 */
+  trailChance: number;
+  /** 落位引线：把相邻的字一针一针缝起来的概率，0 关掉。 */
+  threadChance: number;
+  /** 墨滴上浮：字落定后往上飘几颗墨点的概率，0 关掉。 */
+  dropChance: number;
+  /** 拍点逐字点名：每次冲击波扫过句子的概率，0 关掉。 */
+  callChance: number;
+  /** 取景角标：整句四周的裁切标记，0 关掉。 */
+  cropChance: number;
+  /** 重点词余晖：闪的那一下给重点词留一层颜色，0 关掉。 */
+  afterglowChance: number;
+  /** 场景浮尘：整个画面里慢慢升起的细小尘埃，0 关掉。 */
+  dustChance: number;
+  /** 体积光柱：从画外斜切进来的光，0 关掉。 */
+  shaftChance: number;
+  /** 远景结构：地平线网格与远处的滚筒轮廓，0 关掉。 */
+  backdropChance: number;
+  /** 离场碎屑：句子退场时从字上剥落的墨片，0 关掉。 */
+  flakeChance: number;
+  /** 先落影：字还没到，座位处先出现一个淡影，0 关掉。 */
+  preGhostChance: number;
+  /** 呼吸标尺：整句下方一根随节拍一张一合的尺，0 关掉。 */
+  breathChance: number;
+  /** 裁切线：句子顶到安全区边界时出现印刷裁切标记，0 关掉。 */
+  trimChance: number;
+  /** 油墨过光：一条窄光带从句子后面扫过，0 关掉。 */
+  sheenChance: number;
+  /** 湿墨反光：刚落定时字面上一道亮点从上往下淌过去，0 关掉。 */
+  glossChance: number;
+  /** 字缝节拍：字与字的缝里一根随呼吸张合的竖须，0 关掉。 */
+  gapChance: number;
+  /** 擦除底稿：退场时一道宽擦痕从右往左抹过去，0 关掉。 */
+  eraseChance: number;
+  /** 字块落版：整句先落一块铅字底板，字再从底板里浮出来，0 关掉。 */
+  slabChance: number;
+  /** 字距错版：每隔几颗字，字格框偏出一点点，像活字没对进格子里，0 关掉。 */
+  misregChance: number;
+  /** 墨色分层：字底积墨，三层由浓到淡横向铺开，0 关掉。 */
+  inkPoolChance: number;
+  /** 纸背反印：整句的字格在上下方向镜像出一层极淡的反印，0 关掉。 */
+  showThroughChance: number;
+  /** 风向偏移：入场时字被一阵风横推，身后拉出长短不一的横线，0 关掉。 */
+  windChance: number;
+  /** 分组拍尺：每三颗字一组，组入场时下方亮起一小段括线，把错峰读成三拍，0 关掉。 */
+  groupTickChance: number;
+  /** 墨线穿行：一条细墨线从句子左端走到右端，走过哪颗字哪颗字亮一下，0 关掉。 */
+  travelChance: number;
+  /** 纸角折痕：句子某个角上有一道极淡的折痕（像这页纸被翻过），0 关掉。 */
+  creaseChance: number;
+  /** 纸纹水印：句子区域铺一层手抄纸的帘纹（极淡的横纹与竖链线），0 关掉。 */
+  laidChance: number;
+  /** 章末双线：整句收完之后，下方一粗一细两道横线从左长到右，0 关掉。 */
+  finalRuleChance: number;
   /** Whole-stage backdrop: cover, one custom colour, black, or white. */
   backdropMode: WenflashBackdropMode;
   backdropColor: string;
@@ -393,6 +453,36 @@ export const defaultWenflashSettings = (): WenflashSettings => ({
   kineticChance: 36,
   kineticDensity: 56,
   kineticSpeed: 145,
+  stampChance: 72,
+  bleedChance: 64,
+  gatherChance: 78,
+  trailChance: 58,
+  threadChance: 66,
+  dropChance: 55,
+  callChance: 70,
+  cropChance: 62,
+  afterglowChance: 66,
+  dustChance: 72,
+  shaftChance: 68,
+  backdropChance: 66,
+  flakeChance: 64,
+  preGhostChance: 70,
+  breathChance: 66,
+  trimChance: 62,
+  sheenChance: 66,
+  glossChance: 64,
+  gapChance: 60,
+  eraseChance: 62,
+  slabChance: 64,
+  misregChance: 62,
+  inkPoolChance: 62,
+  showThroughChance: 58,
+  windChance: 62,
+  groupTickChance: 60,
+  travelChance: 62,
+  creaseChance: 58,
+  laidChance: 60,
+  finalRuleChance: 62,
   backdropMode: 'white',
   backdropColor: '#0d0d12',
   stageMarks: true,
@@ -481,10 +571,14 @@ function readCurve(input: unknown): number[] {
   }
   return defaultEntryCurve();
 }
-function readSettings(): WenflashSettings {
+/**
+ * 把任意对象洗成一份完整设置：缺字段补默认、越界夹回范围、曲线数组校验。
+ * 预设读回来也走这里，所以以后新增参数不会让老预设失效。
+ */
+export function parseWenflashSettings(input: unknown): WenflashSettings {
   const fallback = defaultWenflashSettings();
   try {
-    const value = JSON.parse(localStorage.getItem(key) || '{}');
+    const value = (input ?? {}) as Record<string, any>;
     const sizeMin = readSize(value?.sizeMin, fallback.sizeMin);
     const mixedLyrics = value?.mixedLyrics === true;
     const solidChance = readNumber(value?.solidChance, fallback.solidChance, 0, 100);
@@ -593,6 +687,36 @@ function readSettings(): WenflashSettings {
       kineticChance: readNumber(value?.kineticChance ?? value?.kineticIntensity, fallback.kineticChance, 0, 100),
       kineticDensity: readNumber(value?.kineticDensity, fallback.kineticDensity, 0, 100),
       kineticSpeed: readNumber(value?.kineticSpeed, fallback.kineticSpeed, 20, 200),
+      stampChance: readNumber(value?.stampChance, fallback.stampChance, 0, 100),
+      bleedChance: readNumber(value?.bleedChance, fallback.bleedChance, 0, 100),
+      gatherChance: readNumber(value?.gatherChance, fallback.gatherChance, 0, 100),
+      trailChance: readNumber(value?.trailChance, fallback.trailChance, 0, 100),
+      threadChance: readNumber(value?.threadChance, fallback.threadChance, 0, 100),
+      dropChance: readNumber(value?.dropChance, fallback.dropChance, 0, 100),
+      callChance: readNumber(value?.callChance, fallback.callChance, 0, 100),
+      cropChance: readNumber(value?.cropChance, fallback.cropChance, 0, 100),
+      afterglowChance: readNumber(value?.afterglowChance, fallback.afterglowChance, 0, 100),
+      dustChance: readNumber(value?.dustChance, fallback.dustChance, 0, 100),
+      shaftChance: readNumber(value?.shaftChance, fallback.shaftChance, 0, 100),
+      backdropChance: readNumber(value?.backdropChance, fallback.backdropChance, 0, 100),
+      flakeChance: readNumber(value?.flakeChance, fallback.flakeChance, 0, 100),
+      preGhostChance: readNumber(value?.preGhostChance, fallback.preGhostChance, 0, 100),
+      breathChance: readNumber(value?.breathChance, fallback.breathChance, 0, 100),
+      trimChance: readNumber(value?.trimChance, fallback.trimChance, 0, 100),
+      sheenChance: readNumber(value?.sheenChance, fallback.sheenChance, 0, 100),
+      glossChance: readNumber(value?.glossChance, fallback.glossChance, 0, 100),
+      gapChance: readNumber(value?.gapChance, fallback.gapChance, 0, 100),
+      eraseChance: readNumber(value?.eraseChance, fallback.eraseChance, 0, 100),
+      slabChance: readNumber(value?.slabChance, fallback.slabChance, 0, 100),
+      misregChance: readNumber(value?.misregChance, fallback.misregChance, 0, 100),
+      inkPoolChance: readNumber(value?.inkPoolChance, fallback.inkPoolChance, 0, 100),
+      showThroughChance: readNumber(value?.showThroughChance, fallback.showThroughChance, 0, 100),
+      windChance: readNumber(value?.windChance, fallback.windChance, 0, 100),
+      groupTickChance: readNumber(value?.groupTickChance, fallback.groupTickChance, 0, 100),
+      travelChance: readNumber(value?.travelChance, fallback.travelChance, 0, 100),
+      creaseChance: readNumber(value?.creaseChance, fallback.creaseChance, 0, 100),
+      laidChance: readNumber(value?.laidChance, fallback.laidChance, 0, 100),
+      finalRuleChance: readNumber(value?.finalRuleChance, fallback.finalRuleChance, 0, 100),
       backdropMode: value?.backdropMode === 'custom' || value?.backdropMode === 'black' || value?.backdropMode === 'white'
         ? value.backdropMode
         : 'cover',
@@ -667,6 +791,14 @@ function readSettings(): WenflashSettings {
     };
   } catch {
     return fallback;
+  }
+}
+
+function readSettings(): WenflashSettings {
+  try {
+    return parseWenflashSettings(JSON.parse(localStorage.getItem(key) || '{}'));
+  } catch {
+    return defaultWenflashSettings();
   }
 }
 let settings: WenflashSettings = readSettings();
@@ -910,6 +1042,42 @@ export function wenflashKineticDensity(): number {
 export function wenflashKineticSpeed(): number {
   return settings.kineticSpeed / 100;
 }
+
+export function wenflashStampChance(): number {
+  return unit(settings.stampChance / 100);
+}
+
+export function wenflashBleedChance(): number {
+  return unit(settings.bleedChance / 100);
+}
+
+export function wenflashGatherChance(): number {
+  return unit(settings.gatherChance / 100);
+}
+
+export function wenflashTrailChance(): number {
+  return unit(settings.trailChance / 100);
+}
+
+export function wenflashThreadChance(): number {
+  return unit(settings.threadChance / 100);
+}
+
+export function wenflashDropChance(): number {
+  return unit(settings.dropChance / 100);
+}
+
+export function wenflashCallChance(): number {
+  return unit(settings.callChance / 100);
+}
+
+export function wenflashCropChance(): number {
+  return unit(settings.cropChance / 100);
+}
+
+export function wenflashGlowChance(): number {
+  return unit(settings.glowChance / 100);
+}
 export function wenflashBackdropMode(): WenflashBackdropMode {
   return settings.backdropMode;
 }
@@ -940,8 +1108,92 @@ export function wenflashGlowRadius(): number {
 export function wenflashGlowPlain(): number {
   return unit(settings.glowPlain / 100);
 }
-export function wenflashGlowChance(): number {
-  return unit(settings.glowChance / 100);
+export function wenflashAfterglowChance(): number {
+  return unit(settings.afterglowChance / 100);
+}
+
+export function wenflashDustChance(): number {
+  return unit(settings.dustChance / 100);
+}
+
+export function wenflashShaftChance(): number {
+  return unit(settings.shaftChance / 100);
+}
+
+export function wenflashBackdropChance(): number {
+  return unit(settings.backdropChance / 100);
+}
+
+export function wenflashFlakeChance(): number {
+  return unit(settings.flakeChance / 100);
+}
+
+export function wenflashPreGhostChance(): number {
+  return unit(settings.preGhostChance / 100);
+}
+
+export function wenflashBreathChance(): number {
+  return unit(settings.breathChance / 100);
+}
+
+export function wenflashTrimChance(): number {
+  return unit(settings.trimChance / 100);
+}
+
+export function wenflashSheenChance(): number {
+  return unit(settings.sheenChance / 100);
+}
+
+export function wenflashGlossChance(): number {
+  return unit(settings.glossChance / 100);
+}
+
+export function wenflashGapChance(): number {
+  return unit(settings.gapChance / 100);
+}
+
+export function wenflashEraseChance(): number {
+  return unit(settings.eraseChance / 100);
+}
+
+export function wenflashSlabChance(): number {
+  return unit(settings.slabChance / 100);
+}
+
+export function wenflashMisregChance(): number {
+  return unit(settings.misregChance / 100);
+}
+
+export function wenflashInkPoolChance(): number {
+  return unit(settings.inkPoolChance / 100);
+}
+
+export function wenflashShowThroughChance(): number {
+  return unit(settings.showThroughChance / 100);
+}
+
+export function wenflashWindChance(): number {
+  return unit(settings.windChance / 100);
+}
+
+export function wenflashGroupTickChance(): number {
+  return unit(settings.groupTickChance / 100);
+}
+
+export function wenflashTravelChance(): number {
+  return unit(settings.travelChance / 100);
+}
+
+export function wenflashCreaseChance(): number {
+  return unit(settings.creaseChance / 100);
+}
+
+export function wenflashLaidChance(): number {
+  return unit(settings.laidChance / 100);
+}
+
+export function wenflashFinalRuleChance(): number {
+  return unit(settings.finalRuleChance / 100);
 }
 export function wenflashGlowFlowSpeed(): number {
   return Math.max(0, settings.glowFlowSpeed / 100);

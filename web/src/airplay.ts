@@ -44,8 +44,8 @@ export type AirplayErrorCode =
 /** 宿主按 Bonjour 的 am/model 归类后的设备类型；UI 用它选图标。 */
 export type AirplayDeviceKind = 'homepod' | 'homepod-mini' | 'mac' | 'appletv' | 'speaker' | 'unknown';
 
-/** 投送音源：本软件音频（默认）/ 整台电脑 / 单个 App。 */
-export type AirplayCaptureMode = 'app' | 'system' | 'process';
+/** 投送音源：本软件音频（默认）/ 整台电脑 / 单个 App / 本机与投送同时出声。 */
+export type AirplayCaptureMode = 'app' | 'system' | 'process' | 'mirror';
 
 /** 可以被单独投送的 App（宿主枚举当前有音频会话的进程）。 */
 export interface AirplayAudioApp {
@@ -144,6 +144,8 @@ export interface AirplaySnapshot {
   captureMode: AirplayCaptureMode;
   /** 音源为单个进程时的进程 id；0 表示没选。 */
   captureProcessId: number;
+  /** 「本机 + 投送」时本机那一路的对齐微调（毫秒，正数＝本机更晚）。 */
+  mirrorTrimMs: number;
 }
 
 /** 单台接收端的连接诊断（契约 §12.5，event 'airplayStats' 的 receivers[]）。 */
@@ -256,6 +258,7 @@ function emptySnapshot(): AirplaySnapshot {
     queuedIds: [],
     captureMode: 'app',
     captureProcessId: 0,
+    mirrorTrimMs: 0,
   };
 }
 
@@ -360,7 +363,7 @@ function parseDeviceKind(raw: unknown): AirplayDeviceKind {
 }
 
 function parseCaptureMode(raw: unknown): AirplayCaptureMode | null {
-  return raw === 'app' || raw === 'system' || raw === 'process' ? raw : null;
+  return raw === 'app' || raw === 'system' || raw === 'process' || raw === 'mirror' ? raw : null;
 }
 
 function parseAudioApps(raw: unknown): AirplayAudioApp[] {
@@ -706,6 +709,10 @@ function onHostMessage(message: HostMessage): void {
         : snapshot.captureMode === 'process'
           ? snapshot.captureProcessId
           : 0,
+    mirrorTrimMs:
+      typeof payload.mirrorTrim === 'number' && Number.isFinite(payload.mirrorTrim)
+        ? Math.max(-400, Math.min(400, Math.round(payload.mirrorTrim)))
+        : snapshot.mirrorTrimMs,
   });
 
   // 只有目标设备真正连上（出现在 actives）、或明确失败/空闲时才解锁。
@@ -1327,9 +1334,24 @@ migrateToRealtimeProfile();
 
 /** AirPlay/RAOP 投送单例：UI 与宿主之间的唯一入口。 */
 /**
- * 切换投送音源：'app' = 本软件音频，'system' = 整台电脑，'process' = 指定进程。
+ * 切换投送音源：'app' = 本软件音频，'system' = 整台电脑，'process' = 指定进程，
+ * 'mirror' = 本机与投送同时出声（本机那一路按接收端延迟对齐）。
  * 音源在宿主起流时绑定，所以正在投送时宿主会把受影响的接收端重连一次（会有一拍静音）。
  */
+export function setAirplayMirrorTrim(milliseconds: number): boolean {
+  const value = Math.max(-400, Math.min(400, Math.round(milliseconds)));
+  if (!hostAvailable()) {
+    commit({ mirrorTrimMs: value });
+    return false;
+  }
+
+  const ok = send('mirrorTrim', { milliseconds: value });
+  if (ok) {
+    commit({ mirrorTrimMs: value });
+  }
+  return ok;
+}
+
 export function setAirplayCaptureSource(mode: AirplayCaptureMode, processId = 0): boolean {
   const normalized = mode === 'process' ? Math.max(0, Math.round(processId)) : 0;
   if (!hostAvailable()) {
@@ -1421,6 +1443,7 @@ export const airplay = {
   setAutoBuffer: setAirplayAutoBuffer,
   syncAutoBuffer: syncAirplayAutoBuffer,
   setCaptureSource: setAirplayCaptureSource,
+  setMirrorTrim: setAirplayMirrorTrim,
   listAudioApps: listAirplayAudioApps,
   subscribeAudioApps: subscribeAirplayAudioApps,
   subscribeCommands: subscribeAirplayCommands,

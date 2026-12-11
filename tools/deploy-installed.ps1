@@ -33,6 +33,9 @@ $webSource = Join-Path $Source 'web'
 $webBak = Join-Path $Target "web.bak-$stamp"
 Step "backup web -> web.bak-$stamp"
 if (-not $DryRun) { Copy-Item $webTarget $webBak -Recurse -Force }
+# 备份轮转：只留最近 3 份，否则每部署一次就多一份整站拷贝（曾累积到 2028 份）。
+$oldBaks = Get-ChildItem $Target -Filter 'web.bak-*' -Directory | Sort-Object LastWriteTime -Descending
+if (-not $DryRun -and $oldBaks.Count -gt 3) { $oldBaks | Select-Object -Skip 3 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
 
 $newAssets = Get-ChildItem (Join-Path $webSource 'assets') -File
 Step ("copy {0} asset file(s)" -f $newAssets.Count)
@@ -65,10 +68,23 @@ if (Test-Path $fontSource) {
 $exeTarget = Join-Path $Target 'Zilux2.exe'
 $exeBak = Join-Path $Target "Zilux2.exe.bak-$stamp"
 Step "rename old exe -> Zilux2.exe.bak-$stamp"
-if (-not $DryRun) { Move-Item $exeTarget $exeBak -Force }
+$exeSwapped = $false
+if (-not $DryRun) {
+    try {
+        Move-Item $exeTarget $exeBak -Force -ErrorAction Stop
+        Copy-Item (Join-Path $Source 'Zilux2.exe') $exeTarget -Force -ErrorAction Stop
+        $exeSwapped = $true
+    } catch {
+        # exe 被某个进程持有句柄时不要整条部署失败：web 已经换好，纯前端改动仍然生效。
+        Write-Host ("warn: exe 被占用，跳过 exe 替换（web 已更新）：" + $_.Exception.Message)
+        if ((Test-Path $exeBak) -and -not (Test-Path $exeTarget)) { Move-Item $exeBak $exeTarget -Force }
+    }
+}
+if ($exeSwapped) { Step 'copy new exe' }
 
-Step 'copy new exe'
-if (-not $DryRun) { Copy-Item (Join-Path $Source 'Zilux2.exe') $exeTarget -Force }
+# exe 备份同样轮转：只留最近 2 份（单份 700MB+，曾累积 1925 份 / 289GB）。
+$exeBaks = Get-ChildItem $Target -Filter 'Zilux2.exe.bak-*' | Sort-Object LastWriteTime -Descending
+if (-not $DryRun -and $exeBaks.Count -gt 2) { $exeBaks | Select-Object -Skip 2 | Remove-Item -Force -ErrorAction SilentlyContinue }
 
 # ---- 3) 其它根目录文件（native lib 之类）按需补齐 ----
 $rootFiles = Get-ChildItem $Source -File | Where-Object { $_.Name -notin @('Zilux2.exe') -and $_.Extension -ne '.cmd' }

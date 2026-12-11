@@ -366,6 +366,8 @@ export interface Settings {
     desktopLyricsFanWidth: number;
     /** 桌面背景歌词：把歌词页效果镜像到桌面壁纸层；开启期间软件内歌词页不显示歌词。 */
     backgroundLyrics: boolean;
+    /** 桌面背景歌词铺在哪几块屏（宿主 DeviceName；空数组 = 只用主屏）。多选时每块屏各一块。 */
+    backgroundLyricsScreens: string[];
     /** 「系统输出轮换」快捷键参与轮换的设备（端点 ID；空数组 = 全部活动设备）。 */
     systemOutputRotation: string[];
     /** 界面模板：standard=现有完整界面（默认）；fx=新界面样板，只保留底部播放条。 */
@@ -378,12 +380,16 @@ export interface Settings {
     reduceMotion: boolean;
     glow: boolean;
     lyricsSize: LyricsSize;
+    /** 过滤歌词里的制作信息（作词/作曲/编曲/TME 版权声明等），默认开。 */
+    hideCredits: boolean;
     /** 底部播放条常驻展开：开着时不再依赖鼠标悬停，播放条始终保持展开形态。 */
     playerBarExpanded: boolean;
     /** 迷你播放器尺寸预设。 */
     miniSize: MiniSize;
     /** 迷你播放器是否置顶。 */
     miniAlwaysOnTop: boolean;
+    /** 页面切换与内容滚动时的运动模糊强度（px，0 = 关闭）。 */
+    motionBlur: number;
   };
   playback: {
     defaultSource: OnlineSourceId;
@@ -458,15 +464,17 @@ export type SettingsPatch = {
 
 export const DEFAULT_SETTINGS: Settings = {
   version: 1,
-  general: { splash: true, splashTitle: 'ZILUX2', splashSubtitle: 'Welcome', startMaximized: false, autoLaunch: false, autoStartHidden: true, watchLocalFolder: true, mediaSession: true, desktopLyrics: false, desktopLyricsLocked: false, desktopLyricsFontSize: 40, desktopLyricsWeight: 'normal', desktopLyricsBackdropOpacity: 40, desktopLyricsTopmost: true, desktopLyricsStyle: 'classic', desktopLyricsFanLines: 9, desktopLyricsFanWidth: 240, backgroundLyrics: false, systemOutputRotation: [], uiTemplate: 'standard', closeAction: 'tray' },
+  general: { splash: true, splashTitle: 'ZILUX2', splashSubtitle: 'Welcome', startMaximized: false, autoLaunch: false, autoStartHidden: true, watchLocalFolder: true, mediaSession: true, desktopLyrics: false, desktopLyricsLocked: false, desktopLyricsFontSize: 40, desktopLyricsWeight: 'normal', desktopLyricsBackdropOpacity: 40, desktopLyricsTopmost: true, desktopLyricsStyle: 'classic', desktopLyricsFanLines: 9, desktopLyricsFanWidth: 240, backgroundLyrics: false, backgroundLyricsScreens: [], systemOutputRotation: [], uiTemplate: 'standard', closeAction: 'tray' },
   appearance: {
     theme: 'frost',
     reduceMotion: false,
     glow: true,
     lyricsSize: 'medium',
+    hideCredits: true,
     playerBarExpanded: false,
     miniSize: 'standard',
     miniAlwaysOnTop: true,
+    motionBlur: 0,
   },
   playback: {
     defaultSource: 'netease',
@@ -664,6 +672,7 @@ export function normalizeSettings(raw: unknown): Settings {
       desktopLyricsFanLines: asClampedInt(general.desktopLyricsFanLines, 5, 15, DEFAULT_SETTINGS.general.desktopLyricsFanLines),
       desktopLyricsFanWidth: asClampedInt(general.desktopLyricsFanWidth, 180, 360, DEFAULT_SETTINGS.general.desktopLyricsFanWidth),
       backgroundLyrics: asBool(general.backgroundLyrics, DEFAULT_SETTINGS.general.backgroundLyrics),
+      backgroundLyricsScreens: asDeviceIdList(general.backgroundLyricsScreens),
       systemOutputRotation: asDeviceIdList(general.systemOutputRotation),
       uiTemplate: asEnum(general.uiTemplate, UI_TEMPLATES, DEFAULT_SETTINGS.general.uiTemplate),
       closeAction: asEnum(general.closeAction, CLOSE_ACTIONS, DEFAULT_SETTINGS.general.closeAction),
@@ -673,9 +682,11 @@ export function normalizeSettings(raw: unknown): Settings {
       reduceMotion: asBool(appearance.reduceMotion, DEFAULT_SETTINGS.appearance.reduceMotion),
       glow: asBool(appearance.glow, DEFAULT_SETTINGS.appearance.glow),
       lyricsSize: asEnum(appearance.lyricsSize, LYRICS_SIZES, DEFAULT_SETTINGS.appearance.lyricsSize),
+      hideCredits: appearance.hideCredits !== false,
       playerBarExpanded: asBool(appearance.playerBarExpanded, DEFAULT_SETTINGS.appearance.playerBarExpanded),
       miniSize: asEnum(appearance.miniSize, MINI_SIZES, DEFAULT_SETTINGS.appearance.miniSize),
       miniAlwaysOnTop: asBool(appearance.miniAlwaysOnTop, DEFAULT_SETTINGS.appearance.miniAlwaysOnTop),
+      motionBlur: asClampedInt(appearance.motionBlur, 0, 12, DEFAULT_SETTINGS.appearance.motionBlur),
     },
     playback: {
       defaultSource:

@@ -60,6 +60,12 @@ function fmtMs(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
+function fmtMib(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mib = bytes / (1024 * 1024);
+  return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GB` : `${mib.toFixed(1)} MB`;
+}
+
 function kb(value: number): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(Math.round(value));
 }
@@ -205,6 +211,9 @@ export function createMixHud(): MixHudHandle {
   const echoKv = makeKv('尾段回声');
   const techniqueKv = makeKv('过渡手法');
   const v3Kv = makeKv('六轨 V3');
+  const v3ModelBar = makeBar('六轨模型');
+  v3ModelBar.row.hidden = true;
+  v3ModelBar.row.classList.add('mixhud-model-bar');
   const bpmPlanKv = makeKv('变速计划');
   const swapKv = makeKv('换手窗口');
   const unfadeKv = makeKv('渐隐补回');
@@ -233,6 +242,7 @@ export function createMixHud(): MixHudHandle {
     'div',
     { class: 'mixhud-body' },
     progress,
+    v3ModelBar.row,
     h(
       'div',
       { class: 'mixhud-grid' },
@@ -386,6 +396,9 @@ export function createMixHud(): MixHudHandle {
 
   let raf = 0;
   let lastPaint = 0;
+  let modelLastBytes = -1;
+  let modelLastAt = 0;
+  let modelSpeed = 0;
 
   const paint = (snap: MixLiveSnapshot): void => {
     phase.textContent = snap.phase === 'fading' ? `淡化 ${(snap.progress * 100).toFixed(0)}%` : snap.phase;
@@ -489,18 +502,54 @@ export function createMixHud(): MixHudHandle {
     if (v3Kv) {
       const v3 = snap.v3;
       const prep = v3?.prepare;
+      const model = prep?.model ?? null;
+      const modelBusy = Boolean(model && (model.state === 'downloading' || model.state === 'verifying'));
+      v3ModelBar.row.hidden = !modelBusy;
+      if (modelBusy && model) {
+        const pct = Math.round(model.ratio * 100);
+        if (model.bytes !== modelLastBytes) {
+          const now = performance.now();
+          if (model.state === 'downloading' && modelLastBytes >= 0 && modelLastAt > 0) {
+            const dt = now - modelLastAt;
+            const delta = model.bytes - modelLastBytes;
+            if (dt >= 250 && delta > 0) {
+              const instant = (delta * 1000) / dt;
+              modelSpeed = modelSpeed > 0 ? modelSpeed * 0.65 + instant * 0.35 : instant;
+            }
+          }
+          modelLastBytes = model.bytes;
+          modelLastAt = now;
+        }
+        setBar(
+          v3ModelBar.ref,
+          model.ratio,
+          model.state === 'verifying' ? '校验' : `${pct}%`,
+        );
+      } else {
+        modelLastBytes = -1;
+        modelLastAt = 0;
+        modelSpeed = 0;
+      }
       const stageLabel = prep?.stage === 'a' ? 'A 轨' : prep?.stage === 'b' ? 'B 轨' : '';
-      v3Kv.value.textContent = v3
-        ? prep?.active
-          ? `${v3.name}（${v3.recipeId}）· 分离 ${stageLabel} · ${(prep.ratio * 100).toFixed(0)}% · ${(
-              prep.elapsedMs / 1000
-            ).toFixed(1)}s`
-          : `${v3.name}（${v3.recipeId}）· ${v3.family} · ${v3.style}/${v3.relation} · ${v3.durationSec}s${
-              v3.reasons[0] ? ` · ${v3.reasons[0]}` : ''
-            }`
-        : '—';
+      if (modelBusy && model) {
+        const action = model.state === 'verifying' ? '校验中' : '下载中';
+        const speed = model.state === 'downloading' && modelSpeed > 0 ? ` · ${fmtMib(modelSpeed)}/s` : '';
+        v3Kv.value.textContent = `${v3?.name ?? '六轨'} · 模型${action} ${Math.round(model.ratio * 100)}% · ${fmtMib(
+          model.bytes,
+        )} / ${fmtMib(model.total)}${speed}`;
+      } else {
+        v3Kv.value.textContent = v3
+          ? prep?.active
+            ? `${v3.name}（${v3.recipeId}）· 分离 ${stageLabel} · ${(prep.ratio * 100).toFixed(0)}% · ${(
+                prep.elapsedMs / 1000
+              ).toFixed(1)}s`
+            : `${v3.name}（${v3.recipeId}）· ${v3.family} · ${v3.style}/${v3.relation} · ${v3.durationSec}s${
+                v3.reasons[0] ? ` · ${v3.reasons[0]}` : ''
+              }`
+          : '—';
+      }
       v3Kv.value.classList.toggle('is-bad', Boolean(v3 && v3.recipeId === ''));
-      v3Kv.value.classList.toggle('is-working', Boolean(prep?.active));
+      v3Kv.value.classList.toggle('is-working', Boolean(prep?.active || modelBusy));
     }
     if (bpmPlanKv) {
       const tp = snap.tempo;

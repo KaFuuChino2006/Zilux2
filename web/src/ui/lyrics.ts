@@ -30,6 +30,7 @@ import { createVinylStage, applyVinylStyleSettings, setVinylLyricTintProvider, t
 import { createHuayuStage, type HuayuStage } from './huayu';
 import { createShijianStage } from './shijian';
 import { createTextBetaStage } from './textbeta';
+import { createZhiyeStage } from './zhiye';
 import { createFlowStage, type FlowStage } from './flow';
 import { perfEvent, perfMark, perfOn } from './perfProbe';
 import { createPoemStage, type PoemStage } from './poem';
@@ -40,6 +41,11 @@ import type { LyricTextSettings } from './lumiereSettings';
 import { LYRIC_STYLES, lyricStyle, lyricStyleNeedsCharTiming, onLyricStyle, reloadLyricStyle } from './lyricStyle';
 import { BG_BLUR_PX, BG_COVER_EVENT, bgLyricsBlurLevel, bgLyricsBrightness, effectiveBgLyricsCoverStyle, lumiereEffectOn } from './bgLyricsCover';
 import { applyLyricFontVar, lyricLangOf, onLyricFont } from './lyricFont';
+
+// 歌曲开头常见的制作信息，用来把「曲名 / 词 / 曲 / 编曲」从旋入散开里排除。
+// 必须带冒号，避免把「词不达意」这类正文误判。
+const LYRIC_CREDIT_RE =
+  /^\s*(?:作词|作曲|编曲|词|曲|制作人|监制|出品|发行|录音|混音|母带|吉他|贝斯|鼓|和声|弦乐|配唱|统筹|策划|OP|SP|版权|翻译|原唱|演唱|音乐制作|录音室)\s*[:：]/i;
 
 /** 歌词页播放效果（纯字）；导出给快捷设置用。 */
 export type { LumiereMode };
@@ -273,7 +279,7 @@ function readLyricTranslation(): boolean {
 
 let lyricTranslationOn = readLyricTranslation();
 
-/** 底部译文兜底条是否显示（默认开）。行内译文不受这个开关影响。 */
+/** 歌词翻译总开关（默认开）：底部译文条与所有歌词效果的译文一起控制。 */
 export function lyricTranslationEnabled(): boolean {
   return lyricTranslationOn;
 }
@@ -303,6 +309,18 @@ export interface LyricLine {
   text: string;
   translation: string;
   words: LyricWord[];
+  /**
+   * 与主句同一时刻的「副歌 / 和声」行（平台常把主唱与背景人声拆成两条同时间戳的行）。
+   * 以前这种重复时间戳被 normalizeLineTimes 顶成 +1ms，后一行只占 1ms 高亮窗口，
+   * 看起来就是「主歌词被跳过」。现在合并成一行，主句照常唱，副句以更小的字号同时显示。
+   */
+  secondary?: string;
+  /** 副句自己的逐字时间线（原来那一行的 words），没有就整句均匀扫过。 */
+  secondaryWords?: LyricWord[];
+  /** 副句起唱时间（就是被合并那一行的 timeMs），缺省沿用主句。 */
+  secondaryTimeMs?: number;
+  /** 副句时长：被合并那一行原本的 durationMs。 */
+  secondaryDurationMs?: number;
 }
 
 export interface LyricDoc {
@@ -785,6 +803,55 @@ function normalizeLineTimes(lines: LyricLine[]): LyricLine[] {
   }
 
   return lines;
+}
+
+/**
+ * 主唱 + 副歌（和声）同时出现时，平台给的是两条时间戳几乎相同的行。
+ * 这里按时间窗合并：后一行降级成前一行 `secondary`，时长按下一行起点重算，
+ * 这样主句不会被 1ms 的窗口挤掉，两句又能同时可见（苹果 Music 的做法）。
+ */
+export function mergeSimultaneous(lines: LyricLine[], windowMs = 60): LyricLine[] {
+  if (lines.length < 2) return lines;
+  const merged: LyricLine[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const prev = merged[merged.length - 1];
+    const text = (line.text ?? '').trim();
+    if (prev && text.length > 0) {
+      const gap = line.timeMs - prev.timeMs;
+      const prevText = (prev.text ?? '').trim();
+      // 同一毫秒的主句 + 和声：直接并。
+      const sameMoment = gap <= windowMs;
+      // 重音 / 和声常见是主句开唱后 100–600ms 才补进来一句短的，之后那句歌词隔得很远。
+      // 用「后一句的窗口远大于这点偏移」认这种重叠：普通快歌每句间隔都差不多，不会误并。
+      const next = lines[i + 1];
+      const spanAhead = next ? next.timeMs - line.timeMs : Math.max(2400, line.durationMs || 0);
+      const overlapAdlib = gap > windowMs && gap <= 900 && spanAhead >= Math.max(1200, gap * 3);
+      if (text !== prevText && (sameMoment || overlapAdlib)) {
+        merged[merged.length - 1] = {
+          ...prev,
+          secondary: prev.secondary ? `${prev.secondary} / ${text}` : text,
+          // 副句自己的逐字时间线要留下：副歌词也要按同样的进度逐字点亮。
+          secondaryWords: [...(prev.secondaryWords ?? []), ...(line.words ?? [])],
+          secondaryTimeMs: prev.secondaryTimeMs ?? line.timeMs,
+          secondaryDurationMs: Math.max(
+            prev.secondaryDurationMs ?? 0,
+            Math.max(240, line.durationMs || 0),
+          ),
+        };
+        continue;
+      }
+    }
+    merged.push({ ...line });
+  }
+  if (merged.length === lines.length) return merged;
+  for (let i = 0; i < merged.length; i += 1) {
+    const line = merged[i];
+    const next = merged[i + 1];
+    const end = next ? next.timeMs : line.timeMs + 4200;
+    merged[i] = { ...line, durationMs: Math.max(200, end - line.timeMs) };
+  }
+  return merged;
 }
 
 function toDocLines(parsed: SourceLine[]): LyricLine[] {
@@ -1372,6 +1439,8 @@ export class LyricsView {
   private transBarTarget = '';
   private transBarVisible = false;
   private transBarTimer: number | null = null;
+  /** 上一次把「翻译总开关」同步给各歌词舞台时的状态，避免每 250ms 重建整首歌。 */
+  private translationApplied: boolean | null = null;
   private progressFill: HTMLDivElement;
   private progressCur: HTMLSpanElement;
   private progressDur: HTMLSpanElement;
@@ -1400,6 +1469,8 @@ export class LyricsView {
   private state: PlayerState | null = null;
   private lineEls: HTMLDivElement[] = [];
   private charEls: HTMLSpanElement[][] = [];
+  /** 每行副句的逐字 span（和主句分开存，进度按副句自己的时间线推）。 */
+  private subCharEls: HTMLSpanElement[][] = [];
   private activeIndex = -1;
   /** 当前行放大动画的起点时间（performance.now），换行时重置。 */
   private growStartAt = 0;
@@ -1416,6 +1487,25 @@ export class LyricsView {
   /** 背景歌词窗是否已经落过一次居中偏移（第一次要硬落位，不能滑）。 */
   private bgOffsetSnapped = false;
   private rafId = 0;
+  /** 因为「窗口不可见」停过逐帧链：等窗口回来续上，并立刻按当前位置对齐一次。 */
+  private hiddenPause = false;
+
+  /** 窗口重新可见：续上逐帧链，并按真实播放位置补一帧，避免歌词停在离开时的位置。 */
+  private readonly onWindowVisible = (): void => {
+    if (document.visibilityState === 'hidden' || this.disposed || !this.hiddenPause) return;
+    this.hiddenPause = false;
+    this.syncProgress(true);
+    this.schedule();
+    // 渐变底色的 90ms 扫色是独立定时器，窗口不可见时它只能空转。
+    if (this.bgMode === 'gradient' && this.activeIndex >= 0) this.startGradientScan();
+  };
+
+  /** 窗口不可见：逐帧链之外，把 90ms 的渐变扫色也停掉（它不看 rAF，隐藏时照样在跑）。 */
+  private readonly onWindowHidden = (): void => {
+    if (document.visibilityState !== 'hidden' || this.disposed) return;
+    this.hiddenPause = true;
+    this.stopGradientScan();
+  };
   private disposed = false;
   private loadToken = 0;
   private lastTrackKey = '';
@@ -1442,9 +1532,13 @@ export class LyricsView {
   private flowStage: FlowStage | null = null;
   /** 播放效果（话语）舞台：新字模骨架，画布 2D 逐句出入场 + 逐词点亮。 */
   private huayuStage: HuayuStage | null = null;
+  /** 桌面背景歌词没有音频链路：AM 对角光用宿主转发的低频段，不读本页 analyser。 */
+  private externalSpectrum: number[] | null = null;
   /** 播放效果（时之狭间）舞台：占位骨架，时钟/逐句出入场/逐字点亮已就位。 */
   private shijianStage: LumiereStage | null = null;
   private textBetaStage: LumiereStage | null = null;
+  /** 播放效果（零散）舞台：整页散字 + 当前句拾字拼合 + 逐句运镜。 */
+  private zhiyeStage: LumiereStage | null = null;
   private poemStage: PoemStage | null = null;
   private pressureStage: PressureStage | null = null;
   /** 播放效果（AM 样式）：独立 DOM 舞台，左侧大封面 + 右侧弹簧歌词列。 */
@@ -1476,12 +1570,19 @@ export class LyricsView {
   private lumiereSongDuration = 0;
   /** 长歌词的行偏移/行高缓存：同步时只读缓存，避免每帧对活动行读 offsetTop 强制布局。 */
   private lineMetrics: Array<{ top: number; height: number }> = [];
+  /** 默认歌词页每行独立的跟随位移：上一次写入的 top，避免手动滚动时每帧重排。 */
+  private followTop = Number.NaN;
   private resizeTimer = 0;
   private lyricsSizeApplied = '';
+  /** 上次渲染时的「过滤制作信息」值：设置里一改要立刻重建行，不用等切歌。 */
+  private hideCreditsApplied: boolean | null = null;
   /** 上一次重算「放大余量」的时间：版面过渡（进歌词页、换封面宽高、切字号）期间也要跟手修正。 */
   /** 逐字状态的上一行与缓存：同一行内只 toggle 发生变化的 span。 */
   private charStateLine = -1;
   private charStateCache: number[] = [];
+  /** 副句（secondary）逐字状态的同款缓存：副句一行几十个 span，不能每帧全量 toggle。 */
+  private subCharStateLine = -1;
+  private subCharStateCache: number[] = [];
 
   /** 窗口尺寸变化：字号是 vw 夹取、封面请求宽度也跟窗口走，去抖后重测并换更高分辨率封面。 */
   private readonly onWindowResize = (): void => {
@@ -1559,6 +1660,7 @@ export class LyricsView {
       ),
       this.transBar,
     );
+    this.root.classList.toggle('is-translation-off', !lyricTranslationEnabled());
 
     this.applyLumiereMode();
     this.applyLyricStyle();
@@ -1570,6 +1672,8 @@ export class LyricsView {
       this.applyLyricStyle();
     });
     window.addEventListener('resize', this.onWindowResize);
+    document.addEventListener('visibilitychange', this.onWindowVisible);
+    document.addEventListener('visibilitychange', this.onWindowHidden);
     let firstViewportObservation = true;
     this.domLayoutObserver = new ResizeObserver(() => {
       if (firstViewportObservation) {
@@ -1586,6 +1690,12 @@ export class LyricsView {
       this.applyLyricsSizeSetting();
       // 字号变了：行高缓存已作废，暂停时也立刻按新字号重新居中一次。
       if (before !== this.lyricsSizeApplied) { this.syncProgress(true); this.recapEmphasis(); }
+      // 「过滤制作信息」改了：行集合变了（开头几行的 is-meta 显示/隐藏），直接重建。
+      const credits = getSettings().appearance.hideCredits !== false;
+      if (this.hideCreditsApplied !== null && this.hideCreditsApplied !== credits) {
+        this.hideCreditsApplied = credits;
+        this.render();
+      }
     });
 
     // 字体换上去以后字宽会变（同一句可能从两行变一行），落定后再校一次放大余量。
@@ -2062,15 +2172,27 @@ export class LyricsView {
       this.lineMetrics = [];
       return;
     }
-    this.lineMetrics = this.lineEls.map((el) => ({ top: el.offsetTop, height: el.offsetHeight }));
+    this.lineMetrics = this.lineEls.map((el) => ({ top: this.layoutTopOf(el), height: el.offsetHeight }));
+  }
+
+  /**
+   * 行的版面位置（不含 `top` 跟随位移）。
+   *
+   * `.lyric-line` 用相对定位的 `top` 做逐句跟随，`offsetTop` 会把这段位移一起算进去。
+   * 如果直接拿它居中，下一句会把上一句的 `top` 当成自己的版面位置，越跟越往下跑。
+   * 这里减掉当前计算后的 `top`，拿到的才是真正由行高/间距决定的原始位置。
+   */
+  private layoutTopOf(el: HTMLElement): number {
+    const shifted = Number.parseFloat(window.getComputedStyle(el).top);
+    return el.offsetTop - (Number.isFinite(shifted) ? shifted : 0);
   }
 
   /** 取某行的偏移/高度：缓存缺失或高度为 0（行被隐藏）时回落实读，保证不会被顶到错误位置。 */
   private metricOf(index: number, el: HTMLElement | undefined): { top: number; height: number } {
-    if (el) this.lineMetrics[index] = { top: el.offsetTop, height: el.offsetHeight };
+    if (el) this.lineMetrics[index] = { top: this.layoutTopOf(el), height: el.offsetHeight };
     const cached = this.lineMetrics[index];
     if (cached && cached.height > 0) return cached;
-    return el ? { top: el.offsetTop, height: el.offsetHeight } : { top: 0, height: 0 };
+    return el ? { top: this.layoutTopOf(el), height: el.offsetHeight } : { top: 0, height: 0 };
   }
 
   /** 关闭效果下背景图案亮度：写到歌词视图，CSS 用它乘到封面/壁纸的 brightness 上。 */
@@ -2158,6 +2280,7 @@ export class LyricsView {
       this.huayuStage?.root,
       this.shijianStage?.root,
       this.textBetaStage?.root,
+      this.zhiyeStage?.root,
       this.poemStage?.root,
       this.pressureStage?.root,
     ].filter((item): item is HTMLDivElement => Boolean(item));
@@ -2183,9 +2306,10 @@ export class LyricsView {
     const huayuOn = mode === 'huayu';
     const shijianOn = mode === 'shijian';
     const textbetaOn = mode === 'textbeta';
+    const zhiyeOn = mode === 'zhiye';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || amOn;
+    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || amOn;
     // 纯字 / 房间 / 唱片都由 canvas 画歌词，DOM 歌词与封面栏让位；什么时候藏由 CSS 的 is-painted 门槛决定，
     // 画布还没出像时默认歌词页仍然可见，不会闪灰。
     // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
@@ -2234,6 +2358,13 @@ export class LyricsView {
       this.textBetaStage = stage;
       createdStage = true;
     }
+    if (zhiyeOn && !this.zhiyeStage) {
+      const stage = createZhiyeStage();
+      this.mountStage(stage.root);
+      this.zhiyeStage = stage;
+      stage.setTheme(lumiereThemeNow, lumierePaletteNow);
+      createdStage = true;
+    }
     if (poemOn && !this.poemStage) {
       const stage = createPoemStage();
       this.mountStage(stage.root);
@@ -2250,11 +2381,15 @@ export class LyricsView {
       const stage = new AmStage();
       this.mountStage(stage.root);
       this.amStage = stage;
+      stage.setExternalSpectrum(this.externalSpectrum);
       createdStage = true;
     }
     // 新补建的舞台需要继承当前主题 / 调色板；纯字舞台创建时也要走一次。
     if (createdStage) this.applyLumiereTheme();
     this.root.classList.toggle('is-lumiere', anyOn);
+    // 制作信息（作词/作曲/编曲…）在默认样式里是开头几行 is-meta：关掉过滤时仍然显示。
+    this.hideCreditsApplied = getSettings().appearance.hideCredits !== false;
+    this.root.classList.toggle('is-hide-credits', this.hideCreditsApplied);
     this.root.classList.toggle('is-lumiere-text', anyOn);
     this.root.classList.toggle('is-lumiere-pure', textOn);
     this.root.classList.toggle('is-room', roomOn);
@@ -2263,6 +2398,7 @@ export class LyricsView {
     this.root.classList.toggle('is-huayu', huayuOn);
     this.root.classList.toggle('is-shijian', shijianOn);
     this.root.classList.toggle('is-textbeta', textbetaOn);
+    this.root.classList.toggle('is-zhiye', zhiyeOn);
     // 重合单独一个类：壁纸在背后时它要保留纸底（不能走 screen 混合，否则纸和字一起被滤掉）。
     this.root.classList.toggle('is-overlap', mode === 'overlap' || mode === 'wenflash');
     this.root.classList.toggle('is-poem', poemOn);
@@ -2279,6 +2415,7 @@ export class LyricsView {
       : mode === 'huayu' ? '话语'
       : mode === 'shijian' ? '时之狭间'
       : mode === 'textbeta' ? 'BETA'
+      : mode === 'zhiye' ? '零散'
       : mode === 'am' ? 'AM'
       : '歌词';
     this.root.dataset.lumiereHint = anyOn ? `${stageLabel} · 准备中` : '';
@@ -2333,13 +2470,19 @@ export class LyricsView {
       if (textbetaOn) textbeta.activate();
       else textbeta.deactivate();
     }
+    const zhiye = this.zhiyeStage;
+    if (zhiye) {
+      zhiye.setMode(zhiyeOn ? 'zhiye' : 'off');
+      if (zhiyeOn) zhiye.activate();
+      else zhiye.deactivate();
+    }
     const pressure = this.pressureStage;
     if (pressureOn) pressure?.activate();
     else pressure?.deactivate();
     const am = this.amStage;
     if (amOn) am?.activate();
     else am?.deactivate();
-    const stageRoot = amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
+    const stageRoot = amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
     const painted = stageRoot ? stageRoot.classList.contains('is-painted') : false;
     const failed = stageRoot ? stageRoot.classList.contains('is-failed') : false;
     if (anyOn && stageRoot && !painted && !failed) {
@@ -2365,6 +2508,8 @@ export class LyricsView {
     this.lineMetrics = [];
     this.charStateLine = -1;
     this.charStateCache = [];
+    this.subCharStateLine = -1;
+    this.subCharStateCache = [];
     this.measureLines();
     this.syncProgress(true);
     this.applyOffset(false);
@@ -2458,7 +2603,9 @@ export class LyricsView {
         timeMs: line.timeMs,
         durationMs: line.durationMs,
         text: line.text,
-        translation: line.translation,
+        // 「歌词翻译」总开关关掉时，所有播放效果（AM / 文字 / 房间 / 唱片 / 花语…）
+        // 收到的整首歌都不带译文。行内翻译由 CSS 隐藏，底部兜底条单独收起。
+        translation: lyricTranslationEnabled() ? line.translation : '',
         words: line.words,
       })),
     };
@@ -2471,6 +2618,8 @@ export class LyricsView {
     this.lumiereText?.setTheme(lumiereThemeNow, lumierePaletteNow);
     this.huayuStage?.setTheme(lumiereThemeNow);
     this.shijianStage?.setTheme(lumiereThemeNow);
+    // 零散用封面的两块主色铺纸、挑一块当重点词墨色，所以要连 palette 一起给。
+    this.zhiyeStage?.setTheme(lumiereThemeNow, lumierePaletteNow);
     {perfEvent('lyrics.theme.flow');const startedAt=perfOn()?performance.now():0;this.flowStage?.setTheme(lumiereThemeNow);if(startedAt)perfMark('lyrics.theme.flow',startedAt);}
   }
 
@@ -2506,6 +2655,7 @@ export class LyricsView {
     this.huayuStage?.setSong(input);
     this.shijianStage?.setSong(input);
     this.textBetaStage?.setSong(input);
+    this.zhiyeStage?.setSong(input);
     this.poemStage?.setSong(input);
     this.pressureStage?.setSong(input);
   }
@@ -2805,6 +2955,7 @@ export class LyricsView {
     const cached = lastDoc?.trackKey === trackKeyOf(track) && lastDoc.lines.length ? lastDoc : null;
     const doc = await (cached ?? loadLyricDoc(track));
     if (this.disposed || token !== this.loadToken) return;
+    doc.lines = mergeSimultaneous(doc.lines);
     this.doc = doc;
     lastDoc = doc;
     this.render();
@@ -2815,10 +2966,17 @@ export class LyricsView {
   /** 背景场景：直接应用外部（共享快照）送来的歌词文档。 */
   applyExternalDoc(doc: LyricDoc | null): void {
     if (this.disposed) return;
-    this.doc = doc ?? EMPTY;
+    this.doc = doc ? { ...doc, lines: mergeSimultaneous(doc.lines) } : EMPTY;
     lastDoc = doc ?? null;
     this.render();
     this.applyLumiereTheme();
+  }
+
+  /** 背景场景：宿主每秒转发的低频段，交给 AM 舞台画对角光。 */
+  applyExternalSpectrum(bands: number[] | null): void {
+    if (this.disposed) return;
+    this.externalSpectrum = Array.isArray(bands) && bands.length > 0 ? bands.slice(0, 16) : null;
+    this.amStage?.setExternalSpectrum(this.externalSpectrum);
   }
 
   /** 背景场景：另一窗口改了共享设置（样式/背景/偏移）后重新取本地设置并重绘。 */
@@ -2837,6 +2995,29 @@ export class LyricsView {
     this.applyLyricSolidColor();
     // 「文字设置」也是导入时读一次：背景窗口在运行时改字号/字重也要重放一遍调参。
     this.applyLumiereTextSettings();
+  }
+
+  /**
+   * 副句的合成行：有逐字数据就用被合并那一行原本的 words（时间绝对），
+   * 没有（普通 LRC）就让 words 为空，由比例推进整句扫过。
+   */
+  private secondaryLine(line: LyricLine): LyricLine {
+    return {
+      timeMs: line.secondaryTimeMs ?? line.timeMs,
+      durationMs: Math.max(240, line.secondaryDurationMs ?? line.durationMs ?? 0),
+      text: line.secondary ?? '',
+      translation: '',
+      words: line.secondaryWords ?? [],
+    };
+  }
+
+  /** 副句 DOM：和主句同一套逐字 span，外面多包一层 .lyric-sub 定位到主句下面。 */
+  private appendSubLine(line: LyricLine, lineEl: HTMLElement, index: number): void {
+    const subEl = h('span', { class: 'lyric-sub' });
+    const chars: HTMLSpanElement[] = [];
+    this.buildLineWords(this.secondaryLine(line), subEl, chars);
+    lineEl.append(subEl);
+    this.subCharEls[index] = chars;
   }
 
   private buildLineWords(line: LyricLine, lineEl: HTMLElement, chars: HTMLSpanElement[]): void {
@@ -2878,6 +3059,8 @@ export class LyricsView {
 
   private render(): void {
     const renderAt=perfOn()?performance.now():0;
+    // 主唱 + 副歌（和声）同时间的行合到一行；幂等，匹配结果换整份文档时也会走一遍。
+    if (this.doc.lines.length > 1) this.doc = { ...this.doc, lines: mergeSimultaneous(this.doc.lines) };
     this.lineVisibility?.disconnect();
     this.lineVisibility ??= new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -2888,13 +3071,17 @@ export class LyricsView {
     this.lineEls = [];
     this.colorKey = '';
     this.charEls = [];
+    this.subCharEls = [];
     this.lineMetrics = [];
     this.charStateLine = -1;
     this.charStateCache = [];
+    this.subCharStateLine = -1;
+    this.subCharStateCache = [];
     this.activeIndex = -1;
     this.bgOffsetSnapped = false;
     this.linesEl.style.transform = 'translateY(0px)';
     this.linesEl.style.transition = 'none';
+    this.followTop = Number.NaN;
     this.autoOffset = 0;
     this.manualShift = 0;
     this.manualTarget = 0;
@@ -2917,15 +3104,30 @@ export class LyricsView {
     // 84 行 × 逐字 span 的歌曲在切歌时会掉一帧（用户感觉「卡一下」）。
     const frag = document.createDocumentFragment();
     const initialIndex = activeIndexOf(this.doc.lines, (this.state?.positionMs ?? 0) + lyricOffsetOf(this.doc.trackKey));
-    for (const line of this.doc.lines) {
-      const lineEl = h('div', { class: 'lyric-line' });
-      if (Math.abs(this.lineEls.length - initialIndex) > 6) lineEl.style.visibility = 'hidden';
+    // 曲名 / 词曲作者 / 编曲这类制作信息不是歌词正文。旋入会给每个字写随机漂移，这几行字少、
+    // 停留时间又短，常常还没归位就切走，看起来就是「前两句乱」。只在歌曲开头识别连续的
+    // 制作信息行（标题 + 词：/曲：/编曲：…），遇到第一句正文就停；正文里出现「词不达意」
+    // 这种词不会被误伤，因为要求冒号。
+    const head = this.doc.lines.slice(0, 8);
+    const startsWithCredit =
+      head.length > 0 &&
+      (LYRIC_CREDIT_RE.test(head[0].text) ||
+        (head.length > 1 && LYRIC_CREDIT_RE.test(head[1].text)));
+    let metaEnd = 0;
+    if (startsWithCredit) {
+      metaEnd = 1;
+      while (metaEnd < head.length && LYRIC_CREDIT_RE.test(head[metaEnd].text)) metaEnd++;
+    }
+    this.doc.lines.forEach((line, index) => {
+      const meta = index < metaEnd;
+      const lineEl = h('div', { class: meta ? 'lyric-line is-meta' : 'lyric-line' });
+      if (Math.abs(index - initialIndex) > 6) lineEl.style.visibility = 'hidden';
+      // 旋入的散开是逐字效果。以前只给当前行前后 3 行建字 span，后面的行是纯文本，
+      // 所以只有前两句会散、下面几行永远是整齐的。这里给所有行都建字 span；普通 LRC
+      // 也会按「CJK 单字 / 外文词」切分，整首歌都能逐字散开与归位。
       const chars: HTMLSpanElement[] = [];
-      if (Math.abs(this.lineEls.length - initialIndex) <= 3) {
-        this.buildLineWords(line, lineEl, chars);
-      } else {
-        lineEl.append(document.createTextNode(line.text || ' '));
-      }
+      this.buildLineWords(line, lineEl, chars);
+      if (line.secondary) this.appendSubLine(line, lineEl, index);
       // 手动滚轮浏览歌词时，行首会显示这句的播放时间（见 .lyrics-view.is-manual）。
       // 放在行内绝对定位，跟着行一起滚，不需要额外同步位移。
       lineEl.append(h('span', { class: 'lyric-time', text: clockText(line.timeMs) }));
@@ -2939,8 +3141,8 @@ export class LyricsView {
       this.lineEls.push(lineEl);
       this.charEls.push(chars);
       frag.append(lineEl);
-      this.lineVisibility.observe(lineEl);
-    }
+      this.lineVisibility?.observe(lineEl);
+    });
     this.linesEl.append(frag);
     this.measureLines();
     this.syncProgress(true);
@@ -2985,7 +3187,9 @@ export class LyricsView {
       for (let i = Math.max(0, nextIndex - 1); i <= Math.min(this.doc.lines.length - 1, nextIndex + 2); i++) {
         const el = this.lineEls[i];
         if (el?.firstChild?.nodeType === Node.TEXT_NODE && this.charEls[i]?.length === 0) {
-          this.buildLineWords(this.doc.lines[i], el, this.charEls[i]);
+          const line = this.doc.lines[i];
+          this.buildLineWords(line, el, this.charEls[i]);
+          if (line?.secondary && !el.querySelector('.lyric-sub')) this.appendSubLine(line, el, i);
         }
       }
       const prev = this.activeIndex;
@@ -2999,10 +3203,13 @@ export class LyricsView {
         this.resetGrowStyle(this.lineEls[prev]);
         // 上一行唱完后必须清掉逐字状态，否则最后一个字的 is-hot 会一直亮着
         this.charEls[prev]?.forEach((span) => span.classList.remove('is-sung', 'is-hot'));
+        this.subCharEls[prev]?.forEach((span) => span.classList.remove('is-sung', 'is-hot'));
       }
       // 换行后逐字状态缓存属于上一行，直接作废。
       this.charStateLine = -1;
       this.charStateCache = [];
+      this.subCharStateLine = -1;
+      this.subCharStateCache = [];
       this.lineEls.forEach((el, index) => {
         el.classList.toggle('is-active', index === nextIndex);
         el.classList.toggle('is-near', index === nextIndex - 1 || index === nextIndex + 1);
@@ -3025,7 +3232,12 @@ export class LyricsView {
         // .lyrics-lines 自身就是 offsetParent（position:absolute），行内偏移来自渲染后缓存；
         // 缓存缺失（例如刚切字号还没重测）才回落实读。
         const metric = this.metricOf(nextIndex, activeEl);
-        this.autoOffset = -(metric.top + metric.height / 2);
+        // 当前句停在视口中线再往上一个整行（含行间距）；下一行量不到时用行高 + 默认间距兜底。
+        const nextMetric = this.lineMetrics[nextIndex + 1];
+        const rowStep = nextMetric && nextMetric.top > metric.top
+          ? nextMetric.top - metric.top
+          : metric.height + 18;
+        this.autoOffset = -(metric.top + metric.height / 2 + rowStep);
         if (!this.browsing()) this.applyOffset(true);
       }
     }
@@ -3098,7 +3310,44 @@ export class LyricsView {
       // （按句内进度均匀铺开），普通 LRC 也能跟着演唱逐字动；其它样式保持经典式的整行状态。
       this.charStateLine = -1;
       this.charStateCache = [];
+      this.subCharStateLine = -1;
+      this.subCharStateCache = [];
       this.syncPlainCharStates(activeLine, lyricPos);
+    }
+    // 副句也要跟着唱：和主句同一套 is-sung / is-hot，只是时间线换成副句自己的。
+    const subSpans = this.subCharEls[this.activeIndex] ?? [];
+    if (subSpans.length > 0 && activeLine?.secondary) {
+      const subLine = this.secondaryLine(activeLine);
+      // 和主句一样按「上一个状态」比对：副句原来每帧把整行 span 的 class 全部 toggle 一遍
+      // （一行几十个 span，200Hz 下就是每秒上万次属性写入），状态没变就别碰。
+      const subPrev = this.subCharStateLine === this.activeIndex ? this.subCharStateCache : [];
+      const subNext: number[] = [];
+      if (subLine.words.length > 0) {
+        const states = charStates(subLine, lyricPos);
+        for (let i = 0; i < subSpans.length; i += 1) {
+          const value = states[i] ?? 0;
+          subNext[i] = value;
+          if (subPrev[i] === value) continue;
+          const span = subSpans[i];
+          if (!span) continue;
+          span.classList.toggle('is-sung', value >= 1);
+          span.classList.toggle('is-hot', value === 2);
+        }
+      } else {
+        // 没有逐字时间：按副句时长均匀铺开，读起来和主句一样是「跟着唱」而不是整句一闪。
+        const spanMs = Math.max(400, subLine.durationMs);
+        const ratio = Math.min(1, Math.max(0, (lyricPos - subLine.timeMs) / spanMs));
+        const sung = ratio * subSpans.length;
+        subSpans.forEach((span, i) => {
+          const value = sung >= i + 1 ? 1 : sung > i ? 2 : 0;
+          subNext[i] = value;
+          if (subPrev[i] === value) return;
+          span.classList.toggle('is-sung', value >= 1);
+          span.classList.toggle('is-hot', value === 2);
+        });
+      }
+      this.subCharStateLine = this.activeIndex;
+      this.subCharStateCache = subNext;
     }
     // 逐字配色只影响样式：换行时立即刷，其余时候限到 ~15fps（长歌词一行几百个 span）。
     const now = performance.now();
@@ -3154,7 +3403,7 @@ export class LyricsView {
   private lumiereCoversLyrics(): boolean {
     const mode = lumiereMode();
     if (mode === 'off') return false;
-    const stage = mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
+    const stage = mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
     if (!stage) return false;
     const classes = stage.root.classList;
     return classes.contains('is-on') && classes.contains('is-ready')
@@ -3172,6 +3421,13 @@ export class LyricsView {
 
   private schedule(): void {
     if (this.rafId || this.disposed) return;
+    // 窗口自己不可见（最小化 / 锁屏）时整条 rAF 链停掉：WebView2 在窗口收起时本来也会
+    // 停 rAF，但「刚被收起、还报 visible」的那几帧照样在跑，而且窗口一回来补跑的第一帧
+    // 时间差很大。这里显式停，回来由 onWindowVisible 从真实播放位置重排。
+    if (document.visibilityState === 'hidden') {
+      this.hiddenPause = true;
+      return;
+    }
     this.rafId = window.requestAnimationFrame(() => {
       this.rafId = 0;
       const covered = this.lumiereCoversLyrics();
@@ -3358,10 +3614,23 @@ export class LyricsView {
     }
   }
 
-  /** 快捷设置里的「底部翻译」开关：关闭时立即清空兜底条，开启后由下一次同步恢复。 */
+  /**
+   * 快捷设置里的「歌词翻译」总开关：有底部译文条的效果收起译文条，同时把行内译文
+   * （默认歌词 + 所有画布/文字效果）一起关掉；没有底部译文条的页面，它就是歌词本体
+   * 的翻译开关。开启后由下一次同步恢复。
+   */
   applyTranslationVisibility(): void {
     const enabled = lyricTranslationEnabled();
+    const changed = this.translationApplied !== enabled;
+    this.translationApplied = enabled;
+    this.root.classList.toggle('is-translation-off', !enabled);
     this.transBar.hidden = !enabled;
+    if (changed) {
+      // 舞台拿的是整首歌快照（见 buildLumiereSong），换开关后必须强制重建一次。
+      this.previewDoc = null;
+      this.previewInput = null;
+      this.syncLumiereSong(true);
+    }
     if (enabled) return;
     if (this.transBarTimer !== null) {
       window.clearTimeout(this.transBarTimer);
@@ -3493,8 +3762,45 @@ export class LyricsView {
     // 整块文字落在分数像素上，字形每一帧都按不同的子像素相位采样，看起来就是
     // 「边缘发虚 / 轻微游移」；播放结束后偏移再变一点点，就是那 1px 的跳动。
     // 行高量出来本来就是整数，取整不会改变版面，只去掉子像素漂移。
-    const offset = Math.round(this.autoOffset + this.manualShift);
-    this.linesEl.style.transform = `translateY(${offset}px)`;
+    //
+    // 自动跟随不再平移整列：每个 .lyric-line 自己写 top，当前行先走，后面的句子
+    // 按距离延迟跟上（和 AM 舞台一样）；手动滚轮仍由容器 translateY 负责，两者互不叠加。
+    const offset = Math.round(this.autoOffset);
+    this.linesEl.style.transform = `translateY(${Math.round(this.manualShift)}px)`;
+    const previousTop = this.followTop;
+    const changed = !Number.isFinite(previousTop) || Math.abs(offset - previousTop) > 0.5;
+    this.followTop = offset;
+    // 手动滚动时 offset 不变，只由上面的容器 transform 跟手；这里不要再遍历行。
+    if (!changed) {
+      if (animate) this.bgOffsetSnapped = true;
+      return;
+    }
+    const active = this.activeIndex;
+    this.lineEls.forEach((el, i) => {
+      // 换行时只给活动行附近做跟随动画；远处行本来就在视口外，全部挂 WAAPI 会拖慢长歌词。
+      const near = Math.abs(i - active) <= 8;
+      const from = Number.isFinite(previousTop) ? previousTop : offset;
+      // 连续切句时上一段跟随可能还没走完：先记住它此刻的真实位置，取消后从那里接上，
+      // 不能直接按上一句的逻辑终点重开，否则行会先跳一下再动。
+      const running = el.getAnimations().filter((anim) => anim.id === 'lyric-follow');
+      let resumeFrom = from;
+      if (running.length) {
+        const current = Number.parseFloat(getComputedStyle(el).top);
+        if (Number.isFinite(current)) resumeFrom = current;
+      }
+      running.forEach((anim) => anim.cancel());
+      el.style.top = `${offset}px`;
+      if (!animate || snap || !changed || !near || Math.abs(offset - resumeFrom) <= 0.5) return;
+      const delay = i > active ? Math.min(3, i - active) * 70 : 0;
+      const anim = el.animate(
+        [{ top: `${resumeFrom}px` }, { top: `${offset}px` }],
+        { duration: 520, delay, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'both' },
+      );
+      anim.id = 'lyric-follow';
+      anim.onfinish = () => {
+        if (el.style.top === `${offset}px`) anim.cancel();
+      };
+    });
     if (animate) this.bgOffsetSnapped = true;
   }
 
@@ -3603,6 +3909,7 @@ export class LyricsView {
     window.clearInterval(this.transSyncTimer);
     this.transSyncTimer = 0;
     window.removeEventListener('resize', this.onWindowResize);
+    document.removeEventListener('visibilitychange', this.onWindowVisible);
     this.domLayoutObserver?.disconnect();
     this.domLayoutObserver = null;
     if (this.rafId) window.cancelAnimationFrame(this.rafId);
@@ -3625,6 +3932,8 @@ export class LyricsView {
     this.shijianStage = null;
     this.textBetaStage?.dispose();
     this.textBetaStage = null;
+    this.zhiyeStage?.dispose();
+    this.zhiyeStage = null;
     this.poemStage?.dispose();
     this.poemStage = null;
     this.pressureStage?.dispose();

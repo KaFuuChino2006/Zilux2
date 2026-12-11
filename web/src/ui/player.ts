@@ -24,7 +24,7 @@ import { fetchStreamInfo, onlineInfo, qualityForSource, streamUrl, checkLiked, a
 import { analyzeTrack, cachedAnalysis, type AnalysisResult } from '../online/analysis';
 import type { OnlineTrack } from '../online/types';
 import { getSettings } from '../core/settings';
-import { attachAudioTap, audioTapGraphActive, audioTapState, deckGraphConnected, ensureEqualizerGraph, kickAudioContext, outputLevel, readDeckTrimState, resumeAudioContext, setAudioTapVolume, setDeckGraphGain, setDeckTrimGain, setEqualizer, setLoudnessGainDb, setNightCompressor, setVocalFade } from '../core/audioTap';
+import { attachAudioTap, audioTapGraphActive, audioTapState, audioSpectrum, deckGraphConnected, ensureEqualizerGraph, kickAudioContext, outputLevel, readDeckTrimState, resumeAudioContext, setAudioTapVolume, setDeckGraphGain, setDeckTrimGain, setEqualizer, setLoudnessGainDb, setNightCompressor, setVocalFade } from '../core/audioTap';
 import { compensationDbFor, loudnessEnabled, nightModeEnabled } from './loudness';
 import {
   cancelCrossfade,
@@ -445,6 +445,10 @@ function outgoingTrack(): OnlineTrack | null {
 
 let reportTimer = 0;
 let lastReportAt = 0;
+/** 队列签名：只有队列/当前索引变化时才把整列塞进 media 快照，避免每秒重复发几十首歌。 */
+let lastReportedQueue = '';
+/** 队列不只变化时上报：背景歌词窗口可能晚于最后一次变化才打开，必须周期性补一份完整队列。 */
+let lastQueuePushAt = 0;
 let rafId = 0;
 /** 连续失败跳过计数：成功起播即清零，避免一次坏队列让自动跳过永久失效。 */
 let skipGuard = 0;
@@ -491,12 +495,15 @@ function emit(): void {
 function setState(patch: Partial<PlayerState>): void {
   const previousTrack = state.track;
   const previousPlaying = state.playing;
+  const previousQueue = state.queue;
   state = { ...state, ...patch };
   emit();
   if (state.track) schedulePersist();
   // 换曲是所有上报路径的唯一收口：暂停态没有 tick、load 也可能提前 return，
   // 只有挂在这里才能保证「切歌 → 宿主立刻收到」。
-  if ((patch.track && patch.track !== previousTrack) || state.playing !== previousPlaying) maybeReport(true);
+  if ((patch.track && patch.track !== previousTrack)
+    || state.playing !== previousPlaying
+    || (patch.queue && patch.queue !== previousQueue)) maybeReport(true);
 }
 
 /** 把当前 deck 的 buffered 进度同步到 state（加载中/暂停时靠 progress 事件驱动）。 */
@@ -505,6 +512,21 @@ function syncLoadedFromBuffer(force = false): void {
   if (!force && Math.abs(ms - state.loadedMs) < 250) return;
   setState({ loadedMs: ms });
 }
+/** 桌面背景歌词场景没有播放引擎；控制按钮必须把命令送回主窗口，不能只改本地影子状态。 */
+export type ExternalPlaybackCommand = {
+  action: 'toggle' | 'prev' | 'next' | 'seek' | 'playIndex';
+  positionMs?: number;
+  index?: number;
+};
+
+let externalPlaybackCommandSink: ((command: ExternalPlaybackCommand) => void) | null = null;
+
+export function setExternalPlaybackCommandSink(
+  sink: ((command: ExternalPlaybackCommand) => void) | null,
+): void {
+  externalPlaybackCommandSink = sink;
+}
+
 /**
  * 桌面背景歌词场景：把宿主转发的播放快照并进状态并广播。
  * 只用于没有播放引擎的辅助窗口：不碰解码器、不持久化、不回报宿主。
@@ -904,6 +926,16 @@ function maybeReport(force = false): void {
   reportTimer = window.setTimeout(() => {
     const current = state.track;
     if (!current) return;
+    const queueSig = `${state.index}|${state.queue.map((item) => `${item.source}:${item.id}`).join(',')}`;
+    const queueChanged = queueSig !== lastReportedQueue;
+    const queueNow = performance.now();
+    // 背景歌词窗口可能晚于最后一次队列变化才打开；只带变化会把「话语」左侧待播永久留空。
+    const includeQueue = queueChanged || queueNow - lastQueuePushAt > 1500;
+    if (includeQueue) {
+      lastReportedQueue = queueSig;
+      lastQueuePushAt = queueNow;
+    }
+    const spectrum = audioSpectrum()?.bands.slice(0, 16).map((value) => Math.round(value * 1000) / 1000);
     reportMedia({
       title: current.title,
       artist: current.artist,
@@ -918,6 +950,11 @@ function maybeReport(force = false): void {
       transitionProgress: crossfadeProgress(),
       transitionRemainingMs: crossfadeRemainingMs(),
       transitioning: state.playing && preview !== null && crossfadeIsFading(),
+      // 话语的待播栏与 AM 音频光都靠这份快照在背景歌词窗口里复现；
+      // 队列变化时立即带，另外每 1.5 秒补一次，覆盖「窗口晚打开、缓存里只有半份快照」。
+      queue: includeQueue ? state.queue : undefined,
+      queueIndex: includeQueue ? state.index : undefined,
+      spectrum,
     });
   }, 20);
 }
@@ -1590,12 +1627,32 @@ export function playAt(index: number, tracks?: OnlineTrack[]): void {
     playQueue(tracks, index, true);
     return;
   }
+  // 桌面背景歌词这类「影子」窗口没有播放引擎：点歌必须回传给主窗口，
+  // 否则这里会另起一路音频，和主窗口叠在一起同时响。
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'playIndex', index });
+    return;
+  }
   if (state.queue.length === 0) return;
   const safe = Math.max(0, Math.min(index, state.queue.length - 1));
   // 手动点歌属于「用户换了选择」：通知临时模式恢复。
   notifyQueueSwitch();
   // 点列表换曲：播放中走 1.2–2.0 秒短过渡，暂停中/无法过渡时回退硬切。
   manualSwitch(safe);
+}
+
+/** 硬切到队列里的某一首：不走双 deck 交叉淡化，旧曲立即停止。 */
+export function playAtHard(index: number): void {
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'playIndex', index });
+    return;
+  }
+  if (state.queue.length === 0) return;
+  const safe = Math.max(0, Math.min(index, state.queue.length - 1));
+  notifyQueueSwitch();
+  cancelSeamless('queue-hard');
+  standby.pause();
+  load(safe, true);
 }
 
 /** 懒加载音频地址：恢复出来的歌第一次播放时才拼 URL，并顺带校验宿主端口是否变了。 */
@@ -1636,6 +1693,10 @@ function ensureSource(): boolean {
 }
 
 export function toggle(): void {
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'toggle' });
+    return;
+  }
   if (!state.track) {
     if (state.queue.length > 0) playAt(0);
     return;
@@ -1718,6 +1779,11 @@ function startPlayback(): Promise<void> {
  * 听感上人声会比伴奏多留一会儿；暂停结束后保留该衰减状态，恢复播放时再平滑接回去。
  */
 function pausePlayback(): void {
+  // 手动过渡中按暂停：先把这次过渡收尾成 B，再暂停 B。
+  // 不能像以前那样直接取消并回退到 A，否则用户看到的是「点了下一首又跳回去」。
+  if (preview && crossfadeIsFading()) {
+    crossfadeFinishNow('pause-finish');
+  }
   cancelFade();
   // 暂停即放弃下一首的无缝衔接计划（B 的预加载一起清掉）。
   cancelSeamless('pause');
@@ -1807,6 +1873,28 @@ function manualSwitch(index: number): void {
   if (guardKey === manualGuard.key && now - manualGuard.at < MANUAL_SWITCH_DEBOUNCE_MS) return;
   manualGuard = { key: guardKey, at: now };
 
+  // 正在手动过渡时又被点了一次：同目标就把已经在播的 B 立即收尾，不重新加载；
+  // 不同目标先把当前 B 收尾成新的 A，再继续切下一首。之前这里会 cancelSeamless
+  // 后重新从旧的 A 开始，B 的加载/淡化被反复取消，听感就是「点好几次才动」。
+  // 系统媒体键的 pause 可能刚触发一次暂停淡出，用户紧接着点下一首：
+  // 必须撤销这次未完成的暂停，否则淡出结束会把 A 置为 paused，新的手动过渡
+  // 会在几百毫秒后被 isValid() 判死（事件里的 cancel:stale）。
+  if (pauseFadePending) {
+    cancelFade();
+    pauseFadePending = false;
+    fadeScale = 1;
+    applyPlaybackVolume(true);
+  }
+  if (crossfadeIsFading() && transitionTarget) {
+    const activeKey = `${transitionTarget.source}:${transitionTarget.id}`;
+    const targetKey = `${target.source}:${target.id}`;
+    if (activeKey === targetKey) {
+      crossfadeFinishNow('manual-repeat');
+      return;
+    }
+    if (!crossfadeFinishNow('manual-chain')) cancelSeamless('manual-chain');
+  }
+
   if (!state.track || !state.playing || audio.paused) {
     load(index, true);
     return;
@@ -1830,8 +1918,11 @@ function manualSwitch(index: number): void {
     .map((analysis) => analysis!.bpm);
   const averageBpm = measuredBpms.length > 0
     ? measuredBpms.reduce((sum, bpm) => sum + bpm, 0) / measuredBpms.length : 0;
+  // 手动切歌是「点了就要走」：只留约两拍到一小节的交叉，不能按自动过渡的
+  // 8 小节去铺。之前 2.2–7s 的窗口会让用户以为第一次点击没生效，连续点击又
+  // 把正在加载/淡化的 B 取消重来，表现就是「点好几次才切过去」。
   const manualFadeMs = averageBpm > 0
-    ? Math.round(Math.max(2_200, Math.min(7_000, 8 * 60_000 / averageBpm)))
+    ? Math.round(Math.max(1_200, Math.min(2_200, 4 * 60_000 / averageBpm)))
     : MANUAL_FADE_DEFAULT_MS;
   resumeAudioContext();
   const fromDeck = audio;
@@ -1882,6 +1973,10 @@ function advance(plannedIndex: number | null = null): void {
 
 /** 下一首（单曲循环时也跳下一首）：播放中走交叉淡化。 */
 export function next(): void {
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'next' });
+    return;
+  }
   if (state.queue.length === 0) return;
   if (state.mode === 'single' && state.queue.length > 1) {
     manualSwitch((state.index + 1) % state.queue.length);
@@ -1913,6 +2008,10 @@ export function cycleMode(): PlayMode {
  * 只是重播当前歌曲、再点一次才真的切上一首，和用户预期不符（想重听本曲直接拖进度条即可）。
  */
 export function prev(): void {
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'prev' });
+    return;
+  }
   if (state.queue.length === 0) return;
   if (state.mode === 'shuffle' && state.queue.length > 1) {
     manualSwitch(randomOtherIndex());
@@ -1923,6 +2022,10 @@ export function prev(): void {
 }
 
 export function seek(ms: number): void {
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'seek', positionMs: ms });
+    return;
+  }
   if (!state.track) return;
   // 过渡中拖进度条：界面与预告都已经指向 B，先把过渡立刻收尾（deck 交换到 B），
   // 再按用户点的新位置继续 —— 否则进度条会落到正在淡出的 A 上。
@@ -2296,6 +2399,10 @@ function restorePreview(reason: string): void {
   if (!preview) return;
   const back = preview;
   preview = null;
+  // 收尾竞态：B 已经在 fade 结束时晋升成 audio，但一个迟到的 pause/取消事件
+  // 还拿着旧 preview 调进来。此时再把界面回退到 A，会出现「声音已经是 B、
+  // 标题/进度却退回 A」的错位，下一次点下一首也会看起来没反应。
+  if (audio === back.deck) return;
   setState({
     track: back.fromTrack,
     index: back.fromIndex,

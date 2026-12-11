@@ -96,6 +96,10 @@ internal sealed class GeneralSettings
     // 打开期间软件内的歌词页不再显示歌词，关掉后恢复。追加在最后，保证旧 settings.json 字段顺序不变。
     public bool BackgroundLyrics { get; set; }
 
+    // 桌面背景歌词铺在哪几块屏（Screen.DeviceName，如 \\.\DISPLAY1；空数组 = 只用主屏）。
+    // 多选就每块屏各开一个背景窗，互不重叠。追加在最后，旧 settings.json 字段顺序不变。
+    public string[] BackgroundLyricsScreens { get; set; } = Array.Empty<string>();
+
     // 桌面歌词上次关闭时的位置（屏幕坐标，可为负；null=尚未记录，使用默认位置）。
     // 由 MainWindow 在窗口关闭时 patch 回设置，启动时优先恢复。追加在最后，旧文件顺序不变。
     public double? DesktopLyricsLeft { get; set; }
@@ -196,6 +200,9 @@ internal sealed class AppearanceSettings
 
     // 迷你播放器是否置顶；关掉后小窗会像普通窗口一样被其它窗口盖住。
     public bool MiniAlwaysOnTop { get; set; } = true;
+
+    // 页面切换 / 内容滚动的运动模糊强度（px，0 = 关闭）。
+    public int MotionBlur { get; set; }
 }
 
 internal sealed class PlaybackSettings

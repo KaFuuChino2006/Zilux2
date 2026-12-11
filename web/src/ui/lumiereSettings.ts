@@ -129,6 +129,56 @@ export function normalizeTextSettings(raw: Partial<LyricTextSettings> | null | u
   };
 }
 
+/**
+ * 每个播放效果各存一份文字设置：键是 `zilux2.lyricText.<mode>`。
+ * 没单独设过的效果回落到「默认」这一份（也就是老版本那个全局键），
+ * 所以在旧存档上第一次打开任何效果，看到的还是原来那套参数。
+ */
+export type LyricTextScope = string;
+
+const scopeKey = (scope?: LyricTextScope): string =>
+  scope && scope !== 'default' ? `${STORE_KEY}.${scope}` : STORE_KEY;
+
+/** 某个效果自己的文字设置（没设过就用默认那份）。 */
+export function lyricTextSettingsFor(scope?: LyricTextScope): LyricTextSettings {
+  try {
+    const raw = localStorage.getItem(scopeKey(scope));
+    if (!raw) return lyricTextSettings();
+    return normalizeTextSettings(JSON.parse(raw) as Partial<LyricTextSettings>);
+  } catch {
+    return lyricTextSettings();
+  }
+}
+
+/** 这个效果是否单独设过（面板用它标出「已自定义」）。 */
+export function hasOwnTextSettings(scope?: LyricTextScope): boolean {
+  try {
+    return localStorage.getItem(scopeKey(scope)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** 保存某个效果的文字设置；传 'default' 就是改默认那份。 */
+export function saveLyricTextSettingsFor(next: LyricTextSettings, scope?: LyricTextScope): LyricTextSettings {
+  const normalized = normalizeTextSettings(next);
+  try {
+    localStorage.setItem(scopeKey(scope), JSON.stringify(normalized));
+  } catch {
+    // 存不下就只在本次会话生效。
+  }
+  return normalized;
+}
+
+/** 删掉某个效果的自定义，回到默认那份。 */
+export function clearTextSettingsFor(scope: LyricTextScope): void {
+  try {
+    localStorage.removeItem(scopeKey(scope));
+  } catch {
+    // 忽略。
+  }
+}
+
 /** 读取本机保存的文字设置（读不到或坏掉就回默认）。 */
 export function lyricTextSettings(): LyricTextSettings {
   try {

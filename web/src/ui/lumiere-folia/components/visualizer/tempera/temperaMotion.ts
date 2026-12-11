@@ -33,6 +33,8 @@ export interface TemperaGlyphMotionInput {
     /** Offset of this glyph from the block centre; the release scales it to widen tracking. */
     trackingX: number;
     trackingY: number;
+    /** 标点：排印上要比汉字略小、略淡，否则句子里全是同样重量的块。 */
+    punctuation: boolean;
 }
 
 export interface TemperaGlyphMotionFrame {
@@ -155,16 +157,29 @@ export const resolveTemperaGlyphMotion = (
 
     // A muted motion setting pulls the entrance back toward the resting pose instead of
     // inverting it, so `glyphMotion: 0` pins every style to its layout position.
+    // 落墨沉降：字落到版面位置之后还有 0.45 秒的「墨往纸里走」——
+    // 起始比最终淡一点、大一点点，然后收住。只改 alpha 与缩放，
+    // 不重烘纹理，也不会动字形本身的边界框。
+    // 阅读头：还没唱到的字停在 88% 的墨上，唱到之后 0.22 秒内补到满墨。
+    // 效果是一道看不见的「读到这里」的界线随人声往前走——只改 alpha，零成本。
+    const readT = easeTemperaInOut(clamp01((time - glyph.startTime) / 0.22));
+    const readAlpha = 0.88 + 0.12 * readT;
+    const settleT = easeTemperaInOut(clamp01((time - glyph.settleTime) / 0.45));
+    const settleAlpha = 0.84 + 0.16 * settleT;
+    const settleScale = -0.006 * (1 - settleT);
+    // 标点的排印尺寸：中文排版里，逗号句号比汉字小半档、淡一点，
+    // 才不会在句子里变成一个个同样重的墨块。只改缩放与 alpha，不重排版。
+    const punctScale = glyph.punctuation ? 0.92 : 1;
     const amount = clamp01(motion);
     const swell = emphasis * CURRENT_EMPHASIS * amount;
     return {
         visible: time >= glyph.startTime,
-        alpha,
+        alpha: alpha * settleAlpha * readAlpha * (glyph.punctuation ? 0.88 : 1),
         x: entrance.x * motion + driftX,
         y: entrance.y * motion + driftY,
         rotation: glyph.rotation + entrance.rotation * motion,
-        scaleX: entrance.scaleX + (1 - entrance.scaleX) * (1 - amount) + swell,
-        scaleY: entrance.scaleY + (1 - entrance.scaleY) * (1 - amount) + swell,
+        scaleX: (entrance.scaleX + (1 - entrance.scaleX) * (1 - amount) + swell + settleScale) * punctScale,
+        scaleY: (entrance.scaleY + (1 - entrance.scaleY) * (1 - amount) + swell + settleScale) * punctScale,
         echoX: entrance.x * motion,
         echoY: entrance.y * motion,
         echoAlpha: Math.max(0, entrance.echo)

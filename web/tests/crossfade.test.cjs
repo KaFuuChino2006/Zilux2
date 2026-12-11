@@ -27,9 +27,11 @@ function harness({ graph = true } = {}) {
     const coreFile = path.resolve(__dirname, '../src/core', name + '.ts');
     const automixFile = path.resolve(__dirname, '../src/core/automix', name + '.ts');
     const audioFile = path.resolve(__dirname, '../src/audio', name + '.ts');
+    const v3File = path.resolve(__dirname, '../src/audio/v3', name + '.ts');
     const file = fs.existsSync(uiFile) ? uiFile
       : fs.existsSync(coreFile) ? coreFile
-      : fs.existsSync(automixFile) ? automixFile : audioFile;
+      : fs.existsSync(automixFile) ? automixFile
+      : fs.existsSync(v3File) ? v3File : audioFile;
     if (modules.has(file)) return modules.get(file);
     let source = fs.readFileSync(file, 'utf8');
     if (name === 'crossfadeDeck') source += '\nexport { buildSchedule, buildAmTracks, resolveTransitionStyle, readCrossfadeDebug, extensionPlaybackParams };';
@@ -50,7 +52,7 @@ function harness({ graph = true } = {}) {
           'mixTransitionMode', 'transitionTimeline', 'advancedTransition', 'transitionPlan', 'tempoGate',
           'djMoves', 'stemSwap', 'beatPll', 'vocalAnchor', 'introBridge', 'tailFade', 'v2Plan',
           'v2Quality', 'automixPlan', 'bridgePlan', 'pitchShift', 'styleKit', 'melodyAnchor', 'echoTail', 'backspin', 'loopRoll', 'dropEntry', 'doubling', 'genreProfile', 'appleRecipes',
-          'styleProfile', 'stylePolicy', 'extensionPlan', 'extensionPlayer', 'tempoPolicy']);
+          'styleProfile', 'stylePolicy', 'extensionPlan', 'extensionPlayer', 'tempoPolicy', 'lyricSuitability']);
         return allowed.has(base) ? load(base) : {};
       },
     }, { filename: file });
@@ -110,11 +112,22 @@ test('bass off stays neutral; enabled exchange ramps over at least 100ms', () =>
     assert.ok(bands.filter(p => p.bassDb !== undefined).every(p => p.bassDb === 0));
   }
   const on = buildAmTracks(8000, .5);
-  for (const bands of [on.aBands, on.bBands]) {
-    const points = bands.filter(p => p.bassDb !== undefined);
-    assert.ok(points.at(-1).atMs - points.at(-2).atMs >= 100);
-  }
+  const aPoints = on.aBands.filter(p => p.bassDb !== undefined);
+  assert.ok(aPoints.at(-1).atMs - aPoints.at(-2).atMs >= 100);
+  const bPoints = on.bBands.filter(p => p.bassDb !== undefined);
+  assert.ok(bPoints.at(-1).atMs - bPoints[0].atMs >= 4000, 'B bass shelf moves across the blend');
   assert.equal(on.aGain.at(-1).gain, 0);
+});
+
+test('B low end returns across the blend, not only at the bass handoff', () => {
+  const { buildAmTracks } = harness().engine;
+  const tracks = buildAmTracks(8000, .75);
+  const bass = tracks.bBands.filter(p => p.bassDb !== undefined);
+  const highpass = tracks.bBands.filter(p => p.highpassHz !== undefined);
+  assert.ok(bass.some(p => p.atMs > 0 && p.atMs < 6000 && p.bassDb > -15), 'B bass shelf must rise before 75%');
+  assert.ok(highpass.some(p => p.atMs > 0 && p.atMs < 6000 && p.highpassHz < 10000), 'B high-pass must open before 75%');
+  const firstNeutral = bass.find(p => p.bassDb === 0);
+  assert.ok(firstNeutral && firstNeutral.atMs <= 6000, 'B bass is neutral by 75%');
 });
 
 test('lyric pre-roll finishes before first word, including accelerated B', () => {

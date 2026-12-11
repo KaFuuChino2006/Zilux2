@@ -7,6 +7,7 @@ import { initAppAudioOutput, initSystemAudioOutput } from './core/audioOutput';
 import { initOnline, onlineReady, setStreamQuality } from './online/client';
 import { App } from './ui/app';
 import { restoreLastPlayback, setVolume } from './ui/player';
+import { installGuides } from './ui/guides';
 import { startAutoPlayOnBoot } from './ui/autoPlay';
 import { h, toast } from './ui/dom';
 import { initTheme } from './ui/theme';
@@ -26,7 +27,6 @@ import { bootWallpaperScene, isWallpaperScene } from './ui/wallpaperScene';
 import { initAudio } from './core/audio';
 import { bootBackgroundLyricsScene, installBackgroundLyricsPublisher, isBackgroundLyricsScene } from './ui/backgroundLyrics';
 import { installGpuStarvationGuard } from './core/gpuGuard';
-import { installScrollGlassThrottle } from './ui/scrollGlass';
 import { seedMixTransitionModeDefault } from './core/mixTransitionMode';
 
 // 更新提示去重：同一个版本只提示一次，宿主重复推送也不会反复弹窗。
@@ -174,8 +174,6 @@ async function main(): Promise<void> {
   // 采到持续掉帧就摘掉全站 backdrop-filter（core/gpuGuard.ts + styles/gpu-guard.css），
   // 恢复后自动加回来。必须最早安装，否则启动阶段的卡顿会被算进首屏。
   installGpuStarvationGuard();
-  // 滚动时临时摘掉毛玻璃：推荐式一屏几十个 backdrop 区域，滚动时逐帧重采样。
-  installScrollGlassThrottle();
   // 音频特征：宿主 30Hz 推送 bins/bands/level/peak/beat/strength/bpm。
   // 这个订阅必须早于任何消费端（壁纸节拍脉冲、可视化、歌词动效），否则它们永远拿到空帧。
   initAudio();
@@ -231,6 +229,7 @@ async function main(): Promise<void> {
   }, 11000);
   const app = new App();
   app.mount(root);
+  installGuides();
   installBackgroundLyricsPublisher();
   restoreLastPlayback();
   host.ready();

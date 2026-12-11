@@ -368,3 +368,14 @@
 > - 重启应用后设置保持（宿主持久化）。
 > - 关闭 `general.splash` 后下一次启动直接进入首页。
 > - 3440×1392 与 1600×960 两档截图无溢出、无遮挡。
+
+## 8. 全量设置预设（2026-12-10）
+
+设置 → 存储 →「设置预设」保存当前 `Settings` 与本地 `zilux2.*` 偏好（歌词、AM、Flow、文字效果等），可导出/导入，并允许跨版本加载。
+
+- 存储键：`zilux2.presets.v1`，最多 20 个；单预设偏好总上限约 1.5 MB，超出部分跳过并在界面提示。
+- 文件信封：`{app:"Zilux2",kind:"zilux2-preset",version:1,name,createdAt,appVersion,settings,preferences}`。
+- 跨版本核心设置：按当前 `Settings` 的 section 逐段合并，旧预设缺的 section 保留当前值，未知字段交给 `normalizeSettings` 丢弃。
+- 跨版本偏好：预设里出现的键覆盖；JSON 对象递归合并，旧预设缺的字段保留当前值；数组按预设整体替换。旧 `zilux2-settings` 备份只含核心设置，导入时给兼容提示。
+- 预设不包含账号、收藏、歌单、播放/搜索历史、缓存、窗口/列表滚动状态；`zilux2.huayu.settings` 中的 base64 自定义头像不写入预设，加载时保留本机头像。
+- 应用预设先写偏好，再 `patchSettings`，等 650 ms 让宿主 IPC 落盘后重载界面；加载前必须二次确认。

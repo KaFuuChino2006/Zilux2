@@ -194,6 +194,10 @@ export const host = {
       ...(height && height > 0 ? { height } : {}),
     });
   },
+  /** 迷你小窗两态：扁条 ↔ 方形封面（宿主只改窗口尺寸，排版由页面负责）。 */
+  setMiniCover(expanded: boolean): void {
+    post({ v: 1, type: 'window', action: 'miniCover', expanded });
+  },
   log(level: 'info' | 'warn' | 'error', message: string): void {
     post({ v: 1, type: 'log', level, message });
     if (level === 'error') console.error('[web]', message);
@@ -205,6 +209,10 @@ export const host = {
   /** 请求宿主枚举系统已安装字体（歌词字体选择用） */
   requestFonts(): void {
     post({ v: 1, type: 'fonts' });
+  },
+  /** 让宿主枚举显示器（桌面背景歌词的多选屏）；结果走 screens 事件。 */
+  requestScreens(): void {
+    post({ v: 1, type: 'screens' });
   },
   /** 让宿主弹出系统文件夹选择器，扫描本地歌曲（结果走 localLibrary 事件） */
   pickLocalMusic(): void {
@@ -580,6 +588,84 @@ export function getSystemFonts(): string[] {
   return lastSystemFonts;
 }
 
+/* ---- 显示器清单（桌面背景歌词：铺在哪几块屏，多选） ---- */
+
+export interface HostScreen {
+  /** 宿主 Screen.DeviceName，例如 \\.\DISPLAY1 */
+  key: string;
+  /** 从 1 开始的序号（界面文案用） */
+  index: number;
+  width: number;
+  height: number;
+  primary: boolean;
+  /** 当前设置里是否勾选（空选择时宿主按主屏回报 true） */
+  selected: boolean;
+}
+
+const screenHandlers = new Set<(screens: HostScreen[]) => void>();
+let screensBound = false;
+let lastScreens: HostScreen[] = [];
+
+function parseScreens(raw: unknown): HostScreen[] {
+  if (!Array.isArray(raw)) return [];
+  const result: HostScreen[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const key = typeof record.key === 'string' ? record.key : '';
+    if (!key) continue;
+    result.push({
+      key,
+      index: typeof record.index === 'number' && Number.isFinite(record.index) ? record.index : result.length + 1,
+      width: typeof record.width === 'number' && Number.isFinite(record.width) ? record.width : 0,
+      height: typeof record.height === 'number' && Number.isFinite(record.height) ? record.height : 0,
+      primary: record.primary === true,
+      selected: record.selected === true,
+    });
+  }
+  return result;
+}
+
+function bindScreens(): void {
+  if (screensBound) return;
+  screensBound = true;
+  host.onMessage((message) => {
+    if (message.type !== 'host' || message.event !== 'screens') return;
+    const payload = message.payload;
+    if (!payload || typeof payload !== 'object') return;
+    const list = parseScreens((payload as { screens?: unknown }).screens);
+    lastScreens = list;
+    screenHandlers.forEach((listener) => {
+      try {
+        listener(list);
+      } catch (err) {
+        console.warn('[bridge] screens handler failed', err);
+      }
+    });
+  });
+}
+
+/** 订阅宿主回报的显示器清单（先调用 host.requestScreens()）。 */
+export function onScreens(handler: (screens: HostScreen[]) => void): () => void {
+  screenHandlers.add(handler);
+  bindScreens();
+  if (lastScreens.length > 0) {
+    try {
+      handler(lastScreens);
+    } catch (err) {
+      console.warn('[bridge] screens handler failed', err);
+    }
+  }
+  return () => {
+    screenHandlers.delete(handler);
+  };
+}
+
+/** 最近一次显示器清单；还没收到过为空数组。 */
+export function getScreens(): HostScreen[] {
+  return lastScreens;
+}
+
 // 模块加载即开始消费：windowState 直接写 <html data-maximized>，fonts 缓存最近一次枚举结果，
 // 不再依赖 app.ts 主动订阅（B13/B14 死通道）。
 bindWindowState();
@@ -595,6 +681,29 @@ let miniModeBound = false;
  * 宿主在完成窗口切换后回推 `{v:1,type:'window',event:'miniMode',enabled}`；
  * 若用户在系统层面退出迷你态（例如任务栏还原），宿主也会再推一次。
  */
+/** 宿主确认迷你窗方形态：页面据此切排版（页面先切过就忽略重复）。 */
+const miniCoverHandlers = new Set<(expanded: boolean) => void>();
+let miniCoverBound = false;
+
+export function onMiniCover(handler: (expanded: boolean) => void): () => void {
+  miniCoverHandlers.add(handler);
+  if (!miniCoverBound) {
+    miniCoverBound = true;
+    host.onMessage((message) => {
+      if (message.type !== 'window' || message.event !== 'miniCover') return;
+      const expanded = message.expanded === true;
+      miniCoverHandlers.forEach((listener) => {
+        try {
+          listener(expanded);
+        } catch (err) {
+          console.warn('[bridge] miniCover handler failed', err);
+        }
+      });
+    });
+  }
+  return () => miniCoverHandlers.delete(handler);
+}
+
 export function onMiniMode(handler: (enabled: boolean) => void): () => void {
   miniModeHandlers.add(handler);
   if (!miniModeBound) {
@@ -633,6 +742,11 @@ export interface MediaState {
   transitioning?: boolean;
   transitionProgress?: number;
   transitionRemainingMs?: number;
+  /** 桌面背景歌词的「话语」待播栏需要完整队列；队列变化时才带，平时不重复塞。 */
+  queue?: unknown[];
+  queueIndex?: number;
+  /** 主窗口音频低频段，供背景歌词的 AM 对角光使用；没有音频链路时不传。 */
+  spectrum?: number[];
 }
 
 /** 宿主 → 页面：系统媒体键 / 浮层按钮。 */
@@ -669,6 +783,9 @@ export function reportMedia(state: MediaState): void {
   if (state.transitioning) payload.transitioning = true;
   payload.transitionRemainingMs = finiteMs(state.transitionRemainingMs);
   payload.transitionProgress = Number.isFinite(state.transitionProgress) ? Math.max(0, Math.min(1, state.transitionProgress!)) : 0;
+  if (Array.isArray(state.queue)) payload.queue = state.queue;
+  if (typeof state.queueIndex === 'number') payload.queueIndex = state.queueIndex;
+  if (Array.isArray(state.spectrum) && state.spectrum.length > 0) payload.spectrum = state.spectrum;
   post({ v: 1, type: 'media', payload });
 }
 

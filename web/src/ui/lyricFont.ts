@@ -116,8 +116,78 @@ export function lyricFontStackOf(family: string, fallback: string): string {
   return family ? `${quote(family)}, ${fallback}` : fallback;
 }
 
-/** 把自定义字体插到效果自带字族栈前面；没设置时原样返回。传入文本时按该语言优先。 */
-export function lyricFontStack(fallback: string, text?: string): string {
+/**
+ * 单个播放效果自己的字体（键 `zilux2.lyricFont.mode.<mode>`）。
+ * 没设过时返回空串，调用方就会退回全局那份字体 —— 这样每个效果可以各用一套字，
+ * 不改也不会破坏「所有效果共用一份」的老行为。
+ */
+const MODE_FONT_PREFIX = 'zilux2.lyricFont.mode.';
+
+export interface ModeFont {
+  main: string;
+  overrides: LyricFontOverrides;
+}
+
+/** 某个效果自己的字体记录（主字体 + 四个语言覆盖）；没设过就是空的。 */
+export function modeFont(mode: string): ModeFont {
+  try {
+    const raw = window.localStorage.getItem(MODE_FONT_PREFIX + mode);
+    if (!raw) return { main: '', overrides: {} };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: LyricFontOverrides = {};
+    for (const { id } of LYRIC_FONT_LANGS) {
+      const family = normalizeFamily(typeof parsed[id] === 'string' ? (parsed[id] as string) : '');
+      if (family) out[id] = family;
+    }
+    return { main: normalizeFamily(typeof parsed.main === 'string' ? (parsed.main as string) : ''), overrides: out };
+  } catch {
+    return { main: '', overrides: {} };
+  }
+}
+
+export function modeFontFamily(mode: string): string {
+  return modeFont(mode).main;
+}
+
+/** 改某个效果自己的字体：给 lang 是改语言覆盖，不给是改主字体。 */
+export function setModeFontFamily(mode: string, family: string, lang: LyricFontLang | '' = ''): void {
+  const next = normalizeFamily(family);
+  const record = modeFont(mode);
+  if (lang) {
+    if ((record.overrides[lang] ?? '') === next) return;
+    if (next) record.overrides = { ...record.overrides, [lang]: next };
+    else {
+      const copy = { ...record.overrides };
+      delete copy[lang];
+      record.overrides = copy;
+    }
+  } else {
+    if (record.main === next) return;
+    record.main = next;
+  }
+  try {
+    if (record.main || Object.keys(record.overrides).length > 0) {
+      window.localStorage.setItem(MODE_FONT_PREFIX + mode, JSON.stringify({ main: record.main, ...record.overrides }));
+    } else {
+      window.localStorage.removeItem(MODE_FONT_PREFIX + mode);
+    }
+  } catch {
+    // 存不下就只在本次会话生效。
+  }
+  notify();
+}
+
+/**
+ * 把自定义字体插到效果自带字族栈前面；没设置时原样返回。传入文本时按该语言优先。
+ * 传 mode 时先看这个效果自己的字体，没有再退回全局。
+ */
+export function lyricFontStack(fallback: string, text?: string, mode?: string): string {
+  if (mode) {
+    const own = modeFont(mode);
+    const lang = text ? lyricDominantLang(text) : '';
+    const family = (lang && own.overrides[lang]) || own.main;
+    if (family) return lyricFontStackOf(family, fallback);
+  }
   const lang = text ? lyricDominantLang(text) : '';
   return lyricFontStackOf(lyricFontFamilyFor(lang), fallback);
 }

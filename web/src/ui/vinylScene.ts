@@ -84,7 +84,7 @@ const FONT_FAMILIES: Record<VinylStyleSettings['fontFamily'], string> = {
   system: FONT_STACK,
 };
 /** 全局歌词字体（若有）优先于唱片自带的字体族。 */
-const fontStackOf = (family: VinylStyleSettings['fontFamily'], text?: string): string => lyricFontStack(FONT_FAMILIES[family], text);
+const fontStackOf = (family: VinylStyleSettings['fontFamily'], text?: string): string => lyricFontStack(FONT_FAMILIES[family], text, 'vinyl');
 
 interface Rgb {
   r: number;
@@ -191,7 +191,9 @@ const STYLE_CSS = `
 .zl-vinyl-scene{position:absolute;inset:0;overflow:hidden;isolation:isolate;background:var(--vs-bg-bottom,#090807);font-family:var(--vs-font,${FONT_STACK});}
 .zvs-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 .zvs-words{position:absolute;inset:0;pointer-events:none;z-index:2}
-.zvs-line{position:absolute;top:0;left:0;width:100%;text-align:center;white-space:normal;opacity:0;will-change:opacity;transition:opacity .5s ease,font-size .55s cubic-bezier(.22,1,.36,1)}
+.zvs-line{position:absolute;top:0;left:0;width:100%;text-align:center;white-space:normal;opacity:0;will-change:opacity,transform;transition:opacity .5s ease,font-size .55s cubic-bezier(.22,1,.36,1),transform .62s cubic-bezier(.22,1,.36,1)}
+/* 换行瞬间重建列表时不要播放位移动画：整块会从画面顶上飞下来。 */
+.zl-vinyl-scene.zvs-snap .zvs-line{transition:opacity .5s ease,font-size .55s cubic-bezier(.22,1,.36,1)}
 .zvs-line.is-visible{opacity:var(--vs-unsung-op,.34)}
 .zvs-line.is-sung{opacity:var(--vs-sung-op,.86)}
 .zvs-line.is-focus{opacity:var(--vs-active-op,1)}
@@ -279,6 +281,8 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
 
   let cfg = normalizeVinylSettings({ ...DEFAULT_VINYL_SETTINGS, ...options.style });
   let disposed = false;
+  /** 下一次 syncLayout 直接落位（用于重建列表后，避免整块歌词从顶上飞下来）。 */
+  let snapLayout = false;
 
   /* ── DOM ──────────────────────────────────────────────────────── */
 
@@ -561,6 +565,12 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
   /** 布局：整块歌词区以 lyricY 为锚点，当前句居中，前后邻居按行距排开。 */
   const syncLayout = (): void => {
     if (width <= 0 || views.length === 0) return;
+    // 重建歌词列表后的第一次排版直接落位，不播 transform 过渡。
+    if (snapLayout) {
+      snapLayout = false;
+      root.classList.add('zvs-snap');
+      requestAnimationFrame(() => { if (!disposed) root.classList.remove('zvs-snap'); });
+    }
     const focus = activeIndex >= 0 ? activeIndex : 0;
     const base = baseFontPx();
     const gap = base * 1.88;
@@ -1650,6 +1660,7 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
       keywords = [];
       refreshKeywords();
       rebuildLines();
+      snapLayout = true;
       ensureMotes();
       syncTrackText();
       syncLayout();

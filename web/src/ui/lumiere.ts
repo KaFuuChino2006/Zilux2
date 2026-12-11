@@ -48,8 +48,8 @@ import { lyricDominantLang, lyricFontFamilyFor } from './lyricFont';
 for (const profile of LUMIERE_PROFILES) profile.typography = 'horizontal';
 
 
-/** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语 / 时之狭间 / BETA（声压、长镜流诗已从当前版本移除）。 */
-export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
+/** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语 / 零散 / 时之狭间 / BETA（声压、长镜流诗已从当前版本移除）。 */
+export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
   { id: 'flow', label: '拼合', hint: '按句分镜排版、镜头连续推移，歌词逐字入场；网点几何底纹配反色大字，强节奏的歌最带感' },
@@ -57,10 +57,12 @@ export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string
   { id: 'overlap', label: '重合', hint: '逐字运镜，上一句留在画面中，隔一句再退出' },
   { id: 'off', label: '默认', hint: '默认歌词页：不叠加播放效果' },
   { id: 'text', label: '纯字', hint: '发光大字、关键字自动染色、逐字点亮；到「文字设置」里还能加背景光柱与雾' },
+  { id: 'textbeta', label: 'BETA', hint: '文字动效地基：只有字、没有画面；入场/出场动效、曲线与弹簧在「动画设置」里逐套调，改动即时生效' },
   { id: 'room', label: '房间', hint: '薄荷绿纵深 + 长条地毯：每句歌词拆成词散落在前方空间里，镜头跟着正在唱的那句推进；到「快捷设置 → 房间设置」可细调歌词风格、颜色与离散度' },
   { id: 'vinyl', label: '唱片', hint: '暖褐聆听室 + 33⅓ 转黑胶 + 黄铜唱臂：歌词压在唱片下方逐词点亮，暂停时唱片渐停、唱臂抬起；到「快捷设置 → 唱片设置」可细调盘面、唱臂与歌词样式' },
   { id: 'huayu', label: '话语', hint: '把每句歌词拆成聊天气泡，镜头跟着当前句推进，背景随封面染色；到「快捷设置 → 话语设置」可调气泡、字体与运镜' },
   { id: 'am', label: 'AM样式', hint: '仿 Apple Music：左侧大封面、左对齐大字歌词、当前行弹簧放大、上下句虚化；逐词擦亮，当前词轻微上浮' },
+  { id: 'zhiye', label: '零散', hint: '零散：整页散着歌词里的字，各有字体与飘移速度；唱到哪一句，这句要用的字就从散字里被找出来飞到一起拼成整句，唱完再散开' },
 ];
 
 const STORE_KEY = 'zilux2.lumiere';
@@ -85,8 +87,11 @@ export function lumiereMode(): LumiereMode {
     if (raw === 'room') mode = 'room';
     else if (raw === 'vinyl') mode = 'vinyl';
     else if (raw === 'flow' || raw === 'overlap' || raw === 'wenflash' || raw === 'huayu' || raw === 'am') mode = raw;
-    // v1.3.05 起不再提供「BETA」「时之狭间」；旧存档回落到纯字，保留可读歌词。
-    else if (raw === 'shijian' || raw === 'textbeta') mode = 'text';
+    // 「零散」存档要能读回来，不能落到别的档。
+    else if (raw === 'zhiye') mode = 'zhiye';
+    // BETA 文字动效工作台保留为可开发档位；「时之狭间」已从当前版本下线，旧存档回落到纯字。
+    else if (raw === 'textbeta') mode = 'textbeta';
+    else if (raw === 'shijian') mode = 'text';
     // 声压 / 长镜流诗已从当前版本移除，旧存档统一回落到关闭。
     else if (raw === 'poem' || raw === 'pressure') mode = 'off';
     else if (raw === 'off' || raw === 'lightfield') mode = 'off';

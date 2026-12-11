@@ -42,6 +42,7 @@ import type { OnlineTrack } from '../online/types';
 import { onlineArtwork } from '../online/artwork';
 import type { LumiereMode, LumiereSongInput } from './lumiere';
 import type { Theme } from './lumiere-folia/types';
+import { lyricFontStack } from './lyricFont';
 
 type SongLine = LumiereSongInput['lines'][number];
 type Site = 'left' | 'right';
@@ -263,6 +264,14 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   const canvas = document.createElement('canvas');
   canvas.className = 'huayu-canvas';
   root.append(canvas);
+
+  // 背景歌词窗口默认整窗点击穿透；话语的待播栏画在 canvas 上，宿主找不到可命中元素。
+  // 放一个不接事件的透明探针，只用来测量待播栏矩形并回报给宿主。
+  const railHit = document.createElement('div');
+  railHit.className = 'huayu-rail-hit';
+  railHit.setAttribute('aria-hidden', 'true');
+  root.append(railHit);
+
   const ctx = canvas.getContext('2d');
 
   /* ── 真输入：canvas 上盖一层全透明 textarea ──────────────────
@@ -359,7 +368,8 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   let maxTextWidth = 420;
   let baseY = 400;
   let fadeTop = 80;
-  let fontFamily = DEFAULT_FONT_STACK;
+  // 统一字体只在用户给 huayu 设过时才插到栈前；没设过保持原来的字族。
+  let fontFamily = lyricFontStack(DEFAULT_FONT_STACK, '', 'huayu');
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const metrics = (): void => {
@@ -393,6 +403,10 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     baseY = Math.min(baseY, composerTop - Math.round(gap * 2.4));
     if (cfg.chatWindow) baseY = Math.min(baseY, viewHeight - bodySize * 2.6);
     fadeTop = Math.round(viewHeight * FADE_TOP_RATIO);
+    // 探针只覆盖左侧会话栏，高度到输入条上沿；滚轮/点行都落在这块里。
+    railHit.style.display = railW > 0 ? 'block' : 'none';
+    railHit.style.width = `${Math.max(0, railW)}px`;
+    railHit.style.height = `${Math.max(0, composerTop)}px`;
   };
 
   /** 影响排版的设置指纹：变了就重测文字宽度（拖动字号/气泡宽度滑杆时实时跟）。 */
@@ -2715,7 +2729,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
       fontFamily = (() => {
         const stack = next?.fontFamilyStack?.filter((name) => Boolean(name)) ?? [];
         if (stack.length > 0) return stack.map((name) => (/[",]/.test(name) ? name : `"${name}"`)).join(', ');
-        return next?.fontFamily || DEFAULT_FONT_STACK;
+        return next?.fontFamily || lyricFontStack(DEFAULT_FONT_STACK, '', 'huayu');
       })();
       layoutCache.clear();
       // 字面变了：已经在场的气泡要按新字体重排，否则高度与换行还是旧的。

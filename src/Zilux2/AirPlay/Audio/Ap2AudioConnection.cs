@@ -113,6 +113,17 @@ internal sealed class Ap2AudioConnection : IAirPlayConnection
     /// <inheritdoc />
     public void SkipAudioFrames(int packets) => _connection.SkipAudioFrames(packets);
 
+    /// <summary>接收端实际使用的延迟（毫秒）；拿不到时返回 0，调用方退回自己请求的值。</summary>
+    public int NegotiatedLatencyMilliseconds
+    {
+        get
+        {
+            var frames = _connection.NegotiatedLatencyFrames;
+            var rate = Ap2Connection.SampleRate;
+            return frames > 0 && rate > 0 ? (int)Math.Round(frames * 1000.0 / rate) : 0;
+        }
+    }
+
     /// <inheritdoc />
     public void SetVolume(int percent)
     {

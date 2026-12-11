@@ -11,6 +11,15 @@ import {
   saveWenflashSettings,
   withWenflashSettings,
 } from './wenflashSettings';
+import {
+  deleteWenflashPreset,
+  listWenflashPresets,
+  exportWenflashPresets,
+  importWenflashPresets,
+  presetValueOf,
+  saveWenflashPreset,
+  wenflashFactoryPreset,
+} from './wenflashPresets';
 
 type NumericKey =
   | 'sizeMin'
@@ -47,7 +56,28 @@ type NumericKey =
   | 'glowStrength'
   | 'glowRadius'
   | 'glowPlain'
-  | 'glowChance'
+  | 'afterglowChance'
+  | 'dustChance'
+  | 'shaftChance'
+  | 'backdropChance'
+  | 'flakeChance'
+  | 'preGhostChance'
+  | 'breathChance'
+  | 'trimChance'
+  | 'sheenChance'
+  | 'glossChance'
+  | 'gapChance'
+  | 'eraseChance'
+  | 'slabChance'
+  | 'misregChance'
+  | 'inkPoolChance'
+  | 'showThroughChance'
+  | 'windChance'
+  | 'groupTickChance'
+  | 'travelChance'
+  | 'creaseChance'
+  | 'laidChance'
+  | 'finalRuleChance'
   | 'textColorChance'
   | 'textColorCount'
   | 'invertEveryMin'
@@ -65,6 +95,15 @@ type NumericKey =
   | 'kineticChance'
   | 'kineticDensity'
   | 'kineticSpeed'
+  | 'stampChance'
+  | 'bleedChance'
+  | 'gatherChance'
+  | 'trailChance'
+  | 'threadChance'
+  | 'dropChance'
+  | 'callChance'
+  | 'cropChance'
+  | 'glowChance'
   | 'glowFlowSpeed'
   | 'glowFlowScale'
   | 'flashCount'
@@ -722,6 +761,99 @@ export function openWenflashSettingsSheet() {
     paint();
   }
 
+  const presetRow = h('div', {class:'wenflash-preset-row'});
+  const presetName = h('input', {
+    type:'text', class:'wenflash-preset-input', placeholder:'预设名（存的是当前这一整套参数）',
+    maxlength:'24', 'aria-label':'预设名称',
+  }) as HTMLInputElement;
+  const presetSave = h('button', {class:'ts-btn is-quiet', text:'存为预设'});
+  const refreshPresets = () => {
+    const chips: HTMLElement[] = [];
+    const factory = wenflashFactoryPreset();
+    const makeChip = (name: string, apply: () => void, remove: (() => void) | null) => {
+      const chip = h('div', {class:'wenflash-preset-chip'});
+      const label = h('button', {class:'wenflash-preset-label', text: name});
+      label.onclick = apply;
+      chip.append(label);
+      if (remove) {
+        const del = h('button', {class:'wenflash-preset-del', text:'×', 'aria-label':'删除预设 '+name});
+        del.onclick = (event: MouseEvent) => { event.stopPropagation(); remove(); };
+        chip.append(del);
+      }
+      chips.push(chip);
+    };
+    makeChip(factory.name, () => {
+      Object.assign(draft, presetValueOf(factory));
+      sync();
+      toast('已切到出厂参数');
+    }, null);
+    for (const preset of listWenflashPresets()) {
+      makeChip(preset.name, () => {
+        Object.assign(draft, presetValueOf(preset));
+        sync();
+        toast('已套用预设：' + preset.name);
+      }, () => {
+        deleteWenflashPreset(preset.id);
+        refreshPresets();
+      });
+    }
+    presetRow.replaceChildren(...chips);
+  };
+  presetSave.onclick = () => {
+    const name = presetName.value.trim();
+    if (!name) { toast('先给这套参数起个名字'); presetName.focus(); return; }
+    saveWenflashPreset(name, draft);
+    presetName.value = '';
+    refreshPresets();
+    toast('已存为预设：' + name);
+  };
+  // 导出 / 导入：导出走 Blob 下载，同时复制一份到剪贴板（WebView 里下载有时被拦，
+  // 有剪贴板兜底就不会白点一次）；导入读文件后按名字合并，同名覆盖。
+  const presetExport = h('button', {class:'ts-btn is-quiet wenflash-preset-io', text:'导出'});
+  presetExport.onclick = () => {
+    const text = exportWenflashPresets();
+    try {
+      const url = URL.createObjectURL(new Blob([text], {type:'application/json'}));
+      const link = h('a', {href: url, download: 'wenflash-presets.json'}) as HTMLAnchorElement;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch {
+      /* 下载失败不影响下面的剪贴板兜底 */
+    }
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    toast('已导出预设（同时复制到剪贴板）');
+  };
+  const presetFile = h('input', {type:'file', accept:'.json,application/json', class:'wenflash-preset-file'}) as HTMLInputElement;
+  presetFile.onchange = () => {
+    const file = presetFile.files?.[0];
+    presetFile.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const result = importWenflashPresets(String(reader.result || ''));
+        refreshPresets();
+        sync();
+        toast(`导入完成：新增 ${result.added} 条，覆盖 ${result.replaced} 条，共 ${result.total} 条`);
+      } catch (error) {
+        toast('导入失败：' + (error instanceof Error ? error.message : '文件无法读取'));
+      }
+    };
+    reader.onerror = () => toast('导入失败：文件无法读取');
+    reader.readAsText(file);
+  };
+  const presetImport = h('button', {class:'ts-btn is-quiet wenflash-preset-io', text:'导入'});
+  presetImport.onclick = () => presetFile.click();
+
+  const presetGroup = h('div', {class:'ts-group'},
+    h('div', {class:'ts-group-title', text:'预设'}),
+    presetRow,
+    h('div', {class:'wenflash-preset-save'}, presetName, presetSave, presetExport, presetImport, presetFile),
+    h('div', {class:'ts-hint', text:'预设存的是当前这一整套参数（含二十多层装饰的概率与三条曲线）。点一条立即套到预览上，点「保存」才写进设置；「出厂」不落盘，永远跟着默认值走。导出会下载一份 JSON 并复制到剪贴板；导入同名视为覆盖。'}));
+  refreshPresets();
+
   const reset = h('button', {class:'ts-btn is-quiet', text:'恢复默认'});
   reset.onclick = () => { Object.assign(draft, defaultWenflashSettings()); sync(); };
   const root = h('div', {class:'sheet text-sheet vinyl-sheet flow-sheet overlap-sheet', id:'wenflash-settings'});
@@ -747,6 +879,7 @@ export function openWenflashSettingsSheet() {
       h('div', {class:'ts-preview-col'}, h('div', {class:'ts-preview-label', text:'实时预览'}), stage,
         h('div', {class:'overlap-preview-controls'}, seek, pause, replay), hint),
       h('div', {class:'ts-left'}, h('div', {class:'ts-groups'},
+        presetGroup,
         h('div', {class:'ts-group'},
           h('div', {class:'ts-group-title', text:'文字入场'}),
           numberRow('sizeMin', '起始倍率下限', 1, 3, 0.05, v => v.toFixed(2) + '×'),
@@ -815,6 +948,36 @@ export function openWenflashSettingsSheet() {
           numberRow('kineticChance', '出现概率', 0, 100, 1, v => Math.round(v) + '%', '每一句独立抽取，抽中才出现动态图示；0% 等于关掉。'),
           numberRow('kineticDensity', '图形密度', 0, 100, 1, v => Math.round(v) + '%', '进度格数量与逐字刻度的疏密；越低越留白。'),
           numberRow('kineticSpeed', '流动速度', 20, 200, 1, v => Math.round(v) + '%', '游标呼吸与刻度摆动的速度；100% 为基准。'),
+          numberRow('stampChance', '落字压印概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时每颗字落位那一下会从字框四角弹出压印角标，0% 关掉。'),
+          numberRow('bleedChance', '落字渗墨概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时字落位后从字心渗出墨团向外晕开，0% 关掉。'),
+          numberRow('gatherChance', '进场收束概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时字还在飞的时候外面有细线朝它合拢，落定即散，0% 关掉。'),
+          numberRow('trailChance', '飞行拖影概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时飞得快的字后面拖一个迟到的空框，像洋葱皮。0% 关掉。'),
+          numberRow('threadChance', '落位引线概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时相邻两字之间会牵一根极细的引线，把句子缝成一条。0% 关掉。'),
+          numberRow('dropChance', '墨滴上浮概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时字落定后会有几颗小墨点从字顶往上飘、越飘越淡。0% 关掉。'),
+          numberRow('callChance', '拍点点名概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时每次冲击波会有一道点名从句子左端扫到右端，被扫到的字亮一下框。0% 关掉。'),
+          numberRow('cropChance', '取景角标概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时整句外面有一副取景框，入场从中心张开、句末收拢淡出。0% 关掉。'),
+          numberRow('finalRuleChance', '章末双线概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时整句收完之后（落定 + 墨线走完），下方一粗一细两道横线从左端生长到右端，像一段的收尾。0% 关掉。'),
+          numberRow('laidChance', '纸纹水印概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时句子区域铺一层手抄纸的帘纹：每 4px 一道极淡横纹，每 40px 一道竖链线，像纸里编进去的丝网。0% 关掉。'),
+          numberRow('creaseChance', '纸角折痕概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时句子某个角上有一道极淡的折痕（一条对折线 + 折角内侧的薄高光），像这页纸被翻折过一次，退场时一起消失。0% 关掉。'),
+          numberRow('travelChance', '墨线穿行概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时一条很细的墨线从句子左端走到右端（落定后开始），线经过哪颗字，那颗字的字格就亮一下，像墨在纸上走了一遍。0% 关掉。'),
+          numberRow('groupTickChance', '分组拍尺概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时把整句按三颗一组切开，每组入场时下方亮起一小段括线（三点一组的节奏），组内落定后淡掉。0% 关掉。'),
+          numberRow('windChance', '风向偏移概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时这句入场像被一阵风横推过来：每颗字身后拖一条长短不一的横线，越靠后的字拖得越长，落定即消失。0% 关掉。'),
+          numberRow('showThroughChance', '纸背反印概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时整句在上下方向镜像出一层极淡的反印（墨透到纸背那种），只有字格轮廓，浓度随呼吸轻微起伏。0% 关掉。'),
+          numberRow('inkPoolChance', '墨色分层概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时每颗字的下缘都积一层墨（三层，由浓到淡往上铺），像压印时墨被挤到字脚。0% 关掉。'),
+          numberRow('misregChance', '字距错版概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时每 3~5 颗字里有 1 颗，它的字格框比真实位置偏出 1.5~3.5px，并随播放缓慢漂移 —— 像活字没完全对进格子里。0% 关掉。'),
+          numberRow('slabChance', '字块落版概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时整句先落下一块比句子略大的铅字底板（1.06 倍收到 1 倍），字再压在底板上，等整句落定后底板淡掉。0% 关掉。'),
+          numberRow('eraseChance', '擦除底稿概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时这句退场的那一段时间里，有一道很宽的擦痕从右往左把整句抹过去，先擦过的位置留下几道淡墨痕。0% 关掉。'),
+          numberRow('gapChance', '字缝节拍概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时字与字的缝里有一根很短的竖须，按呼吸节拍一起一伏，像一行字在撑开又被压回去。0% 关掉。'),
+          numberRow('glossChance', '湿墨反光概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时字落定的瞬间，字面上一道细亮痕从上缘滑到下缘，像还没干的墨反了一下光。0% 关掉。'),
+          numberRow('sheenChance', '油墨过光概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时有一道很窄的亮光带从整句后面缓慢扫过，像一个反光。0% 关掉。'),
+          numberRow('trimChance', '裁切线概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中且这一句顶到安全区边界时，边缘会出现印刷裁切线。句子没顶到就不会出现。0% 关掉。'),
+          numberRow('breathChance', '呼吸标尺概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时句子下方有一根标尺，随那一拍的力量轻微伸缩、明暗起伏。0% 关掉。'),
+          numberRow('preGhostChance', '先落影概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时字还没飞到，座位上先有一个极淡的影，字落进去时才实。0% 关掉。'),
+          numberRow('flakeChance', '离场碎屑概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时句子退场时会有细小墨片从字上剥落、往下掉（带重力的那种掉，不是飘）。0% 关掉。'),
+          numberRow('backdropChance', '远景结构概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时画面后方有一层极淡的地平线网格和远处的滚筒轮廓，随句子极慢平移。0% 关掉。'),
+          numberRow('shaftChance', '体积光柱概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时从画外斜切进一道很淡的光柱，慢慢呼吸、轻微游走（在字的后面）。0% 关掉。'),
+          numberRow('dustChance', '场景浮尘概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时整个画面里有一层极淡的浮尘在缓慢上升、左右轻摆（在字的后面）。0% 关掉。'),
+          numberRow('afterglowChance', '重点词余晖概率', 0, 100, 1, v => Math.round(v) + '%', '每句独立抽取；抽中时重点词在闪的那一下会留下色块余晖，比别的字晚一点褪。0% 关掉。'),
           h('div', {class:'ts-hint', text:'几何图形贴着句子边缘走，进度格按逐字演唱填满；每句按「出现概率」独立抽取，不是每句都有。'})),
         h('div', {class:'ts-group'},
           h('div', {class:'ts-group-title', text:'歌词背景'}),

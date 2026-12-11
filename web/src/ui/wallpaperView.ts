@@ -6,6 +6,7 @@
 
 import { host } from '../core/bridge';
 import { BlockEntrance } from './blockEntrance';
+import { registerPage, unregisterPage } from './pageLifecycle';
 import { h, icon, toast } from './dom';
 import { broadcastAppBgMode } from './appBackground';
 import { createSelectControl } from './selectControl';
@@ -210,6 +211,24 @@ export class WallpaperView {
       items: '.wp-card, .wp-current, .wp-toolbar-row, .wp-drawer-section',
       heads: '.wp-toolbar-row',
     });
+    // 页不在台上时，卡片 hover 预览与抽屉里的预览视频都停掉解码与合成；
+    // 回来时只续播「离开前本来在播」的那几个，观感完全一致。
+    registerPage('wallpaper', {
+      onHide: () => {
+        for (const video of Array.from(this.root.querySelectorAll('video'))) {
+          if (video.paused) continue;
+          video.dataset.resumeOnShow = '1';
+          video.pause();
+        }
+      },
+      onShow: () => {
+        for (const video of Array.from(this.root.querySelectorAll('video'))) {
+          if (video.dataset.resumeOnShow !== '1') continue;
+          delete video.dataset.resumeOnShow;
+          void video.play().catch(() => undefined);
+        }
+      },
+    });
   }
 
   /** 页面刚亮出来：收掉可能在跑的出场，再重发一遍逐块入场。 */
@@ -223,6 +242,7 @@ export class WallpaperView {
   }
 
   dispose(): void {
+    unregisterPage('wallpaper');
     this.entrance.dispose();
   }
 
@@ -854,7 +874,7 @@ export class WallpaperView {
   private buildCard(asset: WallpaperAsset): HTMLDivElement {
     const cover = h('div', { class: 'wp-card-cover' });
     if (asset.coverPath && !asset.missing) {
-      const img = h('img', { class: 'wp-card-img', alt: '', loading: 'lazy' }) as HTMLImageElement;
+      const img = h('img', { class: 'wp-card-img', alt: '', loading: 'lazy', decoding: 'async' }) as HTMLImageElement;
       img.src = coverUrl(asset.id, asset.addedAt);
       cover.append(img);
     } else {
@@ -979,6 +999,8 @@ export class WallpaperView {
       const img = document.createElement('img');
       img.className = 'wp-drawer-image';
       img.alt = asset.title || '';
+      // 抽屉滚动时别在主线程上同步解码这张大图：同步 decode 正好落进滚动帧就是一次掉帧。
+      img.decoding = 'async';
       img.src = coverUrl(asset.id, asset.addedAt);
       cover.append(img);
     } else {
@@ -1098,7 +1120,9 @@ export class WallpaperView {
 
     this.drawerBackdrop = backdrop;
     this.drawer = drawer;
-    this.root.append(backdrop, drawer);
+    // 抽屉挂到 body 上：留在页面里的话，页面一旦有 transform/filter 就会成为
+    // 固定定位的包含块，页面盒子一变（滚动、顶栏收缩）抽屉高度就跟着变。
+    document.body.append(backdrop, drawer);
   }
 
 

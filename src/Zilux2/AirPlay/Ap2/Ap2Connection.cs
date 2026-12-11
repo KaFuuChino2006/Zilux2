@@ -223,6 +223,9 @@ internal sealed class Ap2Connection : IDisposable
     /// <summary>UDP port that receives the sender's control packets (from the SETUP response).</summary>
     public int DeviceControlPort { get; private set; }
 
+    /// <summary>SETUP 之后真正生效的接收端延迟（帧）：接收端回执的 latencyMin 优先。</summary>
+    public int NegotiatedLatencyFrames => (int)_latencyFrames;
+
     /// <summary>TCP port of the HAP-encrypted event channel (phase-1 SETUP response).</summary>
     public int DeviceEventPort { get; private set; }
 

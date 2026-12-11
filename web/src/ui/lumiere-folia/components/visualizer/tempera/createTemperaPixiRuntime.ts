@@ -14,6 +14,7 @@ import { impactSpringDamping } from './impactSpeedDamping';
 import { createTemperaOverlapGrid, type TemperaOverlapGrid } from './temperaOverlapGrid';
 import { createTemperaOverlapSheet, type TemperaOverlapSheet } from './temperaOverlapSheet';
 import { createTemperaOverlapWave, type TemperaOverlapWave } from './temperaOverlapWave';
+import { createTemperaOverlapWindowLight, type TemperaOverlapWindowLight } from './temperaOverlapWindowLight';
 import { createTemperaOverlapDebris } from './temperaOverlapDebris';
 import { createTemperaOverlapAmbient } from './temperaOverlapAmbient';
 import { createTemperaOverlapPrintFilters } from './temperaOverlapPrint';
@@ -229,6 +230,13 @@ export class TemperaPixiRuntime {
      * line left it instead of snapping back to centre when the anchor disappears. */
     private followX = 0;
     private followY = 0;
+    // 手动镜头（零散同款）：指针拖动改画面中心，滚轮改远近；松手后自己缓回原点。
+    private manualX = 0;
+    private manualY = 0;
+    private manualZoom = 1;
+    private manualTX = 0;
+    private manualTY = 0;
+    private manualTZ = 1;
     private followZoom = 1;
     /** Standing camera roll: the stage is always unwound so the current line reads upright. */
     private followRotation = 0;
@@ -292,6 +300,7 @@ export class TemperaPixiRuntime {
     private grid: TemperaOverlapGrid | null = null;
     private sheet: TemperaOverlapSheet | null = null;
     private wave: TemperaOverlapWave | null = null;
+    private windowLight: TemperaOverlapWindowLight | null = null;
     private debris: ReturnType<typeof createTemperaOverlapDebris> | null = null;
     private ambient: ReturnType<typeof createTemperaOverlapAmbient> | null = null;
     private debrisLine = '';
@@ -412,6 +421,9 @@ export class TemperaPixiRuntime {
             );
             app.stage.addChildAt(runtime.sheet.container, 1);
             runtime.wave = createTemperaOverlapWave(pixi, width, height, options.theme.accentColor);
+            // 窗外光影：挂在 stage 上（不跟镜头），在 overlay 之下、字之上。
+            runtime.windowLight = createTemperaOverlapWindowLight(pixi, width, height);
+            app.stage.addChildAt(runtime.windowLight.container, 3);
             app.stage.addChild(runtime.wave.container);
         }
         if (options.lyricsOnly && options.glyphsOnly) {
@@ -560,6 +572,7 @@ export class TemperaPixiRuntime {
         this.ambient?.resize(width, height);
         this.sheet?.resize(width, height);
         this.wave?.resize(width, height);
+        this.windowLight?.resize(width, height);
         if (this.letterboxLayer) {
             this.letterboxLayer.filterArea = new this.pixi.Rectangle(0, 0, width, height);
             this.updateLetterbox(width, height);
@@ -1385,13 +1398,20 @@ export class TemperaPixiRuntime {
             const dollyZoom = glyphFollow
                 ? this.followZoom
                 : this.followZoom * (1 + 0.04 * fx.settle * settleWave);
-            const zoomed = dollyZoom;
+            // 手动镜头：目标值由指针/滚轮写，这里按时间常数逼近。松手后目标归零，
+            // 用更长的时间常数滑回去，避免手指一抬画面就弹回。
+            const manualTau = (this.manualTX === 0 && this.manualTY === 0 && this.manualTZ === 1) ? 0.55 : 0.09;
+            const manualEase = 1 - Math.exp(-Math.max(0, dt) / manualTau);
+            this.manualX += (this.manualTX - this.manualX) * manualEase;
+            this.manualY += (this.manualTY - this.manualY) * manualEase;
+            this.manualZoom += (this.manualTZ - this.manualZoom) * manualEase;
+            const zoomed = dollyZoom * this.manualZoom;
             const roll = this.followRotation + handheldRoll;
             const shakeRoll = roll + impactRoll;
             const rollCos = Math.cos(shakeRoll);
             const rollSin = Math.sin(shakeRoll);
-            const panX = this.followX * zoomed + impactKickX;
-            const panY = this.followY * zoomed + impactKickY;
+            const panX = this.followX * zoomed + impactKickX + this.manualX;
+            const panY = this.followY * zoomed + impactKickY + this.manualY;
             this.sceneContainer.pivot.set(width / 2, height / 2);
             this.sceneContainer.rotation = shakeRoll;
             this.sceneContainer.position.set(
@@ -1512,6 +1532,17 @@ export class TemperaPixiRuntime {
                     : 0;
                 this.wave.update({time, energy: Math.min(1, landings / 6)}, dt);
             }
+            if (this.windowLight) {
+                const landingCount = current
+                    ? current.glyphs.filter(glyph => {
+                        const age = time - glyph.motion.startTime;
+                        return age >= 0 && age < 1;
+                    }).length
+                    : 0;
+                this.windowLight.update({
+                    time, energy: Math.min(1, landingCount / 6), roll: this.followRotation, width, height,
+                }, dt);
+            }
         }
         if (!wipeDrawn) this.overlay.drawWipe(0, 0, width, height, '#000000');
         this.creditsLayer.applyFrame(creditsFrame, hasCredits, time, finalParagraph?.endTime, width, height);
@@ -1547,6 +1578,13 @@ export class TemperaPixiRuntime {
     }
 
     /** 文闪切到 graphic 档时关掉镜头跟随，切回横/竖排时再打开；不重建运行时。 */
+    /** 外部（舞台指针）写入的手动镜头偏移：像素，按画面中心为原点；zoom 为倍数。 */
+    setManualCamera(x: number, y: number, zoom: number) {
+        this.manualTX = x;
+        this.manualTY = y;
+        this.manualTZ = Math.max(0.45, Math.min(4, zoom));
+    }
+
     setCameraFollow(enabled: boolean) {
         this.options.cameraFollow = enabled;
         if (enabled) return;
@@ -1757,6 +1795,8 @@ export class TemperaPixiRuntime {
         this.printFilters = [];
         this.debris?.destroy();
         this.debris = null;
+        this.windowLight?.destroy();
+        this.windowLight = null;
         this.ambient?.destroy();
         this.ambient = null;
         this.cancelPendingScene();

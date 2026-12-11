@@ -110,7 +110,7 @@ const FONT_FAMILIES: Record<RoomStyleSettings['fontFamily'], string> = {
   system: FONT_STACK,
 };
 /** 全局歌词字体（若有）优先于房间自带的字体族。 */
-const fontStackOf = (family: RoomStyleSettings['fontFamily'], text?: string): string => lyricFontStack(FONT_FAMILIES[family], text);
+const fontStackOf = (family: RoomStyleSettings['fontFamily'], text?: string): string => lyricFontStack(FONT_FAMILIES[family], text, 'room');
 
 /** `#rrggbb` → 三个通道；非法值回落到薄荷绿。 */
 function hexChannels(hex: string): [number, number, number] {

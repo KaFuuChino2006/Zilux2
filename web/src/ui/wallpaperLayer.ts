@@ -94,10 +94,8 @@ export class WallpaperLayer {
 
     startBeatClock();
     onBeat((event) => {
-      // 「界面辉光」关掉时不再做节拍脉冲：整层与界面跟着鼓点缩放，在亮色壁纸上
-      // 就是一片来回明暗的光晕，看着像「固定闪烁的辉光」。
-      if (!getSettings().appearance.glow) return;
-      // 与歌词画布/舞台光一致：关掉「音频反应」就停在静态值，不再跟拍。
+      // 「界面辉光」不再管节拍微动：这个开关只负责界面氛围光，
+      // 壁纸与封面是否跟拍仍由「音频反应」单独控制。
       if (!getSettings().playback.audioReactive) return;
       const amount = (this.lastLayer?.beatStrength ?? 50) / 100;
       if (amount <= 0) return;

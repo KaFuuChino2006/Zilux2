@@ -297,6 +297,9 @@
   height: 14px;
 }
 
+.mixhud-model-bar { margin-bottom: 8px; }
+.mixhud-model-bar[hidden] { display: none; }
+
 .mixhud-bar-label {
   flex: none;
   width: 60px;

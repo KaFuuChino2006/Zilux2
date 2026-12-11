@@ -245,6 +245,8 @@
   border-radius: 18px;
 }
 .home-host .home .daily-cover:not(.daily-cover-0):not(.is-ghost) { display: none; }
+/* 「我喜欢的音乐」保留叠放封面：只藏不属于收藏卡的层叠，收藏卡照常展开/悬停。 */
+.home-host .home .home-collections > .home-liked .daily-cover:not(.daily-cover-0):not(.is-ghost) { display: block; }
 .home-host .home .daily-cover-0 {
   border-radius: 13px;
   box-shadow: 0 3px 9px #24413925;
@@ -293,7 +295,8 @@
   width: clamp(76px, 6.1vw, 104px);
   height: auto;
   aspect-ratio: 1;
-  margin: 0;
+  /* 给向右展开的叠放封面留位置，文字列不会被封面压住。 */
+  margin: 0 28px 0 0;
 }
 .home-host .home .home-row .home-recent .recent-strip {
   height: 160px;

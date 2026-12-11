@@ -146,6 +146,138 @@ export interface OverlapSettings {
   showSilhouette: boolean;
   showCrease: boolean;
   showWave: boolean;
+  /** 整屏一层缓慢移动的窗外光影（multiply，压整页含字）。 */
+  showWindowLight: boolean;
+  /** 窗影浓度、漂移速度、暗带条数。 */
+  windowLightAlpha: number;
+  windowLightSpeed: number;
+  windowLightBands: number;
+  /** 窗光的另一半：被照亮的地方一道极淡的加光池。 */
+  showLightPool: boolean;
+  lightPoolAlpha: number;
+  /** 光柱里的浮尘：只在自己被照亮的那一片里显形。 */
+  showLightDust: boolean;
+  lightDust: number;
+  dustAlpha: number;
+  /** 空气扰动：光池边界与尘埃被热气流推歪的幅度。 */
+  airWarp: number;
+  /** 纸的受光变化：被光照到的那片纸本身偏暖，不是加一层光。 */
+  paperWarmth: number;
+  /** 尘落在纸上的印子：每次尘飘出画面，有多大概率留下一点。 */
+  settleChance: number;
+  /** 纸纹受光：光池里透出纸纤维的明暗纹理。 */
+  fiberTex: number;
+  /** 窗框投影：暗带升级成一扇窗的框与棂，而不是几条直条。 */
+  showWindowFrame: boolean;
+  /** 云影：整块光在几十秒里变亮变暗（云过太阳），阴影跟着变软变硬。 */
+  weatherDepth: number;
+  weatherPeriod: number;
+  /** 边缘色散：光斑边缘一圈暖橙、一圈冷青，像真实玻璃边的散色。 */
+  edgeDispersion: number;
+  /** 尘的投影：光里的颗粒会挡光，在它下方留一道极淡的影。 */
+  dustOcclude: number;
+  /** 落纸压实：尘落地先摊成一圈湿晕，再收成实点。 */
+  settleWet: number;
+  /** 尘的拖影：移动中的尘在光里留下极淡的尾迹，让速度看得见。 */
+  moteStreak: number;
+  /** 窗外树影：枝叶的轮廓在墙上极淡地摇，光里有第二个证据。 */
+  foliage: number;
+  /** 受光处的胶片颗粒：只出现在亮部，暗部干净。 */
+  litGrain: number;
+  /** 空气涡流：光池里的尘绕着光心打旋，而不是只上下飘。 */
+  eddy: number;
+  /** 窗框厚度：棂条边缘漏出的一线亮，木框才不像剪纸。 */
+  frameEdge: number;
+  /** 墙面质感：大块极淡的深浅斑，纸/墙面上才有的不均匀。 */
+  wallTex: number;
+  /** 天光：窗外上方更亮，从画面顶往下衰减的一层冷光。 */
+  skyLight: number;
+  /** 页缝：两页叠印的接缝，一道极缓巡逻的软影 + 一线亮。 */
+  seam: number;
+  /** 光残影：光池移动后留下几层极淡的旧位置，像长时间曝光。 */
+  lightTrail: number;
+  /** 二次光：对面窗户反射回来的另一块更小更冷的光斑。 */
+  secondLight: number;
+  /** 云缝光闪：几十秒一次的短促亮起，给长播放一个可以等的事件。 */
+  flashChance: number;
+  /** 色温漂移：几分钟的尺度上，画面在晨光的暖与正午的中性之间来回。 */
+  colorDrift: number;
+  /** 卷角：右下角翘起的一角纸，露出背面与影子。 */
+  cornerCurl: number;
+  /** 玻璃反光：窗玻璃上极淡的室内倒影（一盏灯、一个模糊的轮廓）。 */
+  glassReflect: number;
+  /** 窗台：画面下方一条水平台面，给整幅画一个落脚的深度。 */
+  sill: number;
+  /** 前景总控：窗帘/窗框/窗台/页缝/卷角 的统一浓度。 */
+  foregroundGain: number;
+  /** 句呼吸：唱句时光池变大变亮、间奏收拢，光跟着人声呼吸。 */
+  lineBreath: number;
+  /** 句尾收光：一句唱完的瞬间，光轻轻暗一下再回来。 */
+  lineDip: number;
+  /** 间奏空场：长时间没人唱时，房间松下来——尘落得更慢、光更平、扰动更小。 */
+  restCalm: number;
+  /** 胶片划痕：偶尔一道细亮线划过画面（旧胶片放映时的划伤）。 */
+  filmScratch: number;
+  /** 有人走过：极偶发，一个人影从窗前走过，挡住光一两秒。 */
+  bystander: number;
+  /** 玻璃上的水汽：窗玻璃挂着一层薄雾，水珠慢慢往下滑。 */
+  rainGlass: number;
+  /** 片门抖动：老放映机每一格停不稳，偶尔整体跳一下。 */
+  frameWeave: number;
+  /** 落叶：偶尔一片叶子从窗口飘进来，落在窗台上停一会儿。 */
+  leafFall: number;
+  /** 台面旧划痕：刻痕本身几乎看不见，光扫过时有一道高光顺痕滑过。 */
+  sillScratch: number;
+  /** 背面透印：纸背还有一页旧稿，光强时能看见它的行线。 */
+  showThrough: number;
+  /** 纸张起拱：吸水后纸边沿纤维起伏，光扫过时一明一暗。 */
+  cockling: number;
+  /** 飞蛾：一只小虫绕着光池打转，偶尔扑一下。 */
+  moth: number;
+  /** 焦散：光池里浮动的细亮弧线，像水波把光聚成的花纹。 */
+  caustics: number;
+  /** 清空：极偶尔，所有装饰一起退到很弱，只留窗框的影子和纸。 */
+  clearMoment: number;
+  /** 纸边：画面上下是这张纸的毛边，纸比画面大。 */
+  deckle: number;
+  /** 压边：纸的毛边被窗框的影子压住，两个空间真正贴合。 */
+  edgeBind: number;
+  /** 老化：听得越久，纸色越偏暖旧（十分钟到顶，之后不再变）。 */
+  aging: number;
+  /** 窗外的雨：细斜线快速落下，比室内的一切都快。 */
+  rainOutside: number;
+  /** 窗台上的杯子：一只杯子留在那儿，光穿过它落下一道亮痕。 */
+  cup: number;
+  /** 镜头光晕：最亮的光池穿过画面中轴时，拖出一道横光与几颗鬼影。 */
+  flare: number;
+  /** 起句涟漪：每一句开口时，光池里荡开一圈极淡的环。 */
+  lineRing: number;
+  /** 光柱：从窗口斜插进屋的一束光，能看到它的边。 */
+  beam: number;
+  /** 柱中尘：光柱里那一段的尘会亮起来，柱子因而有体积。 */
+  beamDust: number;
+  /** 光柱分股：光被窗棂切成三股，间隔随窗框宽度变化。 */
+  beamSplit: number;
+  /** 杯里的水：杯中有半杯水，水面轻微晃动，杯底一道亮弧。 */
+  cupWater: number;
+  /** 旧墨渍：纸角有几块很淡的旧墨，边缘还在极慢地洇。 */
+  inkStain: number;
+  /** 热气：杯口升起的一缕热气，极淡，向上散开。 */
+  steam: number;
+  /** 主光：整张纸被一盏左上方的灯照着，明暗随窗影一起缓慢移动。 */
+  keyLight: number;
+  /** 呼吸缩放：整层极慢地放大缩小，像有人拿着机器，而不是一张静止的图。 */
+  lensBreath: number;
+  /** 窗上的胶带纸：玻璃上贴着一小块纸，边上有一条胶带。 */
+  tapedNote: number;
+  /** 纸厚：纸边的侧面 —— 外侧一道极窄的暗，内侧一道亮，纸因此有 0.3mm 的厚度。 */
+  paperEdge: number;
+  /** 叶影：窗外有树叶，影子在纸面上随风轻轻晃。 */
+  leafShadow: number;
+  /** 唱句微抖：唱起来的时候整层有一点点位移，像机器在跟着声音共振。 */
+  singShake: number;
+  /** 近景浮尘：镜头前一两粒极近的浮尘，化成一团大而淡的光斑。 */
+  foreBokeh: number;
   /** 第一句唱词前与全曲唱完后各显示一次歌名卡（只显示歌名，不带词曲署名）。 */
   titleCard: boolean;
   /** 镜头运动时散落的墨尘/墨溅/字屑。 */
@@ -251,6 +383,75 @@ export const OVERLAP_DEFAULTS: OverlapSettings = {
   showSilhouette: true,
   showCrease: true,
   showWave: true,
+  showWindowLight: true,
+  windowLightAlpha: 0.16,
+  windowLightSpeed: 0.35,
+  windowLightBands: 4,
+  showLightPool: true,
+  lightPoolAlpha: 0.07,
+  showLightDust: true,
+  lightDust: 64,
+  dustAlpha: 0.13,
+  airWarp: 0.35,
+  paperWarmth: 0.22,
+  settleChance: 0.3,
+  fiberTex: 0.5,
+  showWindowFrame: true,
+  weatherDepth: 0.45,
+  weatherPeriod: 70,
+  edgeDispersion: 0.4,
+  dustOcclude: 0.4,
+  settleWet: 0.5,
+  moteStreak: 0.45,
+  foliage: 0.35,
+  litGrain: 0.35,
+  eddy: 0.4,
+  frameEdge: 0.4,
+  wallTex: 0.35,
+  skyLight: 0.35,
+  seam: 0.4,
+  lightTrail: 0.4,
+  secondLight: 0.4,
+  flashChance: 0.45,
+  colorDrift: 0.4,
+  cornerCurl: 0.35,
+  glassReflect: 0.3,
+  sill: 0.3,
+  foregroundGain: 1,
+  lineBreath: 0.45,
+  lineDip: 0.4,
+  restCalm: 0.45,
+  filmScratch: 0.3,
+  bystander: 0.3,
+  rainGlass: 0.25,
+  frameWeave: 0.3,
+  leafFall: 0.3,
+  sillScratch: 0.3,
+  showThrough: 0.26,
+  cockling: 0.3,
+  moth: 0.25,
+  caustics: 0.3,
+  clearMoment: 0.25,
+  deckle: 0.3,
+  edgeBind: 0.3,
+  aging: 0.3,
+  rainOutside: 0.22,
+  cup: 0.3,
+  flare: 0.2,
+  lineRing: 0.35,
+  beam: 0.3,
+  beamDust: 0.45,
+  beamSplit: 0.5,
+  cupWater: 0.4,
+  inkStain: 0.25,
+  steam: 0.3,
+  keyLight: 0.35,
+  lensBreath: 0.35,
+  tapedNote: 0.22,
+  paperEdge: 0.4,
+  leafShadow: 0.3,
+  singShake: 0.28,
+  foreBokeh: 0.22,
   titleCard: true,
   showDebris: true,
   showAmbient: true,
@@ -278,7 +479,8 @@ export type OverlapRangeKey =
   | 'cameraOverlap' | 'panSoft' | 'zoomSoft' | 'rollSoft'
   | 'turnChance' | 'turnMinDeg' | 'turnMaxDeg'
   | 'scatter' | 'ghostDrift' | 'holdFade' | 'ghostBlur' | 'exitSeconds' | 'trailInk'
-  | 'paper' | 'ink' | 'accent' | 'followCover' | 'splitLyrics' | 'sizeScale' | 'lyricTint' | 'keywordGlow' | 'fontWeight' | 'glyphMotion' | 'glyphSettleStretch' | 'intensity' | 'followGain' | 'zoomRest' | 'zoomSwell' | 'zoomRelax' | 'panSoft' | 'zoomSoft' | 'rollSoft' | 'turnChance' | 'turnMinDeg' | 'turnMaxDeg' | 'scatter' | 'ghostDrift' | 'holdFade' | 'ghostBlur' | 'exitSeconds' | 'trailInk' | 'trailChance' | 'bracketChance' | 'bracketCrossChance' | 'mouldChance' | 'fieldChance' | 'fieldStrength' | 'fieldSpeed' | 'fieldLength' | 'shakeChance' | 'shakePx' | 'shakeElastic' | 'shakeX' | 'shakeY' | 'shakeDepth' | 'shakeZ' | 'shakeDamping' | 'shakeSpeedDamp' | 'shakeSpeedFrom' | 'shakeRollDeg' | 'shakeAttack' | 'shakeSwing' | 'shakeAt' | 'sealChance' | 'breakChance' | 'underlineChance' | 'arcChance' | 'silhouetteChance' | 'creaseChance' | 'specks' | 'maskChance' | 'gridParallax' | 'gridLens' | 'waveGain' | 'decorAlpha' | 'stagger' | 'showBracket' | 'showSeal' | 'showField' | 'showProgressArc' | 'showMould' | 'showBreak' | 'showArc' | 'showTrail' | 'showHud' | 'rackFocus' | 'dollySplit' | 'handheld' | 'panStreak' | 'settle' | 'lensDistortion' | 'rgbShift' | 'grain' | 'contrast' | 'vignette' | 'showMask' | 'showGrid' | 'showUnderline' | 'showSilhouette' | 'showCrease' | 'showWave' | 'showDebris' | 'showAmbient' | 'ambientRate' | 'dustGain' | 'splashGain' | 'shardGain';
+  | 'paper' | 'ink' | 'accent' | 'followCover' | 'splitLyrics' | 'sizeScale' | 'lyricTint' | 'keywordGlow' | 'fontWeight' | 'glyphMotion' | 'glyphSettleStretch' | 'intensity' | 'followGain' | 'zoomRest' | 'zoomSwell' | 'zoomRelax' | 'panSoft' | 'zoomSoft' | 'rollSoft' | 'turnChance' | 'turnMinDeg' | 'turnMaxDeg' | 'scatter' | 'ghostDrift' | 'holdFade' | 'ghostBlur' | 'exitSeconds' | 'trailInk' | 'trailChance' | 'bracketChance' | 'bracketCrossChance' | 'mouldChance' | 'fieldChance' | 'fieldStrength' | 'fieldSpeed' | 'fieldLength' | 'shakeChance' | 'shakePx' | 'shakeElastic' | 'shakeX' | 'shakeY' | 'shakeDepth' | 'shakeZ' | 'shakeDamping' | 'shakeSpeedDamp' | 'shakeSpeedFrom' | 'shakeRollDeg' | 'shakeAttack' | 'shakeSwing' | 'shakeAt' | 'sealChance' | 'breakChance' | 'underlineChance' | 'arcChance' | 'silhouetteChance' | 'creaseChance' | 'specks' | 'maskChance' | 'gridParallax' | 'gridLens' | 'waveGain' | 'decorAlpha' | 'stagger' | 'showBracket' | 'showSeal' | 'showField' | 'showProgressArc' | 'showMould' | 'showBreak' | 'showArc' | 'showTrail' | 'showHud' | 'rackFocus' | 'dollySplit' | 'handheld' | 'panStreak' | 'settle' | 'lensDistortion' | 'rgbShift' | 'grain' | 'contrast' | 'vignette' | 'showMask' | 'showGrid' | 'showUnderline' | 'showSilhouette' | 'showCrease' | 'showWave' | 'showDebris' | 'showAmbient' | 'ambientRate' | 'dustGain' | 'splashGain' | 'shardGain'
+  | 'windowLightAlpha' | 'windowLightSpeed' | 'windowLightBands' | 'lightPoolAlpha' | 'lightDust' | 'dustAlpha' | 'airWarp' | 'paperWarmth' | 'settleChance' | 'fiberTex' | 'weatherDepth' | 'weatherPeriod' | 'edgeDispersion' | 'dustOcclude' | 'settleWet' | 'moteStreak' | 'foliage' | 'litGrain' | 'eddy' | 'frameEdge' | 'wallTex' | 'skyLight' | 'seam' | 'lightTrail' | 'secondLight' | 'flashChance' | 'colorDrift' | 'cornerCurl' | 'glassReflect' | 'sill' | 'foregroundGain' | 'lineBreath' | 'lineDip' | 'restCalm' | 'filmScratch' | 'bystander' | 'rainGlass' | 'frameWeave' | 'leafFall' | 'sillScratch' | 'showThrough' | 'cockling' | 'moth' | 'caustics' | 'clearMoment' | 'deckle' | 'edgeBind' | 'aging' | 'rainOutside' | 'cup' | 'flare' | 'lineRing' | 'beam' | 'beamDust' | 'beamSplit' | 'cupWater' | 'inkStain' | 'steam' | 'keyLight' | 'lensBreath' | 'tapedNote' | 'paperEdge' | 'leafShadow' | 'singShake' | 'foreBokeh';
 
 /** [key, label, min, max, step, category, hint] */
 export const OVERLAP_RANGES: [OverlapRangeKey, string, number, number, number, string, string][] = [
@@ -350,6 +552,71 @@ export const OVERLAP_RANGES: [OverlapRangeKey, string, number, number, number, s
   ['splashGain', '墨溅', 0, 2, 0.05, '装饰', '撞击时甩出的墨点量，0 关闭'],
   ['shardGain', '字屑', 0, 2, 0.05, '装饰', '换句时旧句位置崩下的碎块量，0 关闭'],
   ['waveGain', '声纹幅度', 0, 1.5, 0.05, '装饰', '底部声纹波带随唱字密度起伏的高度'],
+  ['windowLightAlpha', '窗光浓度', 0, 0.5, 0.01, '装饰', '整屏那一层窗棂阴影的浓度；0 等于关掉。它压的是整页（包括字），像光被挡住一样变暗'],
+  ['windowLightSpeed', '窗光速度', 0.05, 1, 0.01, '装饰', '光带横穿画面的快慢；很慢，几十秒走一圈'],
+  ['foreBokeh', '近景浮尘', 0, 1, 0.02, '光学', '镜头前一粒极近的尘，化成一团大而淡的光斑；它飘得很慢，比画面里任何东西都大'],
+  ['singShake', '唱句微抖', 0, 1, 0.02, '节奏', '唱起来的时候整层有不到 1px 的位移，像机器在跟着声音共振；安静时完全不动'],
+  ['leafShadow', '窗外叶影', 0, 1, 0.02, '光学', '窗外有树：叶影落在纸面上，随风轻轻晃；这是「外面还活着」的第二个证据'],
+  ['paperEdge', '纸的厚度', 0, 1, 0.02, '纸面', '纸边外侧一道极窄的暗、内侧一道亮：这张纸不是零厚度的面，它有 0.3mm 的边'],
+  ['tapedNote', '窗上的纸', 0, 1, 0.02, '空间', '玻璃上贴着一小块纸，斜着，边缘有一条胶带；不是每首歌都会注意到它'],
+  ['lensBreath', '镜头呼吸', 0, 1, 0.02, '光学', '整层极慢地放大缩小（0.4%），周期 40 秒；画面因此像被一台机器拍着，而不是一张静止的图'],
+  ['keyLight', '主光', 0, 1, 0.02, '光学', '整张纸被左上方的一盏灯照着：左上亮、右下暗，这层明暗跟着窗影一起缓慢移动'],
+  ['steam', '热气', 0, 1, 0.02, '空间', '杯口升起一缕热气，向上散开变淡；杯里有热水，所以杯子是「刚用过」的'],
+  ['inkStain', '旧墨渍', 0, 1, 0.02, '纸面', '纸上几块很淡的旧墨，边缘在极慢地洇开；像这张纸之前写过别的东西'],
+  ['cupWater', '杯里的水', 0, 1, 0.02, '空间', '杯中有半杯水：水面一直轻轻晃，杯底有一道被水聚起来的亮弧'],
+  ['beamSplit', '光柱分股', 0, 1, 0.02, '光学', '光被窗棂切成三股；调到 0 是一整束，调大股与股之间的暗缝更宽'],
+  ['beamDust', '柱中尘', 0, 1, 0.02, '光学', '落在光柱里的尘会明显亮起来；柱子因此有了体积，不再是一块半透明色块'],
+  ['beam', '光柱', 0, 1, 0.02, '光学', '一束光从窗口斜插进来，能看见它的边；尘在柱里会更亮'],
+  ['lineRing', '起句涟漪', 0, 1, 0.02, '节奏', '每一句开口的瞬间，最亮的光池里荡开一圈极淡的环，1.6 秒消失'],
+  ['flare', '镜头光晕', 0, 1, 0.02, '光学', '最亮的光池经过画面中轴时，拖出一道横光，轴上还有几颗对称的小鬼影'],
+  ['cup', '窗台上的杯子', 0, 1, 0.02, '空间', '一只杯子留在窗台上，投下一道影；光穿过杯壁在台面上落一小块亮'],
+  ['rainOutside', '窗外的雨', 0, 1, 0.02, '空间', '窗外在下雨：细斜线快速落下，比室内所有东西都快，空间因此有内外之分'],
+  ['aging', '纸的老化', 0, 1, 0.02, '纸面', '听得越久，纸色越偏暖旧；十分钟到顶，之后不再变，像这张纸本来就旧'],
+  ['edgeBind', '压边', 0, 1, 0.02, '空间', '纸的毛边被窗框的影子压住，纸是垫在窗户下面的，不是浮在上面'],
+  ['deckle', '纸边毛边', 0, 1, 0.02, '空间', '画面上下是这张纸的毛边；纸比画面更大，我们只看到中间一段'],
+  ['clearMoment', '清空', 0, 1, 0.02, '节奏', '一分半到三分半一次：所有装饰退到很弱，只留窗框影子和纸，四五秒后再回来'],
+  ['caustics', '焦散纹', 0, 1, 0.02, '光学', '光池里浮着几道细亮弧，像水波聚光的花纹；它们一直在缓慢变形'],
+  ['showThrough', '背面透印', 0, 1, 0.02, '光学', '纸背还压着一页旧稿：光强时它的行线与页边透过来，只在亮处出现'],
+  ['cockling', '纸张起拱', 0, 1, 0.02, '纸张', '纸吸水后沿纤维起伏，光扫过时坡面一亮一暗；最靠近纸边的那几道最明显'],
+  ['sillScratch', '台面划痕', 0, 1, 0.02, '空间', '窗台上三道旧刻痕；平时看不见，光池扫过时有一道高光顺着痕滑过去'],
+  ['moth', '飞蛾', 0, 1, 0.02, '空间', '一只小虫绕着最亮的那片光打转，翅膀扑得很快，位置有点乱'],
+  ['leafFall', '落叶', 0, 1, 0.02, '空间', '偶尔一片叶子从窗口飘进来，打着转落在窗台上，停一会儿再淡掉'],
+  ['frameWeave', '片门抖动', 0, 1, 0.02, '光学', '老放映机每一格停不稳，偶尔整体上下跳一下，0.3 秒就回正'],
+  ['rainGlass', '玻璃水汽', 0, 1, 0.02, '空间', '窗玻璃上一层薄雾，水珠一颗颗慢慢往下滑，把光揉开'],
+  ['bystander', '有人走过', 0, 1, 0.02, '节奏', '几十秒一次，一个人影从窗前走过去，光被挡住一两秒'],
+  ['filmScratch', '胶片划痕', 0, 1, 0.02, '光学', '偶尔一道细亮线划过画面，像旧胶片放映时的划伤'],
+  ['restCalm', '间奏空场', 0, 1, 0.02, '节奏', '两句之间空得久，房间就松下来：尘落慢、光变平、空气几乎不动'],
+  ['lineDip', '句尾收光', 0, 1, 0.02, '节奏', '一句唱完的瞬间，光轻轻暗一下再回来；画面因此跟着句子换气'],
+  ['lineBreath', '句呼吸', 0, 1, 0.02, '节奏', '唱句时光池撑开、间奏收拢；光跟着人声呼吸，而不是一直在匀速流动'],
+  ['foregroundGain', '前景总控', 0, 2, 0.05, '装饰', '窗帘/窗框/窗台/页缝/卷角 的统一浓度；一条滑杆调整个前景，免得互相打架'],
+  ['sill', '窗台', 0, 1, 0.02, '装饰', '下方一条水平台面加木纹；画面因此有一块能落东西的深度'],
+  ['glassReflect', '玻璃反光', 0, 1, 0.02, '装饰', '玻璃上极淡的室内倒影：一盏灯、一个认不出的轮廓；窗同时是内外两个方向'],
+  ['cornerCurl', '卷角', 0, 1, 0.02, '装饰', '右下角翘起的一角纸：露出背面与影子，纸就有了实体边缘'],
+  ['colorDrift', '色温漂移', 0, 1, 0.02, '装饰', '几分钟的尺度上在暖光与中性之间来回；长播看不出循环，但有季节感'],
+  ['flashChance', '云缝光闪', 0, 1, 0.02, '装饰', '几十秒一次的短促亮起：0.4 秒起、1.6 秒落；长播放里有一个可以等的东西'],
+  ['secondLight', '二次光', 0, 1, 0.02, '装饰', '对面窗户反射回来的第二块光斑：更小更冷、走自己的相位，画面有了第二个空间'],
+  ['lightTrail', '光残影', 0, 1, 0.02, '装饰', '光池移动后留下的旧位置残影，像长曝光；画面因此有了“刚才”'],
+  ['seam', '页缝叠印', 0, 1, 0.02, '装饰', '两页叠在一起的接缝：一道缓慢巡移的软影加一线亮，画面因此像“两页重合”'],
+  ['skyLight', '天光', 0, 1, 0.02, '装饰', '窗外上方更亮：从画面顶端往下衰减的一层冷光，给光一个方位'],
+  ['wallTex', '墙面质感', 0, 1, 0.02, '装饰', '大块极淡的深浅斑；没有它，墙是一块纯色玻璃'],
+  ['frameEdge', '窗框厚度', 0, 1, 0.02, '装饰', '棂条边缘漏的一线亮；有它木框才有厚度，不是剪影'],
+  ['eddy', '空气涡流', 0, 1, 0.02, '装饰', '光池里的尘绕着光心慢慢打旋；有涡流，空气才是流动的'],
+  ['litGrain', '受光颗粒', 0, 1, 0.02, '装饰', '胶片颗粒只出现在亮部，暗部保持干净；这是“被拍下来”的味道'],
+  ['foliage', '窗外树影', 0, 1, 0.02, '装饰', '枝叶在墙上的淡影，随风慢慢摇；给光一个“从户外进来”的第二个证据'],
+  ['moteStreak', '尘的拖影', 0, 1, 0.02, '装饰', '移动中的尘留下的极淡尾迹；让漂移的速度看得出来，不是一堆静止的白点'],
+  ['settleWet', '落纸压实', 0, 1, 0.02, '装饰', '尘落地时先摊一圈湿晕再收成实点；越大越像墨落在纸上'],
+  ['dustOcclude', '尘的投影', 0, 1, 0.02, '装饰', '光里的颗粒挡光，在下方留一道极淡的影；有了它空气才有厚度'],
+  ['edgeDispersion', '边缘色散', 0, 1, 0.02, '装饰', '光斑边缘的暖橙与冷青各一圈；真实玻璃/镜头边会散色，纸上的光也该有一点'],
+  ['weatherDepth', '云影深浅', 0, 1, 0.02, '装饰', '光被云挡住的幅度；越大越像有云在走，0 恒亮'],
+  ['weatherPeriod', '云影周期', 20, 200, 5, '装饰', '一朵云走过要多久，单位秒；越长越安静'],
+  ['fiberTex', '纸纹受光', 0, 1, 0.02, '装饰', '光池里透出纸纤维的横向明暗纹理，像光斜着擦过纸面；0 关闭'],
+  ['settleChance', '尘埃落纸', 0, 1, 0.02, '装饰', '浮尘飘出画面时留下一点极淡的印子，几秒后散掉；0 关闭'],
+  ['paperWarmth', '纸的受光', 0, 0.5, 0.02, '装饰', '光池经过的那片纸本身偏暖（乘色），像纸纤维被照透；0 关闭'],
+  ['airWarp', '空气扰动', 0, 1, 0.02, '装饰', '光池边界像热空气一样低频起伏、浮尘被气流推着走；0 完全静止'],
+  ['lightDust', '浮尘数量', 0, 160, 1, '装饰', '光柱里浮着的尘，0 关闭；只在光池附近显形'],
+  ['dustAlpha', '浮尘亮度', 0, 0.4, 0.01, '装饰', '浮尘的浓度；太亮会变成星点，压到 0.1 左右才像尘'],
+  ['lightPoolAlpha', '光池浓度', 0, 0.2, 0.005, '装饰', '暗带之间那道极淡的加光（add 混合）；只在「窗外光影」开着时有意义'],
+  ['windowLightBands', '窗光条数', 1, 7, 1, '装饰', '暗带的条数，越多越像密一点的窗棂'],
   ['decorAlpha', '装饰浓度', 0, 1, 0.02, '装饰', '轨迹、括号、弧线、刻度尺的总浓度'],
   ['rackFocus', '对焦拉扯', 0, 2.4, 0.05, '镜头', '换句时旧句多糊一点、新句收清，像镜头在换焦'],
   ['dollySplit', '景深分层', 0, 1, 0.05, '镜头', '推近时背景只跟一部分，主歌词跟满，形成前后景'],
@@ -363,7 +630,7 @@ export const OVERLAP_RANGES: [OverlapRangeKey, string, number, number, number, s
   ['vignette', '暗角', 0, 2, 0.05, '印刷与画质', '四角压暗，让字更聚光'],
 ];
 
-export type OverlapSwitchKey = 'titleCard' | 'followCover' | 'splitLyrics' | 'showBracket' | 'showArc' | 'showTrail' | 'showHud' | 'showMask' | 'showGrid' | 'showUnderline' | 'showSilhouette' | 'showCrease' | 'showWave' | 'showDebris' | 'showMould' | 'showBreak' | 'showSeal' | 'showField' | 'showProgressArc' | 'showLyricMarks';
+export type OverlapSwitchKey = 'showWindowFrame' | 'showLightDust' | 'showWindowLight' | 'titleCard' | 'followCover' | 'splitLyrics' | 'showBracket' | 'showArc' | 'showTrail' | 'showHud' | 'showMask' | 'showGrid' | 'showUnderline' | 'showSilhouette' | 'showCrease' | 'showWave' | 'showDebris' | 'showMould' | 'showBreak' | 'showSeal' | 'showField' | 'showProgressArc' | 'showLyricMarks';
 
 /** [key, label, category, hint] */
 export const OVERLAP_SWITCHES: [OverlapSwitchKey, string, string, string][] = [
@@ -384,6 +651,9 @@ export const OVERLAP_SWITCHES: [OverlapSwitchKey, string, string, string][] = [
   ['showUnderline', '句下横线', '装饰', '随歌词从左写到右的一条细线，唱完渐隐'],
   ['showSilhouette', '远景剪影', '装饰', '当前句放大数倍的巨大剪影，作为最远的一层随镜头慢移'],
   ['showCrease', '折痕翻页', '装饰', '每换一段在纸面上多一道极淡的折痕，然后慢慢淡掉'],
+  ['showWindowFrame', '窗框投影', '装饰', '把几条直条暗带换成一扇窗的框与窗棂：有透视、有半影，像真的窗外有窗'],
+  ['showLightDust', '浮尘', '装饰', '光柱里缓慢上浮的微粒：越靠近光池越清楚，落在暗处几乎看不见'],
+  ['showWindowLight', '窗外光影', '装饰', '整屏一层缓慢横移的窗棂阴影：不跟镜头走，属于房间；带 multiply 混合，字也跟着变暗'],
   ['showWave', '声纹波带', '装饰', '画面下缘一条随唱字密度起伏的连续波线'],
   ['titleCard', '曲名卡', '文字', '第一句唱词开口前与全曲唱完后，各显示一次歌名卡，样式跟随当前风格预设'],
 ];

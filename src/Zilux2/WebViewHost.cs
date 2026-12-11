@@ -873,6 +873,8 @@ internal sealed class WebViewHost : IDisposable
                     PostJson(ReadyJson(_window.IsMaximized));
                     PostOnlineInfo();
                     PostSettingsSnapshot();
+                    // 显示器清单：页面 ready 就推一次，设置里的多选屏直接有数据（不用每次开面板重读）。
+                    PostScreens();
                     // 快捷键生效状态（task-13）：启动时 MainWindow 已注册好热键，这里补推一次。
                     _window.PublishShortcutState();
                     AttachAudio();
@@ -901,6 +903,11 @@ internal sealed class WebViewHost : IDisposable
 
                 case "settings":
                     HandleSettingsMessage(root);
+                    break;
+
+                // 桌面背景歌词的「铺在哪几块屏」需要屏清单：页面拿不到多屏信息，由宿主枚举。
+                case "screens":
+                    PostScreens();
                     break;
 
                 case "window":
@@ -1047,6 +1054,11 @@ internal sealed class WebViewHost : IDisposable
                 _window.CloseFromPage();
                 break;
 
+            case "miniCover":
+                // 迷你小窗两态：扁条 ↔ 方形封面（页面点封面触发）。
+                _window.SetMiniCover(ReadBool(root, "expanded", false));
+                break;
+
             case "miniMode":
                 // 迷你播放器模式（契约 §15）：页面只发目标状态，尺寸可选；窗口细节全在
                 // MainWindow.SetMiniMode 里，成功后由宿主回推 window/miniMode 事件。
@@ -1074,6 +1086,18 @@ internal sealed class WebViewHost : IDisposable
 
         PostJson("{\"v\":1,\"type\":\"window\",\"event\":\"miniMode\",\"enabled\":" +
                  (enabled ? "true" : "false") + "}");
+    }
+
+    /// <summary>迷你窗方形态同步给页面：{v:1,type:'window',event:'miniCover',expanded:bool}。</summary>
+    public void NotifyMiniCover(bool expanded)
+    {
+        if (!_pageReady)
+        {
+            return;
+        }
+
+        PostJson("{\"v\":1,\"type\":\"window\",\"event\":\"miniCover\",\"expanded\":" +
+                 (expanded ? "true" : "false") + "}");
     }
 
     /// <summary>general 段变化：目录监控开关即时生效（开机自启在 App 里处理）。</summary>
@@ -2160,12 +2184,22 @@ internal sealed class WebViewHost : IDisposable
                 var mode = ReadString(root, "mode") switch
                 {
                     "system" => AirPlayService.AirPlayCaptureMode.System,
+                    "mirror" => AirPlayService.AirPlayCaptureMode.Mirror,
                     "process" => AirPlayService.AirPlayCaptureMode.Process,
                     _ => AirPlayService.AirPlayCaptureMode.App,
                 };
                 var captureProcessId = ReadInt(root, "processId", 0);
                 HostLog.Info($"[airplay] action captureSource mode={mode} pid={captureProcessId}");
                 _airplay.SetCaptureSource(mode, captureProcessId);
+                PostAirPlayStatus();
+                break;
+            }
+
+            case "mirrorTrim":
+            {
+                var trim = ReadInt(root, "milliseconds", 0);
+                HostLog.Info($"[airplay] action mirrorTrim {trim}ms");
+                _airplay.SetMirrorTrim(trim);
                 PostAirPlayStatus();
                 break;
             }
@@ -2339,6 +2373,56 @@ internal sealed class WebViewHost : IDisposable
         catch (Exception exception)
         {
             HostLog.Warn($"[airplay] audio app list failed: {exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    /// <summary>屏幕清单（桌面背景歌词多选屏用）：键是 Screen.DeviceName，空选择表示主屏。</summary>
+    internal void PostScreens()
+    {
+        if (_disposed || !_pageReady)
+        {
+            return;
+        }
+
+        try
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            var selected = _settings?.BackgroundLyricsScreens ?? Array.Empty<string>();
+            var items = new JsonArray();
+            for (var index = 0; index < screens.Length; index += 1)
+            {
+                var screen = screens[index];
+                var bounds = screen.Bounds;
+                var key = screen.DeviceName;
+                var picked = selected.Length == 0
+                    ? screen.Primary
+                    : selected.Any(candidate => string.Equals(
+                        Zilux2.Wallpaper.MonitorCatalog.Short(candidate),
+                        Zilux2.Wallpaper.MonitorCatalog.Short(key),
+                        StringComparison.OrdinalIgnoreCase));
+                items.Add(new JsonObject
+                {
+                    ["key"] = key,
+                    ["index"] = index + 1,
+                    ["width"] = bounds.Width,
+                    ["height"] = bounds.Height,
+                    ["primary"] = screen.Primary,
+                    ["selected"] = picked,
+                });
+            }
+
+            PostJson(new JsonObject
+            {
+                ["v"] = 1,
+                ["type"] = "host",
+                ["event"] = "screens",
+                ["payload"] = new JsonObject { ["screens"] = items },
+            }.ToJsonString());
+            HostLog.Info($"[bgLyrics] screens listed count={screens.Length} selected={selected.Length}");
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[bgLyrics] screen list failed: {exception.GetType().Name}: {exception.Message}");
         }
     }
 
@@ -2569,10 +2653,12 @@ internal sealed class WebViewHost : IDisposable
                 ["captureMode"] = status.CaptureMode switch
                 {
                     AirPlayService.AirPlayCaptureMode.System => "system",
+                    AirPlayService.AirPlayCaptureMode.Mirror => "mirror",
                     AirPlayService.AirPlayCaptureMode.Process => "process",
                     _ => "app",
                 },
                 ["captureProcessId"] = status.CaptureProcessId,
+                ["mirrorTrim"] = status.MirrorTrimMilliseconds,
                 ["code"] = status.Code,
                 ["error"] = status.Error,
                 ["latencyMs"] = airplay.LatencyMilliseconds,
@@ -2684,6 +2770,55 @@ internal sealed class WebViewHost : IDisposable
 
     /// <summary>在线下载完成：本地曲库把下载目录里的文件一起重新发一份给页面。</summary>
     public void NotifyDownloadedFile(string path) => _localMusic.NotifyFileAdded(path);
+
+    /// <summary>桌面背景歌词的控制条点击：主页面已有 command 通道，这里只做动作白名单。</summary>
+    internal void SendPlaybackCommand(string action, double? positionMs, int? queueIndex = null)
+    {
+        var safe = action switch
+        {
+            "toggle" => "togglePlay",
+            "prev" => "prev",
+            "next" => "next",
+            "seek" => "seek",
+            "playIndex" => "playIndex",
+            _ => null,
+        };
+        if (safe is null)
+        {
+            return;
+        }
+
+        if (safe == "playIndex")
+        {
+            if (queueIndex is null || queueIndex < 0)
+            {
+                return;
+            }
+
+            PostJson($"{{\"v\":1,\"type\":\"command\",\"action\":\"playIndex\",\"index\":{queueIndex.Value}}}");
+            return;
+        }
+
+        if (safe == "seek")
+        {
+            var ms = Math.Max(0, positionMs ?? 0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            PostJson($"{{\"v\":1,\"type\":\"command\",\"action\":\"seek\",\"positionMs\":{ms}}}");
+            return;
+        }
+
+        PostJson($"{{\"v\":1,\"type\":\"command\",\"action\":\"{safe}\"}}");
+    }
+
+    /// <summary>背景歌词页请求打开主窗口的快捷设置；动作走白名单。</summary>
+    internal void SendUiCommand(string action)
+    {
+        if (action != "quickSettings")
+        {
+            return;
+        }
+
+        PostJson("{\"v\":1,\"type\":\"command\",\"action\":\"openQuickSettings\"}");
+    }
 
     private void PostJson(string json)
     {

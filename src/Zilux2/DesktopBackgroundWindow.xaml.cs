@@ -44,6 +44,9 @@ public sealed partial class DesktopBackgroundWindow : Window
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpFrameChanged = 0x0020;
     private const uint SwpShowWindow = 0x0040;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoZOrder = 0x0004;
 
     private const int WmSpawnWorkerW = 0x052C;
     private const uint SmtoNormal = 0x0000;
@@ -54,26 +57,62 @@ public sealed partial class DesktopBackgroundWindow : Window
     private readonly CoreWebView2Environment _environment;
     private readonly SettingsService _settings;
     private readonly WebContentPlan _plan;
+    // 这块窗口要铺的屏矩形（桌面层父窗口坐标 = 虚拟屏坐标，Progman 客户区原点可能为负）。
+    // 多屏时每块屏各开一个窗口，各自只铺自己那块，歌词画布才不会落到屏幕缝隙里。
+    private readonly int _boundsX;
+    private readonly int _boundsY;
+    private readonly int _boundsWidth;
+    private readonly int _boundsHeight;
+    private readonly string _screenKey;
     private bool _disposed;
     private bool _browserDisposed;
     // 最近一次 online 端点 JSON：场景页 ready 之前到达的消息会丢，ready 时补发一次（B04）。
     private string? _onlineJson;
     private string? _wallpaperJson;
+    // 最近一次媒体快照：页面 ready 时补发，话语队列和 AM 频谱才不会首帧为空。
+    private string? _mediaJson;
 
     /// <summary>窗口已 Show 但还没搬进桌面层（页面还在加载）；这期间它停在屏幕外。</summary>
     private bool _pendingAttach;
 
     /// <summary>兜底：页面迟迟不报 ready 也要搬进来，否则歌词永远不出现。</summary>
     private System.Windows.Threading.DispatcherTimer? _attachFallback;
+    // 桌面层整体点击穿透，只把底部 AM 控制条这一块临时放出来。
+    // 用光标轮询而不是 WM_NCHITTEST：窗口是 Progman 的 WS_CHILD，命中测试不按顶层窗口走。
+    private System.Windows.Threading.DispatcherTimer? _hitTestTimer;
+    private bool _controlZoneHot;
+    // 桌面层里原本插在 SHELLDLL_DefView 正下方；鼠标进按钮时临时提到 DefView 上方才能收到点击。
+    private IntPtr _desktopInsertAfter = IntPtr.Zero;
+    // 页面回报的 AM 按钮矩形（0..1 归一化，按窗口客户区算），鼠标落在任意一个里才放开命中。
+    private readonly System.Collections.Generic.List<Rect> _hitRects = new();
 
     /// <summary>WebView2 初始化失败（窗口随之关闭）；宿主据此回滚 backgroundLyrics 开关（B09）。</summary>
     internal event Action? InitFailed;
 
-    internal DesktopBackgroundWindow(CoreWebView2Environment environment, SettingsService settings, WebContentPlan plan)
+    /// <summary>背景歌词控制条点击：转给主窗口执行真正的播放/暂停、切歌或 seek。</summary>
+    internal event Action<string, double?, int?>? PlaybackCommandRequested;
+
+    /// <summary>背景页要主窗口做事（目前是打开快捷设置）。</summary>
+    internal event Action<string>? UiCommandRequested;
+
+    internal DesktopBackgroundWindow(
+        CoreWebView2Environment environment,
+        SettingsService settings,
+        WebContentPlan plan,
+        int boundsX,
+        int boundsY,
+        int boundsWidth,
+        int boundsHeight,
+        string screenKey)
     {
         _environment = environment;
         _settings = settings;
         _plan = plan;
+        _boundsX = boundsX;
+        _boundsY = boundsY;
+        _boundsWidth = Math.Max(1, boundsWidth);
+        _boundsHeight = Math.Max(1, boundsHeight);
+        _screenKey = screenKey ?? string.Empty;
         InitializeComponent();
         // 先在屏幕外 Show：WebView2 要真实 HWND 才合成，但这一块谁都看不见，
         // 等页面报第一帧再搬进桌面层 —— 「窗口可见」与「已有画面」同一刻，黑方块无从产生。
@@ -200,21 +239,22 @@ public sealed partial class DesktopBackgroundWindow : Window
         var (parent, insertAfter) = FindDesktopHost();
         if (parent == IntPtr.Zero)
         {
-            // 找不到 Progman（极少见）：退化成普通全屏窗口，至少歌词能看见。
-            PlaceOnVirtualScreen(handle);
+            // 找不到 Progman（极少见）：退化成普通窗口，至少歌词能看见。
+            PlaceOnTargetScreen(handle);
             HostLog.Warn("[bgLyrics] desktop host not found, fallback to plain window");
             return;
         }
 
         // 先改 WS_CHILD 再 SetParent，顺序反了样式/坐标不会生效（探针实测）。
         NativeMethods.SetParent(handle, parent);
+        _desktopInsertAfter = insertAfter;
         var actualParent = NativeMethods.GetAncestor(handle, GaParent);
 
-        // 只铺主屏：歌词画布按窗口尺寸布局，跨 3 屏会导致歌词落在虚拟桌面正中（可能是屏幕缝隙里）。
-        var width = Math.Max(1, NativeMethods.GetSystemMetrics(SmCxScreen));
-        var height = Math.Max(1, NativeMethods.GetSystemMetrics(SmCyScreen));
+        // 只铺自己那块屏：歌词画布按窗口尺寸布局，跨屏铺会落到屏幕缝隙里。
+        var width = _boundsWidth;
+        var height = _boundsHeight;
 
-        // SetParent 之后坐标是父客户区坐标：主屏左上角 (0,0) 要减去 Progman 客户区原点 (-1080,-1440)。
+        // SetParent 之后坐标是父客户区坐标：屏左上角要减去 Progman 客户区原点（多屏时常为负）。
         var origin = new NativeMethods.Point { X = 0, Y = 0 };
         if (!NativeMethods.ClientToScreen(parent, ref origin))
         {
@@ -225,14 +265,110 @@ public sealed partial class DesktopBackgroundWindow : Window
         var placed = NativeMethods.SetWindowPos(
             handle,
             insertAfter,
-            -origin.X,
-            -origin.Y,
+            _boundsX - origin.X,
+            _boundsY - origin.Y,
             width,
             height,
             SwpNoActivate | SwpFrameChanged | SwpShowWindow);
 
+        StartHitTestTimer();
+
         HostLog.Info(
-            $"[bgLyrics] attached to desktop parent={parent} insertAfter={insertAfter} actualParent={actualParent} styleChanged={appliedStyles} {width}x{height} at {-origin.X},{-origin.Y} placed={placed}");
+            $"[bgLyrics] attached to desktop screen={_screenKey} parent={parent} insertAfter={insertAfter} actualParent={actualParent} styleChanged={appliedStyles} {width}x{height} at {_boundsX - origin.X},{_boundsY - origin.Y} placed={placed}");
+    }
+
+    /// <summary>
+    /// 桌面层平时整窗点击穿透；只有鼠标进入底部控制条时临时放开，
+    /// 让播放/暂停、进度条能点，桌面其它区域仍然透传给图标。
+    /// </summary>
+    private void StartHitTestTimer()
+    {
+        if (_hitTestTimer is not null)
+        {
+            return;
+        }
+
+        _hitTestTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(60),
+        };
+        _hitTestTimer.Tick += (_, _) => UpdateControlZone();
+        _hitTestTimer.Start();
+    }
+
+    private void UpdateControlZone()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero || _disposed)
+        {
+            return;
+        }
+
+        if (!NativeMethods.GetCursorPos(out var screenPoint))
+        {
+            return;
+        }
+
+        // GetCursorPos 与 ScreenToClient 都是物理像素；不要混用 WPF 的 DIP 坐标。
+        if (!NativeMethods.ScreenToClient(handle, ref screenPoint))
+        {
+            return;
+        }
+
+        if (!NativeMethods.GetClientRect(handle, out var client))
+        {
+            return;
+        }
+
+        var width = Math.Max(1, client.Right - client.Left);
+        var height = Math.Max(1, client.Bottom - client.Top);
+        var nx = screenPoint.X / (double)width;
+        var ny = screenPoint.Y / (double)height;
+        var hot = false;
+        foreach (var rect in _hitRects)
+        {
+            if (nx >= rect.Left && nx <= rect.Right && ny >= rect.Top && ny <= rect.Bottom)
+            {
+                hot = true;
+                break;
+            }
+        }
+        SetControlZoneHot(hot);
+    }
+
+    private void SetControlZoneHot(bool hot)
+    {
+        if (_controlZoneHot == hot)
+        {
+            return;
+        }
+
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var exStyle = NativeMethods.GetWindowLongPtr(handle, GwlExStyle).ToInt64();
+        var next = hot ? exStyle & ~WsExTransparent : exStyle | WsExTransparent;
+        if (next != exStyle)
+        {
+            NativeMethods.SetWindowLongPtr(handle, GwlExStyle, new IntPtr(next));
+            // SetWindowLong 改的是缓存样式，命中测试要等一次 FRAMECHANGED 才刷新。
+            // 只去掉 WS_EX_TRANSPARENT 还不够：整窗仍在 SHELLDLL_DefView 下方，点击会先被桌面图标层截走。
+            // 进按钮时临时提到 DefView 上方，离开后插回原来的下方；NOACTIVATE 保证不抢焦点。
+            NativeMethods.SetWindowPos(
+                handle,
+                hot ? IntPtr.Zero : _desktopInsertAfter,
+                0,
+                0,
+                0,
+                0,
+                SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+        }
+
+        HostLog.Info($"[bgLyrics] control zone {(hot ? "interactive" : "click-through")}");
+        _controlZoneHot = hot;
     }
 
     private static bool ApplyOverlayStyles(IntPtr handle)
@@ -251,14 +387,17 @@ public sealed partial class DesktopBackgroundWindow : Window
         return true;
     }
 
-    private static void PlaceOnVirtualScreen(IntPtr handle)
+    private void PlaceOnTargetScreen(IntPtr handle)
     {
-        var x = NativeMethods.GetSystemMetrics(SmXVirtualScreen);
-        var y = NativeMethods.GetSystemMetrics(SmYVirtualScreen);
-        var width = Math.Max(1, NativeMethods.GetSystemMetrics(SmCxVirtualScreen));
-        var height = Math.Max(1, NativeMethods.GetSystemMetrics(SmCyVirtualScreen));
-        NativeMethods.SetWindowPos(handle, IntPtr.Zero, x, y, width, height, SwpNoActivate | SwpShowWindow | SwpFrameChanged);
-        HostLog.Info($"[bgLyrics] plain window placed at {x},{y} {width}x{height}");
+        NativeMethods.SetWindowPos(
+            handle,
+            IntPtr.Zero,
+            _boundsX,
+            _boundsY,
+            _boundsWidth,
+            _boundsHeight,
+            SwpNoActivate | SwpShowWindow | SwpFrameChanged);
+        HostLog.Info($"[bgLyrics] plain window placed screen={_screenKey} at {_boundsX},{_boundsY} {_boundsWidth}x{_boundsHeight}");
     }
 
     /// <summary>
@@ -308,6 +447,14 @@ public sealed partial class DesktopBackgroundWindow : Window
         }
 
         return (IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private static bool TryDouble(JsonElement element, string name, out double value)
+    {
+        value = 0;
+        return element.TryGetProperty(name, out var property)
+            && property.ValueKind == JsonValueKind.Number
+            && property.TryGetDouble(out value);
     }
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -368,6 +515,11 @@ public sealed partial class DesktopBackgroundWindow : Window
                     PostJson(_wallpaperJson);
                 }
 
+                if (_mediaJson is not null)
+                {
+                    PostJson(_mediaJson);
+                }
+
                 return;
             }
 
@@ -399,6 +551,57 @@ public sealed partial class DesktopBackgroundWindow : Window
                     HostLog.Info("[bgLyrics] settings reset by scene");
                 }
 
+                return;
+            }
+
+            if (type == "playbackCommand")
+            {
+                var action = root.TryGetProperty("action", out var actionElement) && actionElement.ValueKind == JsonValueKind.String
+                    ? actionElement.GetString()
+                    : null;
+                if (!string.IsNullOrEmpty(action))
+                {
+                    double? positionMs = TryDouble(root, "positionMs", out var ms) ? ms : null;
+                    int? queueIndex = TryDouble(root, "index", out var idx) ? (int)Math.Round(idx) : null;
+                    PlaybackCommandRequested?.Invoke(action, positionMs, queueIndex);
+                }
+                return;
+            }
+
+            if (type == "uiCommand")
+            {
+                var action = root.TryGetProperty("action", out var actionElement) && actionElement.ValueKind == JsonValueKind.String
+                    ? actionElement.GetString()
+                    : null;
+                if (!string.IsNullOrEmpty(action))
+                {
+                    UiCommandRequested?.Invoke(action);
+                }
+                return;
+            }
+
+            if (type == "hitRects")
+            {
+                // 页面把 AM 按钮的实际位置按 0..1 归一化报上来；大屏下 AM 舞台不贴窗口底，
+                // 固定比例控制区会完全错位，必须用真实矩形。
+                _hitRects.Clear();
+                if (root.TryGetProperty("rects", out var rectsElement) && rectsElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in rectsElement.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object) continue;
+                        if (!TryDouble(item, "x", out var x) || !TryDouble(item, "y", out var y) ||
+                            !TryDouble(item, "w", out var w) || !TryDouble(item, "h", out var h))
+                        {
+                            continue;
+                        }
+                        _hitRects.Add(new Rect(
+                            Math.Clamp(x, 0, 1),
+                            Math.Clamp(y, 0, 1),
+                            Math.Max(0.001, Math.Min(w, 1)),
+                            Math.Max(0.001, Math.Min(h, 1))));
+                    }
+                }
                 return;
             }
 
@@ -477,6 +680,13 @@ public sealed partial class DesktopBackgroundWindow : Window
         PostJson(json);
     }
 
+    /// <summary>媒体快照单独缓存：ready 时补发，背景页才有话语队列和 AM 频谱。</summary>
+    internal void PostMediaJson(string json)
+    {
+        _mediaJson = json;
+        PostJson(json);
+    }
+
     internal void PostJson(string json)
     {
         if (_disposed)
@@ -505,6 +715,11 @@ public sealed partial class DesktopBackgroundWindow : Window
     {
         _disposed = true;
         _pendingAttach = false;
+        if (_hitTestTimer is not null)
+        {
+            _hitTestTimer.Stop();
+            _hitTestTimer = null;
+        }
         if (_attachFallback is not null)
         {
             _attachFallback.Stop();

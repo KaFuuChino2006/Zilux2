@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -137,7 +137,7 @@ internal sealed class QqLibraryProvider
             }
 
             var title = ReadString(item, "dirName", "name", "title", "dissname");
-            var count = ReadInt(item, "songnum", "song_num", "song_cnt", "songCount", "count", "total_song_num");
+            var count = ReadPlaylistCount(item);
             var coverKey = TryNormalizeCover(ReadString(item, "picurl", "picUrl", "cover", "imgurl"));
             if (title.Contains("我喜欢", StringComparison.Ordinal))
             {
@@ -194,6 +194,45 @@ internal sealed class QqLibraryProvider
             Special = "liked",
             CoverKey = fav.Tracks.FirstOrDefault()?.CoverKey,
         };
+
+        // 列表接口不保证带曲目数：为仍为 0 的歌单补一次详情（只拉 1 首，拿 total）。
+        var unknowns = others.Where((item) => item.Count <= 0).Take(12).ToList();
+        if (unknowns.Count > 0)
+        {
+            var filled = new Dictionary<string, int>(StringComparer.Ordinal);
+            using var gate = new SemaphoreSlim(4);
+            var jobs = unknowns.Select(async item =>
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var detail = await GetPlaylistAsync(item.Id, 0, 1, cancellationToken).ConfigureAwait(false);
+                    var total = detail.Meta.Count;
+                    if (total > 0)
+                    {
+                        lock (filled)
+                        {
+                            filled[item.Id] = total;
+                        }
+                    }
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    OnlineHttp.Warn($"qq/library count probe {item.Id} failed: {OnlineHttp.Describe(exception)}");
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            });
+            await Task.WhenAll(jobs).ConfigureAwait(false);
+            if (filled.Count > 0)
+            {
+                others = others
+                    .Select(item => filled.TryGetValue(item.Id, out var total) ? item with { Count = total } : item)
+                    .ToList();
+            }
+        }
 
         OnlineHttp.Info(
             $"GET qq/library playlists uin={uin} ok {others.Count} playlists " +
@@ -812,6 +851,42 @@ internal sealed class QqLibraryProvider
         element.TryGetProperty(objectName, out var nested) && nested.ValueKind == JsonValueKind.Object
             ? ReadString(nested, name)
             : string.Empty;
+
+
+    /// <summary>
+    /// 歌单曲目数：QQ 不同版本把它放在 songnum / songNum / song_cnt / total_song_num，
+    /// 有时还会塞进 playlist / basic 子对象里，这里统一兜一遍。
+    /// </summary>
+    private static int ReadPlaylistCount(JsonElement item)
+    {
+        var direct = ReadInt(
+            item,
+            "songnum", "songNum", "song_num", "song_cnt", "songCnt", "songCount",
+            "total_song_num", "totalSongNum", "songsize", "songSize", "count", "num", "total");
+        if (direct > 0)
+        {
+            return direct;
+        }
+
+        foreach (var wrapper in new[] { "playlist", "basic", "base", "info", "data" })
+        {
+            if (!item.TryGetProperty(wrapper, out var nested) || nested.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var value = ReadInt(
+                nested,
+                "songnum", "songNum", "song_num", "song_cnt", "songCnt", "songCount",
+                "total_song_num", "totalSongNum", "songsize", "songSize", "count", "num", "total");
+            if (value > 0)
+            {
+                return value;
+            }
+        }
+
+        return 0;
+    }
 
     private static int ReadInt(JsonElement element, params string[] names)
     {

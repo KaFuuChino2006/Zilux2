@@ -79,13 +79,6 @@ interface ToggleSpec {
   hint: string;
 }
 
-const FONT_OPTIONS = [
-  { id: 'display', label: '系统重字' },
-  { id: 'yahei', label: '微软雅黑' },
-  { id: 'serif', label: '衬线' },
-  { id: 'system', label: '自带字体' },
-];
-
 const WEIGHT_OPTIONS = [
   { id: '900', label: '超粗' },
   { id: '700', label: '粗' },
@@ -527,11 +520,6 @@ export function openVinylSettingsSheet(): void {
       },
     );
 
-  const fontRow = (): HTMLElement =>
-    segmentedRow('字体', '歌词大字用的字族；系统重字最粗，衬线更有印刷感', FONT_OPTIONS, draft.fontFamily, (id) => {
-      draft.fontFamily = id === 'yahei' ? 'yahei' : id === 'serif' ? 'serif' : id === 'system' ? 'system' : 'display';
-    });
-
   const weightRow = (): HTMLElement =>
     segmentedRow('字重', '字形的粗细；超粗最接近当前观感', WEIGHT_OPTIONS, String(draft.fontWeight), (id) => {
       draft.fontWeight = id === '400' ? 400 : id === '700' ? 700 : 900;
@@ -581,7 +569,7 @@ export function openVinylSettingsSheet(): void {
     rangeControls.clear();
     rowsHost.append(
       group('预设', presetRow()),
-      group('歌词', tintNote, styleNote, fontRow(), weightRow(), toggleRow(KEYWORD_COLORS), toggleRow(TRANSLATION_TOGGLE), toggleRow(INTRO_TITLE), ...TEXT_RANGES.map(rangeRow), ...TEXT_COLORS.map(colorRow)),
+      group('歌词', tintNote, styleNote, weightRow(), toggleRow(KEYWORD_COLORS), toggleRow(TRANSLATION_TOGGLE), toggleRow(INTRO_TITLE), ...TEXT_RANGES.map(rangeRow), ...TEXT_COLORS.map(colorRow)),
       group('布局', ...LAYOUT_RANGES.map(rangeRow), neighborRow()),
       group('唱片', ...DISC_RANGES.map(rangeRow), toggleRow(LABEL_TEXT), ...DISC_COLORS.map(colorRow)),
       group('背景', toggleRow(BG_FOLLOW), ...BG_COLORS.map(colorRow), ...BG_RANGES.map(rangeRow)),

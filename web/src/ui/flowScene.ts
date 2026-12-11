@@ -29,6 +29,7 @@ import { createFlowCountdown } from './flowCountdown';
 import { appendWenflashEndCard } from './wenflashEndCard';
 import { perfEvent, perfMark, perfMarkSlow, perfOn } from './perfProbe';
 import { currentWenflashSettings, wenflashArrangement, wenflashPhraseSize, wenflashRenderFps, type WenflashLyrics } from './wenflashSettings';
+import { modeFont } from './lyricFont';
 
 type FlowSceneStyle = FlowSettings & { wenflashLayout?: WenflashLyrics };
 
@@ -209,7 +210,7 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
       ? theme.wordColors
       : extractLyricKeywords(song?.lines ?? [], null, keywordColors)
           .map((keyword: {text: string; color: string}) => ({word: keyword.text, color: keyword.color}));
-    const built: TemperaSongContext = {seed:song?.trackKey||'tempera',program,theme:{...theme,wordColors:keywords,fontWeight:style.fontWeight,flowStyle:style} as Theme,coverColors};
+    const built: TemperaSongContext = {seed:song?.trackKey||'tempera',program,theme:{...theme,fontFamily:theme.fontFamily?.trim() || modeFont(fxOwner).main || undefined,wordColors:keywords,fontWeight:style.fontWeight,flowStyle:style} as Theme,coverColors};
     if (profileStart) perfMark('flow.compile', profileStart, { shots: compiledShots.length, lines: lines.length });
     return built;
   }  function metadata() { return { title: song?.title, artist: song?.artist, album: song?.album }; }
@@ -304,6 +305,8 @@ export function createFlowScene(onPainted?: () => void, onError?: (error: unknow
     window.addEventListener('storage',syncStoredStyle);
   }
   return {
+    /** 手动镜头：重合用指针拖画面、滚轮改远近（零散同款）。 */
+    setManualCamera(x: number, y: number, zoom: number) { runtime?.setManualCamera(x, y, zoom); },
     setStyle,
     /** 落位方式这类不在 FlowSettings 里的开关改完后，让下一帧重新编译换场一次。 */
     refresh() { invalidate(); },

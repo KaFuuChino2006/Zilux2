@@ -28,6 +28,12 @@ internal readonly record struct AirPlayConnectionTarget(string DeviceId, IAirPla
 internal sealed class AirPlayStreamer : IDisposable
 {
     private const int Channels = 2;
+
+    /// <summary>
+    /// 「本机 + 投送」模式下的本机监听输出：同一份 PCM 再送一路到扬声器（自身带延迟环）。
+    /// 由 <see cref="Stop"/> 负责释放，服务侧只负责创建并挂上。
+    /// </summary>
+    public LocalMonitorRenderer? Monitor { get; set; }
     private const int FrameSamples = 352;
     private const int FramePcmSamples = FrameSamples * Channels;
 
@@ -61,6 +67,9 @@ internal sealed class AirPlayStreamer : IDisposable
     /// <summary>Hard cap on slots skipped in one recovery burst (≈255 ms); beyond it the schedule re-anchors.</summary>
     private const int MaxRecoverSlots = 32;
 
+    /// <summary>削峰后至少要留的播放余量（以 352 帧包为单位），≈96ms，容一次 tap 突发。</summary>
+    private const int SafetySlots = 12;
+
     /// <summary>
     /// Bounds of the drift ratio handed to the resampler (AirFlash clamps its ratio to ±0.05 % of a
     /// live capture; a page tap can legitimately run further off, so ±1.2 % is the outer stop).
@@ -69,7 +78,7 @@ internal sealed class AirPlayStreamer : IDisposable
     private const double MaxDriftTuning = 1.012;
 
     /// <summary>Fastest the ratio may move per second (0.06 % ≈ 1 cent/s): no audible sweep.</summary>
-    private const double MaxDriftSlewPerSecond = 0.0006;
+    private const double MaxDriftSlewPerSecond = 0.0012;
 
     private int _bufferTargetMilliseconds = DefaultBufferTargetMilliseconds;
     private volatile bool _autoBufferTarget = true;
@@ -92,6 +101,7 @@ internal sealed class AirPlayStreamer : IDisposable
     private long _scheduleResets;
     private long _captureFrames;
     private long _ringFrames;
+    private long _latencyTrims;
 
     /// <summary>Ring target in interleaved samples, derived from <see cref="BufferTargetMilliseconds"/>.</summary>
     private int TargetBufferedSamples => RaopConnection.SampleRate / 1000 * BufferTargetMilliseconds * Channels;
@@ -263,6 +273,8 @@ internal sealed class AirPlayStreamer : IDisposable
         {
             var percent = Math.Clamp(value, 0, 100);
             Volatile.Write(ref _volumePercent, percent);
+
+            // 「本机 + 投送」时本机那一路的音量是独立的：这里只改接收端音量，本机沿用系统音量。
 
             // Collect the connections under the lock but perform the RTSP round-trips outside it:
             // the pump takes the same lock for every packet and must never wait on device I/O.
@@ -700,6 +712,9 @@ internal sealed class AirPlayStreamer : IDisposable
             CloseSlot(slot, teardown: true);
         }
 
+        try { Monitor?.Dispose(); } catch (Exception ex) { HostLog.Warn($"[airplay] local monitor dispose failed: {ex.GetType().Name}"); }
+        Monitor = null;
+
         HostLog.Info("[airplay] streaming stopped");
     }
 
@@ -785,6 +800,8 @@ internal sealed class AirPlayStreamer : IDisposable
                     Interlocked.Exchange(ref _lastAudibleTicks, Stopwatch.GetTimestamp());
                 }
 
+                Monitor?.Push(captureBuffer, floatCount / Channels);
+
                 var producedFrames = resampler.Process(captureBuffer, floatCount / Channels, resampled);
                 if (producedFrames <= 0) continue;
 
@@ -835,6 +852,42 @@ internal sealed class AirPlayStreamer : IDisposable
         if (AutoBufferTarget)
         {
             AdaptBufferTarget();
+        }
+    }
+
+    /// <summary>
+    /// 把发送侧缓冲钉在目标水位。页面 tap 的时钟比我们的发送时钟快（实测 48 kHz 下
+    /// in≈48237 fps），漂移伺服只能每秒改 0.06 % 的比率，追不上时缓冲会一路涨到几百毫秒，
+    /// 端到端延迟就跟着涨。超过目标 2 个包（≈16 ms）就丢掉最旧的多余样本，一次最多 8 个包，
+    /// 也就是 AirFlash 里 live.discard_stale() 的做法：宁可掉 8 ms，也不让延迟漂走。
+    /// </summary>
+    private void TrimExcessLatency(PcmRing ring)
+    {
+        // 页面 tap 是突发推送（日志 tapGap 常见 120ms），环里必须留够一次突发的量，
+        // 否则削到目标值后下一次突发必然把环抽空 → 补静音 → 听感就是劈里啪啦。
+        var target = TargetBufferedSamples;
+        var keep = Math.Max(target, FramePcmSamples * SafetySlots);
+        var buffered = ring.Count;
+        var limit = keep + FramePcmSamples * 40;
+        if (buffered <= limit)
+        {
+            return;
+        }
+
+        var drop = Math.Min(buffered - keep, FramePcmSamples * 8);
+        var dropped = ring.Discard(drop);
+        if (dropped <= 0)
+        {
+            return;
+        }
+
+        Interlocked.Add(ref _trimmedSamples, dropped);
+        var count = Interlocked.Increment(ref _latencyTrims);
+        if (count % 10 == 1)
+        {
+            HostLog.Info(
+                $"[airplay] latency trim {(dropped / Channels) * 1000.0 / RaopConnection.SampleRate:F0}ms " +
+                $"buffered was {(buffered / Channels) * 1000.0 / RaopConnection.SampleRate:F0}ms target={BufferTargetMilliseconds}ms");
         }
     }
 
@@ -928,7 +981,9 @@ internal sealed class AirPlayStreamer : IDisposable
         var levelError = _driftBufferedMilliseconds - target;
         var levelTrim = Math.Abs(levelError) <= 8.0
             ? 0.0
-            : Math.Clamp(levelError * 0.00003, -0.0015, 0.0015);
+            // 页面 tap 的时钟偏差可以到 0.5 %，比例项必须给到这个量级才追得上；
+            // 0.6 % 约 10 音分，听不出来，但能让缓冲稳定在目标水位而不是被 trim 反复切。
+            : Math.Clamp(levelError * 0.00012, -0.006, 0.006);
 
         var desired = Math.Clamp(_driftFeedForward + levelTrim, MinDriftTuning, MaxDriftTuning);
         _driftTuning += Math.Clamp(desired - _driftTuning, -MaxDriftSlewPerSecond, MaxDriftSlewPerSecond);
@@ -1151,7 +1206,7 @@ internal sealed class AirPlayStreamer : IDisposable
                 // 等待只会让所有接收端一起掉队（旧实现的 120ms hold 就是卡顿的另一半来源）。
                 if (ring.Count < FramePcmSamples)
                 {
-                    var spinUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 500;
+                    var spinUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 250;
                     while (!token.IsCancellationRequested && ring.Count < FramePcmSamples && Stopwatch.GetTimestamp() < spinUntil)
                     {
                         Thread.SpinWait(64);
@@ -1190,6 +1245,7 @@ internal sealed class AirPlayStreamer : IDisposable
                 if (index % 125 == 0)
                 {
                     MaintainStream();
+                    TrimExcessLatency(ring);
 
                     var inNow = Interlocked.Read(ref _captureFrames);
                     var inDelta = inNow - secInStart;

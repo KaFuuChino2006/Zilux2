@@ -6,6 +6,7 @@
  * 只创建一个 LyricsView，用宿主转发的媒体快照驱动播放头；歌词文档来自上面的 localStorage 快照。
  */
 import { host } from '../core/bridge';
+import { onWindowActivity } from './pageLifecycle';
 import { refreshPageWallpaperSwitches } from '../wallpaper/client';
 import { getSettings, loadSettings, onSettingsChange } from '../core/settings';
 import { initOnline, onlineEndpoint, onOnlineChange } from '../online/client';
@@ -22,7 +23,7 @@ import {
 } from './bgLyricsCover';
 import { currentLyricDoc, LyricsView, loadLyricDoc, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
 import { lumiereMode } from './lumiere';
-import { applyExternalPlayback, getTransitionTarget, onPlayer, peekUpcoming, playerState } from './player';
+import { applyExternalPlayback, getTransitionTarget, onPlayer, peekUpcoming, playerState, setExternalPlaybackCommandSink } from './player';
 import { readCrossfadeDebug } from './crossfadeDeck';
 
 /** 主窗口解析好的歌词文档快照键（含曲目与逐字时间轴）。 */
@@ -44,6 +45,9 @@ interface MediaPayload {
   artist?: string;
   album?: string;
   coverUrl?: string;
+  queue?: unknown[];
+  queueIndex?: number;
+  spectrum?: number[];
 }
 
 export function isBackgroundLyricsScene(): boolean {
@@ -274,12 +278,26 @@ let appliedTrackKey = '';
 let sceneBooted = false;
 let clockId = 0;
 let settingsPollId = 0;
+let hitPollId = 0;
+/** 窗口可见性订阅的退订句柄：页面被整块替换（pagehide）时要摘掉，否则监听器越攒越多。 */
+let stopOnWindowHidden: (() => void) | null = null;
 
 export async function bootBackgroundLyricsScene(): Promise<void> {
   // 这一页里有 33ms 的时钟 setInterval 和 3s 的设置轮询，都没有卸载路径；
   // 页面只 boot 一次时没问题，但重复 boot（热重载、宿主重新导航）会把定时器叠起来。
   if (sceneBooted) return;
   sceneBooted = true;
+  // AM 控制条点击的是本地影子播放器；真正的声音在主窗口，命令必须经宿主转过去。
+  setExternalPlaybackCommandSink((command) => {
+    (window as Window & { chrome?: { webview?: { postMessage: (message: unknown) => void } } })
+      .chrome?.webview?.postMessage({
+        v: 1,
+        type: 'playbackCommand',
+        action: command.action,
+        positionMs: command.positionMs,
+        index: command.index,
+      });
+  });
   document.documentElement.classList.add('is-bg-lyrics-scene');
   // 首帧先别露歌词：行高/居中/字号都要等字体与布局算完，
   // 否则会先按兜底字体画一帧再跳到正确位置（用户看到的就是「闪现位移」）。
@@ -680,6 +698,14 @@ window.addEventListener('storage', (event) => {
     if (message.type !== 'media') return;
     const payload = message.payload as MediaPayload | undefined;
     if (!payload || typeof payload !== 'object') return;
+    // 话语左侧的待播栏读的是页面自己的播放队列；背景场景没有播放引擎，
+    // 只能靠主窗口把队列快照发过来。只有队列变化时 payload 才带这一列。
+    if (Array.isArray(payload.queue)) {
+      const queue = payload.queue.filter((item): item is OnlineTrack => !!item && typeof item === 'object');
+      const index = typeof payload.queueIndex === 'number' ? payload.queueIndex : 0;
+      applyExternalPlayback({ queue, index });
+    }
+    if (Array.isArray(payload.spectrum)) view.applyExternalSpectrum(payload.spectrum);
     const previous = clock.positionMs;
     const next = typeof payload.positionMs === 'number' ? Math.max(0, payload.positionMs) : previous;
     // 明显的前后跳（>2 秒）视为用户 seek，重置单调基线；正常刷新允许小幅回正。
@@ -716,10 +742,75 @@ window.addEventListener('storage', (event) => {
   window.addEventListener('pagehide', () => {
     if (clockId) window.clearInterval(clockId);
     if (settingsPollId) window.clearInterval(settingsPollId);
+    if (hitPollId) window.clearInterval(hitPollId);
     clockId = 0;
     settingsPollId = 0;
+    hitPollId = 0;
+    stopOnWindowHidden?.();
+    stopOnWindowHidden = null;
     sceneBooted = false;
   }, { once: true });
+
+  // 桌面背景歌词整窗默认点击穿透；把 AM 按钮的真实位置报给宿主，
+  // 鼠标只在这些按钮上时才放开命中，既不挡桌面，又能直接操作播放/上一句/词开关。
+  const reportHitRects = (): void => {
+    const width = Math.max(1, window.innerWidth);
+    const height = Math.max(1, window.innerHeight);
+    const padX = 8 / width;
+    const padY = 8 / height;
+    const rects: Array<{ x: number; y: number; w: number; h: number }> = [];
+    // 队列和音量条也要报：只报按钮时，滚轮和拖音量会落到桌面上。
+    // 话语的左侧待播栏是画布，没有 DOM 控件，由 .huayu-rail-hit 这个透明探针给出矩形。
+    for (const element of document.querySelectorAll<HTMLElement>(
+      '.am-stage button, .am-progress, .am-volume, .am-queue, .huayu-rail-hit',
+    )) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      if (rect.right < 0 || rect.bottom < 0 || rect.left > width || rect.top > height) continue;
+      const x = Math.max(0, rect.left / width - padX);
+      const y = Math.max(0, rect.top / height - padY);
+      const w = Math.min(1 - x, rect.width / width + padX * 2);
+      const h = Math.min(1 - y, rect.height / height + padY * 2);
+      if (w > 0 && h > 0) rects.push({ x, y, w, h });
+    }
+    try {
+      (window as Window & { chrome?: { webview?: { postMessage: (message: unknown) => void } } })
+        .chrome?.webview?.postMessage({ v: 1, type: 'hitRects', rects });
+    } catch {
+      /* 浏览器预览没有宿主桥，忽略。 */
+    }
+  };
+  reportHitRects();
+  const hitObserver = new ResizeObserver(reportHitRects);
+  hitObserver.observe(document.body);
+  // 队列展开是 460ms 的宽度过渡，只观察 body 不会跟着变；把会变的容器一起观察。
+  for (const element of document.querySelectorAll('.am-queue, .am-volume, .am-progress, .huayu-rail-hit')) {
+    hitObserver.observe(element);
+  }
+  // 队列刚展开/收起时 ResizeObserver 的最后一帧可能晚于用户滚轮，300ms 轮询兜底。
+  hitPollId = window.setInterval(reportHitRects, 300);
+
+  // 桌面背景歌词窗 24 小时常驻，最小化 / 锁屏 / 被全屏应用盖住时这一整页是看不见的：
+  // 33ms 时钟（推给宿主做进度插值）与 300ms 点击热区上报都只在被看见时才有意义。
+  // 停的时候把 syncedAt 拉回当下，恢复时先补一帧，避免「按隐藏前的时间戳算出一大段位移」。
+  stopOnWindowHidden = onWindowActivity((active) => {
+    if (active) {
+      if (!clockId) {
+        // 刻意不动 clock.syncedAt：pushClock 的位移是从 syncedAt 外推出来的，
+        // 隐藏期间播放一直在走，保留旧时间戳算出来的位置才是对的（重置会在恢复瞬间跳回去）。
+        clockId = window.setInterval(pushClock, CLOCK_INTERVAL_MS);
+      }
+      if (!hitPollId) hitPollId = window.setInterval(reportHitRects, 300);
+      pushClock();
+      reportHitRects();
+      return;
+    }
+    if (clockId) window.clearInterval(clockId);
+    if (hitPollId) window.clearInterval(hitPollId);
+    clockId = 0;
+    hitPollId = 0;
+  });
+
   // 兜底：字体接口异常或永不 resolve 时也要把歌词放出来。
   window.setTimeout(() => document.documentElement.classList.remove('is-bg-booting'), 1500);
   host.ready();

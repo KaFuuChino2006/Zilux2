@@ -39,6 +39,8 @@ export interface TemperaGlyphView {
     ghosts: import('pixi.js').Text[];
     /** Everything the per-frame motion solver needs; the runtime never reads layout again. */
     motion: TemperaGlyphMotionInput;
+    /** 重点词的圏点：唱到那一刻落下的实心圆点，比只靠发光更像排印出来的强调。 */
+    mark?: import('pixi.js').Graphics;
     /** The colour the glyph was written in; the mask pass restores it after a knockout. */
     fill: string;
     /** The keyword colour when this glyph is emphasised, otherwise null. */
@@ -321,6 +323,17 @@ export const buildTemperaTextViews = (
                 gradient,
             };
         }
+        let mark: import('pixi.js').Graphics | undefined;
+        if (keyword) {
+            // 圏点（日文「傍点」/中文着重号的实心版）：重点词右上角一颗小圆点。
+            // 只建一次的图形，逐帧只改位置与缩放，不做任何纹理重烘。
+            const dot = new pixi.Graphics();
+            dot.circle(0, 0, Math.max(1.8, placement.fontSize * 0.052));
+            dot.fill({color: keyword});
+            dot.visible = false;
+            options.keywordLayer.addChild(dot);
+            mark = dot;
+        }
         const glyphLayer = placement.color ? options.keywordLayer : options.textLayer;
         glyphLayer.addChild(display);
         if (outline) glyphLayer.addChild(outline);
@@ -339,10 +352,12 @@ export const buildTemperaTextViews = (
             } : undefined,
             fill: placement.color ?? placement.tint ?? palette.ink,
             keyword: placement.color,
+            mark,
             flashBox,
             flashBoxRect,
             flashBoxColors,
             motion: {
+                punctuation: '，。、；：！？…—·「」『』（）()[]【】,!?;:'.includes(placement.char),
                 startTime: placement.startTime,
                 settleTime: placement.settleTime,
                 endTime: placement.endTime,

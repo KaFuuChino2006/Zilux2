@@ -873,12 +873,12 @@ function buildTourRow(tour: GuideTour, onStart: () => void): HTMLElement {
 
 function buildGuideSwitch(initial: boolean, onChange: (next: boolean) => void): HTMLButtonElement {
   const sw = h('button', {
-    class: `guide-switch${initial ? ' is-on' : ''}`,
+    class: `guide-toggle${initial ? ' is-on' : ''}`,
     type: 'button',
     role: 'switch',
     'aria-checked': initial ? 'true' : 'false',
     'aria-label': '进入新页面时显示操作提示',
-  }, h('span', { class: 'guide-switch-knob' }));
+  }, h('span', { class: 'guide-toggle-knob' }));
   sw.addEventListener('click', () => {
     const next = !sw.classList.contains('is-on');
     sw.classList.toggle('is-on', next);

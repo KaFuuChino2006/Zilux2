@@ -1161,7 +1161,7 @@ export function* temperaSceneSteps(
                 ink: palette.ink,
                 accent: palette.accent,
                 paper: palette.paper,
-            }, shotSeed)
+            }, shotSeed, {width, height})
             : null;
         if (kinetic) shotContainer.addChildAt(kinetic.container, 0);
         const phaseAt = perfOn() ? performance.now() : 0;

@@ -55,6 +55,9 @@ internal sealed class AirPlayStatus
     /// <summary>当前音源：本软件音频 / 整台电脑 / 单个进程。</summary>
     public AirPlayService.AirPlayCaptureMode CaptureMode { get; init; } = AirPlayService.AirPlayCaptureMode.App;
 
+    /// <summary>「本机 + 投送」时本机那一路的对齐微调（毫秒，正数＝本机更晚）。</summary>
+    public int MirrorTrimMilliseconds { get; init; }
+
     /// <summary>音源为单个进程时的进程 id；0 表示没选。</summary>
     public int CaptureProcessId { get; init; }
 
@@ -179,6 +182,16 @@ internal sealed class AirPlayService : IDisposable
     /// loopback（整台电脑），<see cref="AirPlayCaptureMode.Process"/> 只抓某个进程（含子进程）。
     /// </summary>
     private AirPlayCaptureMode _captureMode = AirPlayCaptureMode.App;
+
+    /// <summary>本机那一路的对齐微调：用户听出双声时拿它把本机音往后/往前挪。</summary>
+    private int _mirrorTrimMilliseconds;
+
+    /// <summary>当前 monitor 的基准延迟（接收端 latency + 缓冲目标 + 打包余量）。</summary>
+    private int _mirrorBaseDelayMilliseconds;
+
+    private static string MirrorTrimPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Zilux2", "state", "mirror-trim.txt");
     private int _captureProcessId;
 
     /// <summary>
@@ -194,12 +207,17 @@ internal sealed class AirPlayService : IDisposable
     /// <summary>接收端回读的播放状态（updateInfo）；只用来校准页面进度，不是命令。</summary>
     public event Action<AirPlayPlaybackState>? PlaybackStateReceived;
 
-    /// <summary>投送音源模式：本软件 / 整台电脑 / 指定进程。</summary>
+    /// <summary>「本机 + 投送」时给打包/网络留的余量，让本机那一路略微晚于发送时刻。</summary>
+    private const int MirrorPacketAllowanceMilliseconds = 30;
+
+    /// <summary>投送音源模式：本软件 / 整台电脑 / 指定进程 / 本机与投送同时出声。</summary>
     public enum AirPlayCaptureMode
     {
         App,
         System,
         Process,
+        /// <summary>同一份页面 PCM 既投送出去，也按接收端延迟在本机播放（本机不静音）。</summary>
+        Mirror,
     }
 
     /// <summary>
@@ -283,6 +301,7 @@ internal sealed class AirPlayService : IDisposable
     {
         _discovery = discovery;
         _encoderFactory = encoderFactory ?? throw new ArgumentNullException(nameof(encoderFactory));
+        _mirrorTrimMilliseconds = LoadMirrorTrim();
         _airPlay2Factory = airPlay2Factory;
         _airPlay2EncoderFactory = airPlay2EncoderFactory;
         _airPlay2PinFactory = airPlay2PinFactory;
@@ -294,6 +313,13 @@ internal sealed class AirPlayService : IDisposable
         _systemMuteTimer = new Timer(_ => SyncSystemMute(), null, 500, 500);
         HostLog.Info("[airplay] build=capture-diag2-2026-12-09 mute=multi-role+fallback catalog=all-endpoints");
         SystemAudioOutputService.RestoreRenderSilenceOnStartup();
+
+        // 现场自检开关：ZILUX2_MONITOR_SELFTEST=1 时启动后播 0.6 秒低音量正弦，验证本机那一路
+        // 真的能出声（端点被静音、共享模式初始化失败都能在日志里一眼看出来）。
+        if (Environment.GetEnvironmentVariable("ZILUX2_MONITOR_SELFTEST") == "1")
+        {
+            Task.Run(RunLocalMonitorSelfTest);
+        }
         _ = Task.Run(() =>
         {
             try
@@ -1244,6 +1270,160 @@ internal sealed class AirPlayService : IDisposable
     }
 
     /// <summary>
+    /// 自检：用固定延迟环播一段 440 Hz 正弦，确认本机扬声器那一路能真正出声。
+    /// 只由 <c>ZILUX2_MONITOR_SELFTEST=1</c> 触发，正常启动不会跑。
+    /// </summary>
+    private static void RunLocalMonitorSelfTest()
+    {
+        LocalMonitorRenderer? monitor = null;
+        try
+        {
+            monitor = new LocalMonitorRenderer(48000, 2, 160);
+            monitor.SetGain(0.08f);
+            monitor.Start();
+            const int rate = 48000;
+            const int frames = 512;
+            var buffer = new float[frames * 2];
+            var phase = 0.0;
+            var deadline = Stopwatch.StartNew();
+            for (var chunk = 0; chunk < 60; chunk++)
+            {
+                for (var frame = 0; frame < frames; frame++)
+                {
+                    var value = (float)Math.Sin(phase) * 0.2f;
+                    phase += 2 * Math.PI * 440 / rate;
+                    buffer[frame * 2] = value;
+                    buffer[frame * 2 + 1] = value;
+                }
+
+                monitor.Push(buffer, frames);
+                var target = chunk * frames * 1000.0 / rate;
+                var wait = (int)(target - deadline.Elapsed.TotalMilliseconds);
+                if (wait > 0)
+                {
+                    Thread.Sleep(wait);
+                }
+            }
+
+            HostLog.Info(
+                $"[airplay] local monitor selftest ok: device={monitor.DeviceRate}Hz " +
+                $"target={monitor.TargetDelayMilliseconds}ms queued={monitor.QueuedMilliseconds:F0}ms " +
+                $"underruns={monitor.UnderrunFrames} dropped={monitor.DroppedFrames}");
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] local monitor selftest failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            try { monitor?.Dispose(); } catch (Exception) { /* ignore */ }
+        }
+    }
+
+    private static int LoadMirrorTrim()
+    {
+        try
+        {
+            var path = MirrorTrimPath;
+            if (!File.Exists(path))
+            {
+                return 0;
+            }
+
+            return int.TryParse(File.ReadAllText(path).Trim(), out var saved) ? Math.Clamp(saved, -400, 400) : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private void SaveMirrorTrim(int value)
+    {
+        try
+        {
+            var path = MirrorTrimPath;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(path, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] mirror trim save failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 微调「本机 + 投送」里本机那一路的延迟：正值让本机更晚（拉回声），负值让本机更早。
+    /// 只改延迟环的目标深度，不重建会话，投送不中断。
+    /// </summary>
+    public void SetMirrorTrim(int milliseconds)
+    {
+        var value = Math.Clamp(milliseconds, -400, 400);
+        if (Interlocked.Exchange(ref _mirrorTrimMilliseconds, value) == value)
+        {
+            return;
+        }
+
+        SaveMirrorTrim(value);
+
+        var monitor = _streamer?.Monitor;
+        var baseDelay = _mirrorBaseDelayMilliseconds;
+        if (monitor is not null && baseDelay > 0)
+        {
+            monitor.SetTargetDelay(baseDelay + value);
+            HostLog.Info($"[airplay] mirror trim {value}ms -> local delay {baseDelay + value}ms");
+        }
+
+        Publish();
+    }
+
+    /// <summary>
+    /// 「本机 + 投送」：把同一份 tap PCM 也送到默认扬声器，并延迟「接收端 latency + 缓冲目标」，
+    /// 让本机音与接收端出来的音大致重合。失败只记日志，不影响投送本身。
+    /// </summary>
+    private void AttachLocalMonitor(AirPlayStreamer streamer, IAirPlayConnection? connection = null)
+    {
+        AirPlayCaptureMode mode;
+        lock (_gate)
+        {
+            mode = _captureMode;
+        }
+
+        if (mode != AirPlayCaptureMode.Mirror)
+        {
+            return;
+        }
+
+        try
+        {
+            // 基准 = 接收端真正在用的 latency + 本机缓冲目标 + 打包/网络余量，用户微调再叠加。
+            // 接收端可能把 latencyMin 抬高（HomePod 常见），这时按回执值算，否则本机会偏早、听成双声。
+            // 实测（2026-12-10 04:19 那段日志）本机能对上的是「请求延迟 + 发送缓冲」：用户把
+            // 350ms 一路拉到 150–200ms 才重合，正是 120 + 60。接收端回执的 latencyMin 有时比它自己
+            // 真正播出的时间还大，照它算会把本机推晚，所以这里只用请求值 + 环深度。
+            var receiverLatency = streamer.ReceiverLatencyMilliseconds;
+            var baseDelay = Math.Clamp(receiverLatency + BufferTargetMilliseconds + MirrorPacketAllowanceMilliseconds, 20, 2000);
+            _mirrorBaseDelayMilliseconds = baseDelay;
+            var delay = Math.Clamp(baseDelay + Volatile.Read(ref _mirrorTrimMilliseconds), 20, 3000);
+            var monitor = new LocalMonitorRenderer(_audioTap.SampleRate, _audioTap.Channels, delay);
+            monitor.Start();
+            // 本机音量独立：不跟随 AirPlay 的音量滑杆，直接吃系统音量。
+            monitor.SetGain(1f);
+            streamer.Monitor = monitor;
+            HostLog.Info($"[airplay] local monitor started delay={delay}ms device={monitor.DeviceRate}Hz target={monitor.TargetDelayMilliseconds}ms engineLatency={monitor.EngineLatencyMilliseconds:F1}ms");
+        }
+        catch (Exception ex)
+        {
+            HostLog.Warn($"[airplay] local monitor unavailable: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 把当前音源模式翻成一个可被 <see cref="AirPlayStreamer"/> 拉取的 PCM 源：
     /// <c>null</c> 交给 streamer 自己建 <see cref="LoopbackCapture"/>（整机），否则用页面 tap 或
     /// 指定进程 loopback。
@@ -1272,6 +1452,10 @@ internal sealed class AirPlayService : IDisposable
             case AirPlayCaptureMode.System:
                 HostLog.Info("[airplay] capture source: system loopback (whole computer)");
                 return null;
+            case AirPlayCaptureMode.Mirror:
+                // 本机 + 投送：音源仍是页面 tap，本机那一路由 LocalMonitorRenderer 按延迟补出来。
+                HostLog.Info("[airplay] capture source: in-app audio mirrored to local speakers");
+                return _audioTap;
             case AirPlayCaptureMode.Process when processId > 0 && factory is not null:
                 try
                 {
@@ -2024,6 +2208,7 @@ internal sealed class AirPlayService : IDisposable
             streamer.VolumePercent = Volatile.Read(ref _volumePercent);
             _audioTap.Reset();
             var captureSource = CreateCaptureSource(out var ownsCaptureSource);
+            AttachLocalMonitor(streamer, connection);
             streamer.Start(
                 new[] { new AirPlayConnectionTarget(device.Id, connection) },
                 captureSource,
@@ -2259,6 +2444,7 @@ internal sealed class AirPlayService : IDisposable
             // extra latency, so throw it away right before the streamer starts pulling.
             _audioTap.Reset();
             var captureSource = CreateCaptureSource(out var ownsCaptureSource);
+            AttachLocalMonitor(streamer, connection);
             streamer.Start(
                 new[] { new AirPlayConnectionTarget(device.Id, connection) },
                 captureSource,
@@ -2973,6 +3159,7 @@ internal sealed class AirPlayService : IDisposable
                 ? Array.Empty<string>()
                 : _connectQueue.Select(entry => entry.DeviceId).ToArray(),
             CaptureMode = _captureMode,
+            MirrorTrimMilliseconds = Volatile.Read(ref _mirrorTrimMilliseconds),
             CaptureProcessId = _captureProcessId,
             Code = _code,
             Error = _error,

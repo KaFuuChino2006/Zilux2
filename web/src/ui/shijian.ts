@@ -2,6 +2,7 @@ import { onPlayer, playerState } from './player';
 import type { LumiereSongInput, LumiereStage } from './lumiere';
 import type { Theme } from './lumiere-folia/types';
 import { SHIJIAN_SETTINGS_EVENT, shijianSettings, type ShijianSettings } from './shijianSettings';
+import { lyricFontStack } from './lyricFont';
 
 const TEARDOWN_MS = 700;
 const ROMAN = ['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
@@ -427,7 +428,7 @@ export function createShijianStage(options: ShijianStageOptions = {}): LumiereSt
         const seed = hashLine((song?.trackKey ?? '') + '/' + id);
         const rail = radius * trackRatio(seed % TRACK_COUNT);
         const chars = Array.from(song?.lines[id]?.text.trim() || song?.title || '时之狭间');
-        const font = ' "Songti SC","SimSun",Georgia,serif';
+        const font = lyricFontStack(' "Songti SC","SimSun",Georgia,serif', '', 'shijian');
         let size = short * .065 * settings.sizeScale;
         ctx.font = size + 'px' + font;
         const widths = chars.map(ch => ctx.measureText(ch).width + size * .055);

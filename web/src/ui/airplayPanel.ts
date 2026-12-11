@@ -208,6 +208,7 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
         <div class="airplay-source-options" role="group" aria-label="投送声音来源">
           <button class="airplay-source-btn" data-airplay-source="app" type="button" aria-pressed="true" title="只投送 Zilux2 里正在播放的声音">${iconHtml('appWindow', 14)}<span>本软件</span></button>
           <button class="airplay-source-btn" data-airplay-source="system" type="button" aria-pressed="false" title="把整台电脑的扬声器输出全部投送出去（本机扬声器会静音）">${iconHtml('airplay', 14)}<span>整台电脑</span></button>
+          <button class="airplay-source-btn" data-airplay-source="mirror" type="button" aria-pressed="false" title="本机扬声器和接收端同时出声，本机那一路按投送延迟对齐（不会回声）">${iconHtml('speaker', 14)}<span>本机 + 投送</span></button>
         </div>
       </section>
 
@@ -229,6 +230,13 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
           <span class="airplay-latency-value" data-airplay-buffer-value>120 ms</span>
           <button class="airplay-latency-step" data-airplay-buffer-up type="button" aria-label="增加本机缓冲">+</button>
           <span class="airplay-latency-hint" data-airplay-buffer-hint>立即生效</span>
+        </div>
+        <div class="airplay-latency is-mirror" data-airplay-mirror-row hidden>
+          <span class="airplay-latency-label">本机对齐</span>
+          <button class="airplay-latency-step" data-airplay-mirror-down type="button" aria-label="本机音更早">−</button>
+          <span class="airplay-latency-value" data-airplay-mirror-value>0 ms</span>
+          <button class="airplay-latency-step" data-airplay-mirror-up type="button" aria-label="本机音更晚">+</button>
+          <span class="airplay-latency-hint" data-airplay-mirror-hint>调到不重叠</span>
         </div>
       </section>
 
@@ -282,6 +290,11 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
   const bufferUpBtn = query<HTMLButtonElement>(root, '[data-airplay-buffer-up]');
   const bufferValueEl = query<HTMLElement>(root, '[data-airplay-buffer-value]');
   const bufferHintEl = query<HTMLElement>(root, '[data-airplay-buffer-hint]');
+  const mirrorRowEl = query<HTMLElement>(root, '[data-airplay-mirror-row]');
+  const mirrorDownBtn = query<HTMLButtonElement>(root, '[data-airplay-mirror-down]');
+  const mirrorUpBtn = query<HTMLButtonElement>(root, '[data-airplay-mirror-up]');
+  const mirrorValueEl = query<HTMLElement>(root, '[data-airplay-mirror-value]');
+  const mirrorHintEl = query<HTMLElement>(root, '[data-airplay-mirror-hint]');
   const autoBufferBtn = query<HTMLButtonElement>(root, '[data-airplay-auto]');
   const sourceBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-airplay-source]'));
   const countEl = query<HTMLElement>(root, '[data-airplay-count]');
@@ -533,6 +546,30 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     if (!airplay.hostAvailable()) return;
     setAirplayBufferTarget(airplayBufferTargetMs() + delta);
     paintBuffer();
+    paintMirrorTrim();
+  };
+
+  /** 「本机 + 投送」时本机那一路的对齐微调：±10ms 一步，边播边调不打断投送。 */
+  const paintMirrorTrim = (): void => {
+    const hostReady = airplay.hostAvailable();
+    const viewMode = current.captureMode === 'process' ? 'app' : current.captureMode;
+    const value = current.mirrorTrimMs;
+    mirrorRowEl.hidden = viewMode !== 'mirror';
+    mirrorValueEl.textContent = `${value > 0 ? '+' : ''}${value} ms`;
+    mirrorDownBtn.disabled = !hostReady || value <= -400;
+    mirrorUpBtn.disabled = !hostReady || value >= 400;
+    mirrorHintEl.textContent = value === 0
+      ? '听到重叠就调'
+      : hostReady && current.actives.length > 0
+        ? '已生效'
+        : '下次投送生效';
+    mirrorHintEl.classList.toggle('is-pending', false);
+  };
+
+  const stepMirrorTrim = (delta: number): void => {
+    if (!airplay.hostAvailable()) return;
+    airplay.setMirrorTrim(current.mirrorTrimMs + delta);
+    paintMirrorTrim();
   };
 
   const paintSource = (): void => {
@@ -548,12 +585,14 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     const live = current.actives.length > 0;
     if (viewMode === 'system') {
       sourceHintEl.textContent = live ? '整台电脑已接入，切换会重连' : '整台电脑的声音都会投送';
+    } else if (viewMode === 'mirror') {
+      sourceHintEl.textContent = live ? '本机与接收端同时出声，切换会重连' : '同一份声音：本机扬声器 + 接收端';
     } else {
       sourceHintEl.textContent = live ? '只投送软件内音频，切换会重连' : '只投送软件内正在播放的声音';
     }
   };
 
-  const chooseCaptureMode = (mode: 'app' | 'system'): void => {
+  const chooseCaptureMode = (mode: 'app' | 'system' | 'mirror'): void => {
     if (!airplay.hostAvailable()) return;
     setAirplayCaptureSource(mode);
     paintSource();
@@ -710,6 +749,7 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
     restoreVolumes();
     paintLatency();
     paintBuffer();
+    paintMirrorTrim();
     paintSource();
 
     // 底部说明跟着投送状态走：投送中提示本机会自动静音并恢复，否则说明默认行为
@@ -764,17 +804,20 @@ export function createAirplayPanel(options: AirplayPanelOptions = {}): AirplayPa
 
   latencyDownBtn.addEventListener('click', () => stepLatency(-AIRPLAY_LATENCY_STEP));
   latencyUpBtn.addEventListener('click', () => stepLatency(AIRPLAY_LATENCY_STEP));
+  mirrorDownBtn.addEventListener('click', () => stepMirrorTrim(-10));
+  mirrorUpBtn.addEventListener('click', () => stepMirrorTrim(10));
   bufferDownBtn.addEventListener('click', () => stepBuffer(-AIRPLAY_BUFFER_STEP));
   bufferUpBtn.addEventListener('click', () => stepBuffer(AIRPLAY_BUFFER_STEP));
   autoBufferBtn.addEventListener('click', () => {
     if (!airplay.hostAvailable()) return;
     setAirplayAutoBuffer(!airplayAutoBuffer());
     paintBuffer();
+    paintMirrorTrim();
   });
 
   for (const button of sourceBtns) {
     button.addEventListener('click', () => {
-      chooseCaptureMode((button.dataset.airplaySource ?? 'app') as 'app' | 'system');
+      chooseCaptureMode((button.dataset.airplaySource ?? 'app') as 'app' | 'system' | 'mirror');
     });
   }
 

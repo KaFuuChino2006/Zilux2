@@ -74,6 +74,9 @@ public partial class MainWindow : Window
     private const double MiniCompactHeightDip = 100;
     private const double MiniWideWidthDip = 520;
     private const double MiniWideHeightDip = 150;
+    // 迷你小窗的方形形态（点封面展开）：边长按苹果的 352 走，右下角锚点不动。
+    private const double MiniCoverSizeDip = 352;
+    private bool _miniCoverExpanded;
     private const double MiniMinWidthDip = 360;
     private const double MiniMinHeightDip = 100;
     private const double MiniScreenMarginDip = 12;
@@ -766,6 +769,16 @@ public partial class MainWindow : Window
         StartStartupRevealWatchdog();
         ApplyDesktopLyricsSettings();
         ApplyBackgroundLyricsSettings();
+        // 显示器插拔 / 换分辨率：按新的屏矩形重建背景歌词窗口（多屏勾选要跟着走）。
+        try
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[bgLyrics] display watcher failed: {exception.Message}");
+        }
+
         StartWallpaperHost();
         // 启动时就是最大化（设置项 startMaximized）时，StateChanged 发生在 _hwnd 赋值之前，
         // 那一次 Snap 会被守卫挡掉；这里补一次。
@@ -786,7 +799,13 @@ public partial class MainWindow : Window
         host.OnlineSource = () => App.Online?.Endpoint is { } endpoint ? (endpoint.Port, endpoint.Token) : null;
             // 壁纸表面和桌面歌词都插在图标层正下方，谁后插谁在上面。
             // 壁纸重挂之后让歌词重新挂一次，避免壁纸把歌词盖住。
-            host.DesktopSurfacesReady += () => _backgroundLyricsWindow?.RaiseAboveWallpaper();
+            host.DesktopSurfacesReady += () =>
+            {
+                foreach (var lyricsWindow in _backgroundLyricsWindows.Values)
+                {
+                    lyricsWindow.RaiseAboveWallpaper();
+                }
+            };
             host.AttachInApp(RootGrid);
             host.StateChanged += OnWallpaperStateChanged;
             host.Start();
@@ -896,12 +915,15 @@ public partial class MainWindow : Window
         // 注意：它跟的是「主屏桌面层」那张，不是软件内背景层——换桌面壁纸时要立刻跟上。
         var online = _wallpaperHost?.OnlineSource?.Invoke();
         var desktopPayload = _wallpaperHost?.BuildPrimaryDesktopPayload() ?? payload;
-        _backgroundLyricsWindow?.PostWallpaperState(
-            Zilux2.Wallpaper.WallpaperStateJson.Build(
-                desktopPayload,
-                null,
-                online is { } endpoint ? $"http://127.0.0.1:{endpoint.Port}" : null,
-                online?.Token));
+        var lyricsState = Zilux2.Wallpaper.WallpaperStateJson.Build(
+            desktopPayload,
+            null,
+            online is { } endpoint ? $"http://127.0.0.1:{endpoint.Port}" : null,
+            online?.Token);
+        foreach (var lyricsWindow in _backgroundLyricsWindows.Values)
+        {
+            lyricsWindow.PostWallpaperState(lyricsState);
+        }
     }
 
     /// <summary>壁纸页「添加素材」：弹系统多选文件框，导入到本地库（复制进库目录）。</summary>
@@ -1188,9 +1210,12 @@ public partial class MainWindow : Window
 
     // 桌面背景歌词：把一个 WebView2 窗口挂到桌面壁纸层（Progman 的图标层下方）当播放器用。
     // 歌词页的视觉效果、背景模式、样式设置都来自同一份站点存储，窗口只负责渲染。
-    private DesktopBackgroundWindow? _backgroundLyricsWindow;
+    // 多屏：勾了几块屏就开几个背景窗，键是 Screen.DeviceName（DISPLAY1 这种）。
+    private readonly Dictionary<string, DesktopBackgroundWindow> _backgroundLyricsWindows = new(StringComparer.OrdinalIgnoreCase);
     // 最近一次 online 事件（端口/token）。背景窗还没创建时先缓存，等窗口 Show 后补发（B04）。
     private string? _lastOnlineJson;
+    // 最近一次媒体快照：背景窗晚于播放队列就绪时，必须补发一次，否则话语待播栏和 AM 光都是空的。
+    private string? _lastMediaJson;
     private uint _taskbarCreatedMessage;
 
     private void OnHostEnvironmentReady()
@@ -1221,11 +1246,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_backgroundLyricsWindow is not null)
-        {
-            return;
-        }
-
         // 背景窗口必须复用主窗口的 WebView2 环境（同 user data folder 才能共享站点存储）；
         // 环境可能还在初始化，等 SharedEnvironmentReady 回调时再补一次。
         var environment = _host?.SharedEnvironment;
@@ -1234,19 +1254,98 @@ public partial class MainWindow : Window
             return;
         }
 
-        var window = new DesktopBackgroundWindow(environment, _settings, _plan);
+        var targets = BackgroundLyricsScreenTargets();
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var screen in targets)
+        {
+            keep.Add(screen.DeviceName);
+        }
+
+        // 取消勾选的屏：把对应窗口关掉（改设置即时生效，不用关掉再开背景歌词）。
+        foreach (var key in _backgroundLyricsWindows.Keys.ToArray())
+        {
+            if (!keep.Contains(key))
+            {
+                CloseBackgroundLyricsWindow(key);
+            }
+        }
+
+        foreach (var screen in targets)
+        {
+            if (_backgroundLyricsWindows.ContainsKey(screen.DeviceName))
+            {
+                continue;
+            }
+
+            CreateBackgroundLyricsWindow(environment, screen);
+        }
+    }
+
+    /// <summary>勾选的屏（空 = 主屏）。勾了但已经拔掉的屏跳过，一块都不剩时退回主屏。</summary>
+    private List<System.Windows.Forms.Screen> BackgroundLyricsScreenTargets()
+    {
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        var wanted = _settings?.BackgroundLyricsScreens ?? Array.Empty<string>();
+        var targets = new List<System.Windows.Forms.Screen>();
+        foreach (var key in wanted)
+        {
+            var screen = Zilux2.Wallpaper.MonitorCatalog.Find(screens, key);
+            if (screen is null || targets.Contains(screen))
+            {
+                continue;
+            }
+
+            targets.Add(screen);
+        }
+
+        if (targets.Count == 0)
+        {
+            var primary = screens.FirstOrDefault(candidate => candidate.Primary) ?? screens.FirstOrDefault();
+            if (primary is not null)
+            {
+                targets.Add(primary);
+            }
+        }
+
+        return targets;
+    }
+
+    private void CreateBackgroundLyricsWindow(Microsoft.Web.WebView2.Core.CoreWebView2Environment environment, System.Windows.Forms.Screen screen)
+    {
+        var bounds = screen.Bounds;
+        var window = new DesktopBackgroundWindow(
+            environment, _settings!, _plan, bounds.X, bounds.Y, bounds.Width, bounds.Height, screen.DeviceName);
         window.Closed += OnBackgroundLyricsClosed;
         window.InitFailed += OnBackgroundLyricsInitFailed;
-        _backgroundLyricsWindow = window;
+        window.PlaybackCommandRequested += (action, positionMs, queueIndex) =>
+            _host?.SendPlaybackCommand(action, positionMs, queueIndex);
+        window.UiCommandRequested += (action) =>
+        {
+            if (action != "quickSettings") return;
+            // 背景页没有主窗口的快捷设置节点：先把主窗口从托盘/最小化恢复，再让页面开面板。
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                ShowFromTray();
+                _host?.SendUiCommand("quickSettings");
+            }));
+        };
+        _backgroundLyricsWindows[screen.DeviceName] = window;
         window.Show();
         // 场景页可能在 online 事件之后才打开：把最近一次端点补发过去（B04）。
         window.PostOnlineInfo(_lastOnlineJson);
-        HostLog.Info("[bgLyrics] desktop background window shown");
+        // 媒体快照同理：没有这次补发，背景页首次打开时话语队列为空、AM 光也没有频谱。
+        if (!string.IsNullOrEmpty(_lastMediaJson)) window.PostMediaJson(_lastMediaJson);
+        HostLog.Info(
+            $"[bgLyrics] desktop background window shown screen={Zilux2.Wallpaper.MonitorCatalog.Short(screen.DeviceName)} bounds={bounds.X},{bounds.Y} {bounds.Width}x{bounds.Height} total={_backgroundLyricsWindows.Count}");
     }
 
     internal void ForwardToBackgroundLyrics(string json)
     {
-        _backgroundLyricsWindow?.PostJson(json);
+        _lastMediaJson = json;
+        foreach (var window in _backgroundLyricsWindows.Values)
+        {
+            window.PostMediaJson(json);
+        }
     }
 
     /// <summary>主 WebView 收到 online 端点时同步给背景歌词场景（B04）；窗口未开先缓存。</summary>
@@ -1258,7 +1357,10 @@ public partial class MainWindow : Window
         }
 
         _lastOnlineJson = json;
-        _backgroundLyricsWindow?.PostOnlineInfo(json);
+        foreach (var window in _backgroundLyricsWindows.Values)
+        {
+            window.PostOnlineInfo(json);
+        }
     }
 
     /// <summary>页面播放状态变化 → 托盘菜单文案同步（B23）。</summary>
@@ -1327,10 +1429,44 @@ public partial class MainWindow : Window
 
     private void OnBackgroundLyricsClosed(object? sender, EventArgs e)
     {
-        if (ReferenceEquals(_backgroundLyricsWindow, sender))
+        foreach (var pair in _backgroundLyricsWindows.ToArray())
         {
-            _backgroundLyricsWindow = null;
-            HostLog.Info("[bgLyrics] desktop background window closed");
+            if (!ReferenceEquals(pair.Value, sender))
+            {
+                continue;
+            }
+
+            _backgroundLyricsWindows.Remove(pair.Key);
+            HostLog.Info($"[bgLyrics] desktop background window closed screen={Zilux2.Wallpaper.MonitorCatalog.Short(pair.Key)}");
+        }
+    }
+
+    /// <summary>显示器插拔/分辨率变化：屏矩形变了，全部重建一次（延迟一点，等 Explorer 把桌面层布局好）。</summary>
+    private async void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_isExiting || _settings?.BackgroundLyricsEnabled != true)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Delay(400);
+            if (_isExiting || _settings?.BackgroundLyricsEnabled != true)
+            {
+                return;
+            }
+
+            HostLog.Info("[bgLyrics] display settings changed, rebuilding background windows");
+            CloseBackgroundLyrics();
+            await Task.Delay(200);
+            ApplyBackgroundLyricsSettings();
+            // 屏矩形变了，设置里的多选屏文案（分辨率）跟着刷新。
+            _host?.PostScreens();
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[bgLyrics] display rebuild failed: {exception.Message}");
         }
     }
 
@@ -1369,13 +1505,25 @@ public partial class MainWindow : Window
 
     private void CloseBackgroundLyrics()
     {
-        var window = _backgroundLyricsWindow;
-        if (window is null)
+        if (_backgroundLyricsWindows.Count == 0)
         {
             return;
         }
 
-        _backgroundLyricsWindow = null;
+        foreach (var key in _backgroundLyricsWindows.Keys.ToArray())
+        {
+            CloseBackgroundLyricsWindow(key);
+        }
+    }
+
+    private void CloseBackgroundLyricsWindow(string key)
+    {
+        if (!_backgroundLyricsWindows.TryGetValue(key, out var window))
+        {
+            return;
+        }
+
+        _backgroundLyricsWindows.Remove(key);
         window.Closed -= OnBackgroundLyricsClosed;
         try
         {
@@ -1384,14 +1532,14 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             // Explorer 重启时父窗口先被销毁，这里再 Close 可能抛「窗口已关闭」。
-            HostLog.Warn($"[bgLyrics] close background window failed: {exception.Message}");
+            HostLog.Warn($"[bgLyrics] close background window failed screen={Zilux2.Wallpaper.MonitorCatalog.Short(key)}: {exception.Message}");
         }
 
         // Close 失败时窗口对象可能还没走过 OnClosed（HWND 已被 Explorer 连带销毁），
         // 这里补一次释放并抑制 HwndHost 终结器，避免终结器线程上的 COM 异常终止进程。
         window.DisposeBrowser();
 
-        HostLog.Info("[bgLyrics] desktop background window hidden");
+        HostLog.Info($"[bgLyrics] desktop background window hidden screen={Zilux2.Wallpaper.MonitorCatalog.Short(key)}");
     }
 
     private void OnStateChanged(object? sender, EventArgs e)
@@ -1682,6 +1830,52 @@ public partial class MainWindow : Window
         {
             ExitMiniMode();
         }
+    }
+
+    /// <summary>
+    /// 迷你小窗的两态：扁条（420×120）与方形封面（352×352）。
+    /// 只改窗口尺寸，右下角锚点保持不动；页面自己负责两种形态的排版。
+    /// </summary>
+    public void SetMiniCover(bool expanded)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => SetMiniCover(expanded)));
+            return;
+        }
+
+        if (!_miniMode || expanded == _miniCoverExpanded) return;
+        _miniCoverExpanded = expanded;
+
+        // 方形封面比扁条高，窗口约束要先放宽，否则 Min/Max 会把尺寸夹回去（表现为点了没反应）。
+        var targetWidth = expanded
+            ? Math.Max(MiniCoverSizeDip, Math.Min(MinWidth, MiniCoverSizeDip))
+            : Math.Clamp(Width, MiniMinWidthDip, 900);
+        var targetHeight = expanded ? MiniCoverSizeDip : MiniDefaultHeightDip;
+        var right = Left + Width;
+        var bottom = Top + Height;
+
+        MinWidth = Math.Min(MinWidth, targetWidth);
+        MinHeight = Math.Min(MinHeight, targetHeight);
+        MaxWidth = Math.Max(MaxWidth, targetWidth);
+        MaxHeight = Math.Max(MaxHeight, targetHeight);
+
+        try
+        {
+            Width = targetWidth;
+            Height = targetHeight;
+            Left = right - targetWidth;
+            Top = bottom - targetHeight;
+        }
+        catch (Exception error)
+        {
+            HostLog.Warn($"window.miniCover failed: {error.Message}");
+            _miniCoverExpanded = !expanded;
+            return;
+        }
+
+        _host?.NotifyMiniCover(expanded);
+        HostLog.Info($"window.miniCover expanded={expanded} size={targetWidth}x{targetHeight}");
     }
 
     /// <summary>
@@ -3105,7 +3299,10 @@ public partial class MainWindow : Window
 
             Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
             {
-                _backgroundLyricsWindow?.RepositionToDesktop();
+                foreach (var lyricsWindow in _backgroundLyricsWindows.Values)
+                {
+                    lyricsWindow.RepositionToDesktop();
+                }
                 // 桌面壁纸是独立子窗口，不会跟着 WPF 布局走：不显式重铺就停在旧尺寸
                 // （分辨率/缩放变了 → 黑边/拉伸；新插的屏 → 完全没有壁纸）。
                 _wallpaperHost?.RepositionDesktop();

@@ -30,6 +30,11 @@ const PRESETS: {name: string; patch: Partial<OverlapSettings>}[] = [
   {name: '夜蓝', patch: {paper: '#04060d', ink: '#dfe7ff', accent: '#8aa0ff', followCover: false}},
   {name: '朱砂', patch: {paper: '#120607', ink: '#ffd9c2', accent: '#ff5a3c', followCover: false}},
   {name: '宣纸', patch: {paper: '#efe6d4', ink: '#2b2620', accent: '#b4543a', followCover: false}},
+  // 两档“场景”：不是配色，而是把这 58 层收成两种可信的状态。
+  // 静谧：只剩光、纸、字 —— 装饰压到很轻，窗框影与颗粒都关掉，画面几乎静止。
+  {name: '静谧', patch: {...OVERLAP_DEFAULTS, followCover: true, decorAlpha: 0.22, grain: 0, vignette: 0.35, showWindowFrame: false, showHud: false, handheld: 0, lensDistortion: 0}},
+  // 雨夜：冷色纸、窗外下雨、屋里只有很小的主光 —— 玻璃水汽与叶影都重一些。
+  {name: '雨夜', patch: {...OVERLAP_DEFAULTS, followCover: false, paper: '#0b0f14', ink: '#e4ebf2', accent: '#7fa8d8', rainGlass: 0.6, leafShadow: 0.45, keyLight: 0.16, decorAlpha: 0.85, vignette: 0.5}},
 ];
 
 let opened: HTMLElement | null = null;
@@ -348,7 +353,8 @@ export function openOverlapSettingsSheet(): void {
       color.append(h('div', {class: 'ts-hint', text: '纸面是画面的底色，文字与强调色用于字形、括号、轨迹和刻度尺。'}));
     }
 
-    for (const category of ['文字', '运镜', '镜头', '旋转', '落点', '旧句', '字间动效', '装饰', '印刷与画质', '高级']) {
+    // 背景装饰整块停用后，只保留与文字相关的分组；装饰/光学/纸面等分组不再显示。
+    for (const category of ['文字', '运镜', '旋转', '落点', '旧句', '字间动效']) {
       let section: HTMLElement;
       if (category === '高级') {
         const body = h('div', {class: 'ts-group-body'});
@@ -361,11 +367,6 @@ export function openOverlapSettingsSheet(): void {
         section = body;
       } else {
         section = group(category);
-      }
-      if (category === '装饰') {
-        segments(section, '扰乱场样式', [['mixed', '按句变化'], ['wind', '风线'], ['ticks', '偏移刻线']], draft.fieldStyle, id => {
-          draft.fieldStyle = id as typeof draft.fieldStyle;
-        });
       }
       if (category === '落点') {
         segments(section, '落位方式', [['scatter', '随机散点'], ['grid', '阶梯格']], draft.placement, id => {

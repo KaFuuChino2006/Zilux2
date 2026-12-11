@@ -509,3 +509,317 @@ html.is-pb-expanded .app.is-mini .playerbar .pb-meta {
 .app.is-mini .pb-stem {
   display: none !important;
 }
+
+/* ── 方形封面态：窗口变成 352×352，封面铺满，控件叠在上面 ──────────────── */
+.app.is-mini.is-mini-cover .playerbar-wrap {
+  padding: 0;
+}
+
+.app.is-mini.is-mini-cover .playerbar {
+  position: relative;
+  display: block;
+  padding: 0 !important;
+  background: #0b0b0d !important;
+}
+
+.app.is-mini.is-mini-cover .pb-cover {
+  position: absolute !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.app.is-mini.is-mini-cover .pb-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 底部压一层渐变，保证文字压在图上也读得清。 */
+.app.is-mini.is-mini-cover .playerbar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, .72), rgba(0, 0, 0, .18) 42%, rgba(0, 0, 0, 0) 68%);
+  opacity: 1;
+  transition: opacity .32s var(--ease);
+}
+
+.app.is-mini.is-mini-cover .pb-meta,
+.app.is-mini.is-mini-cover .pb-progress,
+.app.is-mini.is-mini-cover .pb-controls,
+.app.is-mini.is-mini-cover .pb-actions,
+.app.is-mini.is-mini-cover .pb-extra,
+.app.is-mini.is-mini-cover .pb-mini-line {
+  position: relative;
+  z-index: 2;
+}
+
+.app.is-mini.is-mini-cover .pb-meta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 74px;
+  padding: 0 26px;
+  text-align: center;
+  max-width: none !important;
+  width: auto !important;
+  flex: none !important;
+}
+
+.app.is-mini.is-mini-cover .pb-title {
+  font-size: 19px;
+  line-height: 1.28;
+}
+
+.app.is-mini.is-mini-cover .pb-artist {
+  margin-top: 2px;
+  font-size: 14px;
+  opacity: .72;
+}
+
+.app.is-mini.is-mini-cover .pb-progress {
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  bottom: 58px;
+  margin: 0;
+  max-width: none;
+}
+
+.app.is-mini.is-mini-cover .pb-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  margin: 0;
+}
+
+.app.is-mini.is-mini-cover .pb-mini-line,
+.app.is-mini.is-mini-cover .pb-actions,
+.app.is-mini.is-mini-cover .pb-extra {
+  display: none !important;
+}
+
+/* 鼠标不动 2.2 秒：除了封面和标题，其余全淡掉。 */
+.app.is-mini-cover.is-mini-idle .pb-meta,
+.app.is-mini-cover.is-mini-idle .pb-progress,
+.app.is-mini-cover.is-mini-idle .pb-controls {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity .42s var(--ease), transform .42s var(--ease);
+  pointer-events: none;
+}
+
+.app.is-mini-cover.is-mini-idle .playerbar::after {
+  opacity: 0;
+}
+
+/* 方形态：上一首 / 播放 / 下一首 三颗都在，尺寸放大；迷你收起的规则一律覆盖。 */
+.app.is-mini.is-mini-cover .pb-controls .pb-btn {
+  display: grid !important;
+  width: 44px !important;
+  height: 44px !important;
+  max-width: 44px !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  color: #fff;
+  background: none;
+  box-shadow: none;
+}
+
+.app.is-mini.is-mini-cover .pb-controls .pb-btn.is-main {
+  width: 52px !important;
+  height: 52px !important;
+  max-width: 52px !important;
+}
+
+.app.is-mini.is-mini-cover .pb-controls .pb-btn svg {
+  width: 26px;
+  height: 26px;
+}
+
+.app.is-mini.is-mini-cover .pb-controls .pb-btn.is-main svg {
+  width: 34px;
+  height: 34px;
+}
+
+.app.is-mini.is-mini-cover .pb-meta { bottom: 86px; }
+.app.is-mini.is-mini-cover .pb-progress { bottom: 66px; }
+.app.is-mini.is-mini-cover .pb-controls { bottom: 10px; }
+
+/* 方形态：这些定位必须压过迷你态原有规则（原规则把 meta 钉在底部，标题会被裁掉一半）。 */
+.app.is-mini.is-mini-cover .pb-meta {
+  bottom: 88px !important;
+  padding: 0 26px !important;
+}
+.app.is-mini.is-mini-cover .pb-meta :is(.pb-title, .pb-artist) {
+  color: #fff !important;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, .55);
+}
+.app.is-mini.is-mini-cover .pb-progress { bottom: 64px !important; }
+.app.is-mini.is-mini-cover .pb-controls { bottom: 8px !important; height: 56px; }
+
+/* 迷你窗只留播放条：分离进度卡、toast 这些挂在 body 上的浮层一律不露头。 */
+body.is-mini .stem-dl,
+body.is-mini .toasts,
+body.is-mini .upnext,
+body.is-mini .quick-panel {
+  display: none !important;
+}
+
+/* 封面是拖窗口的手柄，不是可拖拽的图片；否则一按就变成拖图。 */
+.app.is-mini .pb-cover img,
+.app.is-mini .pb-cover {
+  -webkit-user-drag: none;
+  user-drag: none;
+  user-select: none;
+}
+
+/* 方形态细节对齐：时间行回到进度条下方左右两端，控制行贴底。 */
+.app.is-mini.is-mini-cover .pb-mini-line {
+  display: flex !important;
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  bottom: 44px;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .86);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, .5);
+  z-index: 2;
+}
+
+.app.is-mini.is-mini-cover .pb-mini-next { display: none; }
+.app.is-mini.is-mini-cover .pb-mini-time { opacity: 1; }
+
+/* 方形态纵向排布（自下而上）：控制行 → 时间行 → 进度条 → 标题/艺人，互不重叠。 */
+.app.is-mini.is-mini-cover .pb-controls {
+  bottom: 6px !important;
+  height: 52px;
+  left: 0;
+  right: 0;
+}
+.app.is-mini.is-mini-cover .pb-mini-line {
+  bottom: 62px !important;
+  left: 24px !important;
+  right: 24px !important;
+  height: 16px;
+  line-height: 16px;
+}
+.app.is-mini.is-mini-cover .pb-progress {
+  bottom: 84px !important;
+  left: 24px !important;
+  right: 24px !important;
+}
+.app.is-mini.is-mini-cover .pb-meta {
+  bottom: 108px !important;
+  left: 0;
+  right: 0;
+  height: auto;
+}
+
+.app.is-mini.is-mini-cover .pb-mini-line > *:not(.pb-mini-time) { display: none !important; }
+
+/* 方形态底部要压住封面本身的画，否则标题和进度会跟专辑图上的字糊在一起。 */
+.app.is-mini.is-mini-cover .playerbar::after {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, .90) 0%,
+    rgba(0, 0, 0, .74) 26%,
+    rgba(0, 0, 0, .34) 46%,
+    rgba(0, 0, 0, 0) 66%
+  ) !important;
+}
+.app.is-mini.is-mini-cover .pb-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+.app.is-mini.is-mini-cover .pb-artist {
+  font-size: 12px;
+  color: rgba(255, 255, 255, .72) !important;
+  margin-top: 3px;
+}
+
+.app.is-mini .pb-meta,
+.app.is-mini .pb-progress,
+.app.is-mini .pb-mini-line,
+.app.is-mini .pb-controls { z-index: 2; }
+.app.is-mini .pb-cover { z-index: 0; }
+
+
+/* 小窗不做任何投影：标题、时间、按钮全部平贴。 */
+.app.is-mini .pb-title,
+.app.is-mini .pb-artist,
+.app.is-mini .pb-mini-line,
+.app.is-mini .pb-controls { text-shadow: none !important; }
+.app.is-mini .pb-controls .pb-btn svg { filter: none !important; }
+.app.is-mini .pb-leading { position: relative; }
+.app.is-mini .pb-meta, .app.is-mini .pb-progress,
+.app.is-mini .pb-mini-line, .app.is-mini .pb-controls { z-index: 3; }
+
+/* 封面点击提示：扁条上显示「放大」，方形态显示「收起」。 */
+.app.is-mini .pb-cover { position: relative; }
+.app.is-mini .pb-cover::after {
+  content: '';
+  z-index: 3;
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .34) center / 12px 12px no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M9.5 3H13v3.5M6.5 13H3V9.5'/%3E%3Cpath d='M13 3 9.6 6.4M3 13l3.4-3.4'/%3E%3C/svg%3E");
+  opacity: .78;
+  pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+.app.is-mini.is-mini-cover .pb-cover::after {
+  right: 10px;
+  top: 10px;
+  width: 22px;
+  height: 22px;
+  background-size: 14px 14px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M13 6.5V3H9.5M3 9.5V13h3.5'/%3E%3Cpath d='M13 3 9.6 6.4M3 13l3.4-3.4'/%3E%3C/svg%3E");
+}
+.app.is-mini .pb-cover:hover::after { opacity: 1; transform: scale(1.06); }
+
+/* 方形态：悬停不改任何几何，避免鼠标一动「作者名」跟着跳。 */
+.app.is-mini.is-mini-cover .pb-meta,
+.app.is-mini.is-mini-cover .pb-title,
+.app.is-mini.is-mini-cover .pb-artist {
+  transform: none !important;
+  transition: none !important;
+}
+.app.is-mini.is-mini-cover .pb-artist { margin-top: 2px !important; }
+
+/* 鼠标离开后收起：信息层整体淡出，不再被 !important 的 opacity:1 挡住。 */
+.app.is-mini.is-mini-cover .pb-meta,
+.app.is-mini.is-mini-cover .pb-progress,
+.app.is-mini.is-mini-cover .pb-mini-line,
+.app.is-mini.is-mini-cover .pb-controls {
+  transition: opacity .34s ease;
+}
+.app.is-mini.is-mini-cover.is-mini-idle .pb-meta,
+.app.is-mini.is-mini-cover.is-mini-idle .pb-progress,
+.app.is-mini.is-mini-cover.is-mini-idle .pb-mini-line,
+.app.is-mini.is-mini-cover.is-mini-idle .pb-controls,
+.app.is-mini.is-mini-cover.is-mini-idle .pb-controls .pb-btn {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

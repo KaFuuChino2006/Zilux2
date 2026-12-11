@@ -219,6 +219,18 @@ internal sealed class SettingsService : IDisposable
         }
     }
 
+    /// <summary>桌面背景歌词铺在哪几块屏（Screen.DeviceName；空数组 = 主屏）。</summary>
+    internal string[] BackgroundLyricsScreens
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return (string[])_state.General.BackgroundLyricsScreens.Clone();
+            }
+        }
+    }
+
     /// <summary>「切换系统输出」快捷键参与轮换的设备 ID（空数组 = 全部活动播放设备）。</summary>
     internal string[] SystemOutputRotation
     {
@@ -789,11 +801,12 @@ internal sealed class SettingsService : IDisposable
         "general" => name is "splash" or "splashTitle" or "splashSubtitle" or "startMaximized" or "autoLaunch" or "autoStartHidden" or "watchLocalFolder"
             or "mediaSession" or "desktopLyrics" or "desktopLyricsLocked" or "desktopLyricsFontSize" or "desktopLyricsTopmost"
             or "desktopLyricsWeight" or "desktopLyricsBackdropOpacity" or "backgroundLyrics"
+            or "backgroundLyricsScreens"
             or "desktopLyricsLeft" or "desktopLyricsTop" or "systemOutputRotation"
             or "desktopLyricsStyle" or "desktopLyricsFanLines" or "desktopLyricsFanWidth"
             or "uiTemplate" or "closeAction",
         "appearance" => name is "theme" or "reduceMotion" or "glow" or "lyricsSize"
-            or "playerBarExpanded" or "miniSize" or "miniAlwaysOnTop",
+            or "playerBarExpanded" or "miniSize" or "miniAlwaysOnTop" or "motionBlur",
         "playback" => name is "defaultSource" or "searchLimit" or "volume" or "audioReactive" or "quality"
             or "eqEnabled" or "eqPreset" or "eqGains" or "fadeEnabled" or "fadeMs"
             or "fadeOutMs" or "fadeInMs" or "fadeCurve" or "fadeVocal" or "fadeVocalTailMs"
@@ -974,6 +987,9 @@ internal sealed class SettingsService : IDisposable
                 state.General.DesktopLyricsBackdropOpacity, "general.desktopLyricsBackdropOpacity", keys);
             state.General.BackgroundLyrics = ReadBool(
                 general, "backgroundLyrics", state.General.BackgroundLyrics, "general.backgroundLyrics", keys);
+            state.General.BackgroundLyricsScreens = ReadStringArray(
+                general, "backgroundLyricsScreens", 8, 128,
+                state.General.BackgroundLyricsScreens, "general.backgroundLyricsScreens", keys);
             state.General.DesktopLyricsLeft = ReadCoordinate(
                 general, "desktopLyricsLeft", state.General.DesktopLyricsLeft, "general.desktopLyricsLeft", keys);
             state.General.DesktopLyricsTop = ReadCoordinate(
@@ -1020,6 +1036,8 @@ internal sealed class SettingsService : IDisposable
                 appearance, "miniSize", AppearanceSettings.MiniSizes, state.Appearance.MiniSize, "appearance.miniSize", keys);
             state.Appearance.MiniAlwaysOnTop = ReadBool(
                 appearance, "miniAlwaysOnTop", state.Appearance.MiniAlwaysOnTop, "appearance.miniAlwaysOnTop", keys);
+            state.Appearance.MotionBlur = ReadIntInRange(
+                appearance, "motionBlur", 0, 12, state.Appearance.MotionBlur, "appearance.motionBlur", keys);
         }
 
         if (TryGetObject(document, "playback", out var playback))

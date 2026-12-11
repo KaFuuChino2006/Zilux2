@@ -272,12 +272,12 @@ export function normalizeTextBetaSettings(input: Partial<TextBetaSettings> | nul
   const pool = Array.isArray(input?.pool)
     ? Array.from(new Set(input.pool.filter((id): id is string => typeof id === 'string' && enterIds.has(id))))
       .sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
-      .slice(0, 16)
+      .slice(0, TEXT_PRESETS.length)
     : [...TEXTBETA_DEFAULT_POOL];
   const exitPool = Array.isArray(input?.exitPool)
     ? Array.from(new Set(input.exitPool.filter((id): id is string => typeof id === 'string' && exitIds.has(id))))
       .sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
-      .slice(0, 16)
+      .slice(0, TEXT_PRESETS.length)
     : [...TEXTBETA_DEFAULT_EXIT_POOL];
   // 整句预设永远是池子的第一个：面板上只有一排池子按钮，不再单独选「整句预设」。
   const preset = pool.length > 0 ? pool[0] : fallbackPreset;

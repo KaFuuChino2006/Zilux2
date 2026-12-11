@@ -315,6 +315,247 @@
   background: rgb(var(--overlay-rgb) / 0.03);
 }
 
+/* 开发者页的反馈方式：只读地址 + 一键复制，避免 WebView2 拦截外链弹窗 */
+.set-contact-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin-top: 2px;
+  padding: 2px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgb(var(--overlay-rgb) / 0.03);
+}
+
+.set-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  border-top: 1px solid var(--line);
+}
+
+.set-contact-row:first-child {
+  border-top: none;
+}
+
+.set-contact-label {
+  flex: none;
+  width: 56px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.set-contact-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+  font-family: var(--font-num);
+  font-size: 12px;
+  user-select: text;
+}
+
+.set-contact-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.set-contact-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* 设置 → 存储 → 全量预设：命名保存、加载、导出、文件导入 */
+.set-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.set-preset-save {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.set-preset-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgb(var(--overlay-rgb) / 0.035);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.set-preset-input::placeholder {
+  color: var(--muted);
+}
+
+.set-preset-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgb(var(--accent-rgb, 217 192 141) / 0.14);
+}
+
+.set-preset-save-btn {
+  flex: none;
+}
+
+.set-preset-save-btn svg,
+.set-preset-import svg,
+.set-preset-action svg {
+  margin-right: 4px;
+}
+
+.set-preset-note {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.set-preset-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.set-preset-count {
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.set-preset-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgb(var(--overlay-rgb) / 0.03);
+}
+
+.set-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 11px;
+  border-top: 1px solid var(--line);
+}
+
+.set-preset-row:first-child {
+  border-top: none;
+}
+
+.set-preset-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.set-preset-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.set-preset-meta {
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 10.5px;
+}
+
+.set-preset-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.set-preset-action {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.set-preset-action.is-primary {
+  border-color: rgb(var(--accent-rgb, 217 192 141) / 0.34);
+  color: var(--accent-strong, var(--accent));
+}
+
+.set-preset-action.is-danger:hover {
+  border-color: rgb(255 107 107 / 0.42);
+  color: var(--danger);
+}
+
+.set-preset-empty {
+  padding: 16px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.set-preset-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.set-preset-import {
+  flex: none;
+}
+
+.set-preset-import[disabled] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.set-preset-foot-note {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .set-preset-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .set-preset-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
 /* 数字输入（缓存上限等处）：与滑块、分段控件同一套圆角与描边语言 */
 .set-number {
   width: 74px;

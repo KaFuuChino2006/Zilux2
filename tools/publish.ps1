@@ -50,6 +50,9 @@ param(
 
     [switch]$SkipRestore,
 
+    # CUDA/cuDNN 运行库（约 1.9 GB）默认不随包：安装包要小。需要 GPU 六轨分离时加 -WithCuda。
+    [switch]$WithCuda,
+
 
 
     # 版本号与更新仓库来源：默认取根目录 Directory.Build.props，CI 用 -Version/-UpdateRepo 覆盖。
@@ -388,6 +391,15 @@ if ($WithModel) {
 
 $cudaOut = Join-Path $OutputDirectory 'cuda'
 
+if (-not $WithCuda) {
+
+    if (Test-Path $cudaOut) { Remove-Item $cudaOut -Recurse -Force }
+
+    Write-Host 'cuda: skipped (默认小包；需要 GPU 六轨分离时加 -WithCuda)'
+
+}
+else {
+
 $cudaGroups = @(
     @{
         Dir   = Join-Path $repoRoot 'stem-app\venv\Lib\site-packages\torch\lib'
@@ -435,6 +447,8 @@ if ($cudaMissing.Count -gt 0) {
 Write-Host ("cuda: {0} 个 DLL（{1:N0} bytes）-> {2}" -f $cudaCopied, $cudaBytes, $cudaOut)
 
 
+
+}
 
 $launcher = Join-Path $OutputDirectory '启动 Zilux2.cmd'
 

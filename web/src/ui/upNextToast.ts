@@ -78,13 +78,59 @@ export function createUpNextToast(onSkip: () => void): UpNextToastHandle {
   let currentSrc = '';
   let contentKey = '';
   let lastTransitionKey = '';
+  /**
+   * 过渡进度条不能只靠 200ms 的定时器刷新：每次跳 20% 再等下一帧，
+   * 看起来就是一格一格的。这里在过渡期间单独用 rAF 读快照，跟音频时钟同频。
+   */
+  let progressRaf = 0;
+  let progressShown = 0;
 
   const trackKeyOf = (state: PlayerState): string =>
     state.track ? `${state.track.source}:${state.track.id}` : '';
 
+  /**
+   * 进度用 transform 而不是 width：胶囊带 backdrop-filter，逐帧改 width 会每帧
+   * 触发整块毛玻璃重新布局/重绘，哪怕逻辑是 60fps，画面也会一跳一跳。
+   */
+  const setFill = (value: number): void => {
+    const clamped = Math.min(1, Math.max(0, value));
+    fill.style.transform = `scaleX(${clamped.toFixed(4)})`;
+  };
+
+  const stopProgressLoop = (): void => {
+    if (progressRaf) {
+      cancelAnimationFrame(progressRaf);
+      progressRaf = 0;
+    }
+  };
+
+  const startProgressLoop = (initial: number): void => {
+    if (progressRaf) return;
+    progressShown = initial;
+    let last = performance.now();
+    const step = (now: number): void => {
+      progressRaf = 0;
+      if (phase !== 'transition') return;
+      const snap = readCrossfadeSnapshot();
+      if (!snap || snap.phase !== 'fading') return;
+      const target = Math.min(1, Math.max(0, snap.progress ?? 0));
+      // 快照本身约 25ms 更新一次，直接写会变成 40fps 的台阶；这里按帧追一点，
+      // 既保留真实进度，又把台阶抹平（不改变过渡总时长）。
+      const dt = Math.min(64, Math.max(1, now - last));
+      last = now;
+      const k = 1 - Math.exp(-dt / 42);
+      progressShown += (target - progressShown) * k;
+      if (Math.abs(target - progressShown) < 0.0005) progressShown = target;
+      setFill(progressShown);
+      progressRaf = requestAnimationFrame(step);
+    };
+    progressRaf = requestAnimationFrame(step);
+  };
+
   const setPhase = (nextPhase: ToastPhase): void => {
     if (phase === nextPhase) return;
     phase = nextPhase;
+    if (nextPhase !== 'transition') stopProgressLoop();
     element.classList.toggle('is-preview', nextPhase === 'preview');
     element.classList.toggle('is-current', nextPhase === 'current');
     element.classList.toggle('is-transition', nextPhase === 'transition');
@@ -99,7 +145,7 @@ export function createUpNextToast(onSkip: () => void): UpNextToastHandle {
             : '',
     );
     if (nextPhase !== 'preview') {
-      fill.style.width = '0%';
+      setFill(0);
       window.clearTimeout(secondsTimer);
       seconds.classList.remove('is-fading');
       seconds.textContent = '';
@@ -196,7 +242,11 @@ export function createUpNextToast(onSkip: () => void): UpNextToastHandle {
     }
     setPhase('transition');
     const progress = Math.min(1, Math.max(0, snapshot.progress ?? 0));
-    fill.style.width = `${(progress * 100).toFixed(1)}%`;
+    // 只在进入过渡/循环停掉时对齐一次；循环运行时由 rAF 自己追，不要再把显示值拽回快照。
+    if (!progressRaf) {
+      setFill(progress);
+      startProgressLoop(progress);
+    }
     setVisible(true);
   };
 
@@ -286,7 +336,7 @@ export function createUpNextToast(onSkip: () => void): UpNextToastHandle {
     swapContent(previewable, '即将播放');
     setPhase('preview');
     setSeconds(String(Math.max(1, Math.ceil(remaining / 1000))));
-    fill.style.width = `${(Math.min(1, Math.max(0, remaining / LEAD_MS)) * 100).toFixed(1)}%`;
+    setFill(Math.min(1, Math.max(0, remaining / LEAD_MS)));
     setVisible(true);
   };
 
@@ -309,6 +359,7 @@ export function createUpNextToast(onSkip: () => void): UpNextToastHandle {
       render(state);
     },
     dispose(): void {
+      stopProgressLoop();
       window.clearInterval(timer);
       window.clearTimeout(secondsTimer);
       window.clearTimeout(swapTimer);

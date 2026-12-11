@@ -428,7 +428,10 @@ export const updateTemperaShot = (
     // 看起来仍像「唱完就淡出」，而不是「落位后过一会儿再模糊」。
     const holdFade = fixedCamera ? 0 : overlapFx().holdFade * waitFade;
     view.container.alpha = held ? 1 - holdFade : 1 - exit;
-    const shotScale = (1 + (frame.scale - 1) * camera) * (1 - exit * 0.08);
+    // 段落呼吸：新句进场时整块比最终大 0.6%，随着字落定收回；旧句退场时再收 0.6%。
+    // 幅度刻意小于 1%——大了就成了镜头推拉，小了才是「这段文字自己被放上纸面」。
+    const paraBreath = (1 - enter) * 0.006 - waitFade * 0.006;
+    const shotScale = (1 + (frame.scale - 1) * camera) * (1 - exit * 0.08) * (1 + paraBreath);
     // Exposed for the follow camera: the plate zoom is applied about the viewport centre, so the
     // camera has to widen the glyph offsets by the same factor when it re-centres the line.
     view.frameScale = shotScale;
@@ -1012,6 +1015,23 @@ export const updateTemperaShot = (
         glyph.display.position.set(x, y);
         glyph.display.scale.set(scaleX, scaleY);
         glyph.display.rotation = rotation;
+        if (glyph.mark) {
+            // 圏点跟着字走，但不跟着字的旋转与缩放：它是一颗印上去的点，不是字形的一部分。
+            // 唱到这一颗字时才落下：先小小地过冲一点再稳住，落定后一直留在那里。
+            const markStart = glyph.motion.startTime;
+            const pop = clamp01((time - markStart) / 0.16);
+            const markOn = glyphFrame.visible && ghostAlpha > 0.001 && pop > 0;
+            glyph.mark.visible = markOn;
+            if (markOn) {
+                const overshoot = 1 + 0.35 * Math.sin(pop * Math.PI);
+                glyph.mark.position.set(
+                    x + glyph.display.width * 0.5 - 1,
+                    y - glyph.display.height - 2,
+                );
+                glyph.mark.scale.set(pop * overshoot);
+                glyph.mark.alpha = Math.min(1, pop * 1.6) * (0.55 + 0.45 * glyphFrame.alpha);
+            }
+        }
         if (glyph.sungBlur) {
             const fade = clamp01((time - glyph.motion.endTime) / 1.2);
             glyph.display.alpha = glyphFrame.alpha * ghostAlpha

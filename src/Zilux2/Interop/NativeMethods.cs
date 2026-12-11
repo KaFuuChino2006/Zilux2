@@ -330,6 +330,10 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ScreenToClient(IntPtr hWnd, ref Point point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
 
     // Explorer 重启后 Progman/WorkerW 会重建，桌面背景歌词要靠 TaskbarCreated 广播消息重新挂载。

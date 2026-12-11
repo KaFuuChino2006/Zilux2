@@ -14,7 +14,8 @@
  */
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
-import { createLumiereStage, type LumiereSongInput, type LumiereStage } from './lumiere';
+import { createLumiereStage, LUMIERE_MODES, type LumiereSongInput, type LumiereStage } from './lumiere';
+import { lyricFontFamily, modeFontFamily, setLyricFontFamily, setModeFontFamily } from './lyricFont';
 
 const TEXT_SECTIONS = [
   {id: 'text', label: '文字', titles: ['文字']},
@@ -25,8 +26,9 @@ import { applyLyricTextSettings, lyricPreviewSong, lyricsLumierePalette, lyricsL
 import { playerState } from './player';
 import {
   DEFAULT_TEXT_SETTINGS,
-  lyricTextSettings,
-  saveLyricTextSettings,
+  lyricTextSettingsFor,
+  saveLyricTextSettingsFor,
+  hasOwnTextSettings,
   type LyricTextSettings,
 } from './lumiereSettings';
 import { TEXT_BEAM_STYLES } from './lumiere-folia/components/visualizer/lumiere/light/textBeams';
@@ -134,10 +136,12 @@ function demoPreviewSong(): LumiereSongInput {
 /** 面板单例：同一时间只开一个。 */
 let openSheet: HTMLElement | null = null;
 
-export function openTextSettingsSheet(): void {
+export function openTextSettingsSheet(scope = 'default'): void {
   if (openSheet) return;
 
-  const draft: LyricTextSettings = { ...lyricTextSettings() };
+  // 每个播放效果各存一份：scope 是效果 id（'default' = 默认那份，别的效果没单独设过时用它）。
+  let activeScope = scope;
+  const draft: LyricTextSettings = { ...lyricTextSettingsFor(activeScope) };
   const rowsHost = h('div', { class: 'ts-groups' });
   const previewHost = h('div', { class: 'ts-preview-stage' });
   const previewLabel = h('div', { class: 'ts-preview-label', text: '实时预览' });
@@ -339,9 +343,74 @@ export function openTextSettingsSheet(): void {
   const group = (title: string, ...rows: HTMLElement[]): HTMLElement =>
     h('div', { class: 'ts-group' }, h('div', { class: 'ts-group-title', text: title }), ...rows);
 
+  const scopeRow = (): HTMLElement => {
+    const wrap = h('div', { class: 'ts-group' },
+      h('div', { class: 'ts-group-title', text: '这一份设置属于' }),
+      h('div', { class: 'ts-hint', text: '每个播放效果各存一份文字设置；选「默认」时，没单独设过的效果都跟它走。' }),
+    );
+    const buttons = h('div', { class: 'ts-seg' });
+    const options: Array<{ id: string; label: string }> = [
+      { id: 'default', label: '默认' },
+      ...LUMIERE_MODES.filter(mode => mode.id !== 'off').map(mode => ({ id: mode.id as string, label: mode.label })),
+    ];
+    for (const option of options) {
+      const btn = h('button', {
+        class: `ts-seg-btn${option.id === activeScope ? ' is-on' : ''}`,
+        type: 'button',
+        text: hasOwnTextSettings(option.id) && option.id !== 'default' ? `${option.label} ·` : option.label,
+      }) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        if (option.id === activeScope) return;
+        activeScope = option.id;
+        Object.assign(draft, lyricTextSettingsFor(activeScope));
+        renderRows();
+        applyDraft();
+      });
+      buttons.append(btn);
+    }
+    wrap.append(buttons);
+    return wrap;
+  };
+
+  const fontGroup = (): HTMLElement => {
+    const wrap = h('div', { class: 'ts-group' });
+    wrap.append(h('div', { class: 'ts-group-title', text: '字体' }));
+    const current = activeScope === 'default' ? lyricFontFamily() : modeFontFamily(activeScope);
+    const input = h('input', {
+      class: 'zhiye-font-input',
+      type: 'text',
+      placeholder: activeScope === 'default' ? '留空 = 各效果自带字体' : '留空 = 跟随「默认」字体',
+      value: current,
+      spellcheck: 'false',
+    }) as HTMLInputElement;
+    input.oninput = () => {
+      if (activeScope === 'default') setLyricFontFamily(input.value);
+      else setModeFontFamily(activeScope, input.value);
+    };
+    wrap.append(
+      input,
+      h('div', {
+        class: 'ts-hint',
+        text: activeScope === 'default'
+          ? '这是所有效果的公共字体；单个效果没单独设过时用它。'
+          : '只作用于这个效果；留空就跟随「默认」那份。',
+      }),
+    );
+    const reset = h('button', { class: 'ts-btn is-quiet', type: 'button', text: '跟随全局字体' }) as HTMLButtonElement;
+    reset.addEventListener('click', () => {
+      input.value = '';
+      if (activeScope === 'default') setLyricFontFamily('');
+      else setModeFontFamily(activeScope, '');
+    });
+    wrap.append(reset);
+    return wrap;
+  };
+
   const renderRows = (): void => {
     rowsHost.textContent = '';
     rowsHost.append(
+      scopeRow(),
+      fontGroup(),
       group('文字', ...TEXT_RANGES.map(rangeRow), ...TEXT_TOGGLES.map(toggleRow)),
       group('排版与动效', neighborsRow(), ...MOTION_RANGES.map(rangeRow), ...MOTION_TOGGLES.map(toggleRow)),
       group(
@@ -368,9 +437,9 @@ export function openTextSettingsSheet(): void {
   cancelBtn.addEventListener('click', () => close(true));
   const saveBtn = h('button', { class: 'ts-btn is-primary', type: 'button', text: '保存' }) as HTMLButtonElement;
   saveBtn.addEventListener('click', () => {
-    saveLyricTextSettings({ ...draft });
+    saveLyricTextSettingsFor({ ...draft }, activeScope);
     applyLyricTextSettings();
-    toast('歌词文字设置已保存');
+    toast(activeScope === 'default' ? '默认文字设置已保存' : '这一效果的专属文字设置已保存');
     close(false);
   });
 

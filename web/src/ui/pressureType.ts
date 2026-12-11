@@ -32,7 +32,7 @@ export function setPressureText(text: string): void {
 
 /** 主字体面：跟随「歌词字体」设置，并按歌词主要语言优先；单等宽字面（时间码等）仍用系统等宽栈。 */
 export const pressureFace = (mono: boolean): string =>
-  mono ? PRESSURE_MONO : lyricFontStack(PRESSURE_FONT, pressureSongText);
+  mono ? PRESSURE_MONO : lyricFontStack(PRESSURE_FONT, pressureSongText, 'pressure');
 
 export interface PressureTextLayout {
   font: number;

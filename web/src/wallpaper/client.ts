@@ -664,6 +664,5 @@ export const TRANSITION_LABELS: Record<string, string> = {
 export const VISUALIZER_LABELS: Record<string, string> = {
   spectrum: '频谱',
   wave: '波形',
-  ring: '圆环',
   particles: '粒子',
 };

@@ -519,9 +519,14 @@
   overflow-y: auto;
   border-radius: var(--radius-lg);
   border: 1px solid var(--line-strong);
-  background: var(--panel-raised);
-  backdrop-filter: blur(28px);
+  background: var(--panel-solid, var(--panel-raised));
+  /* 优化撤回：毛玻璃恢复成原来那层。 */
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
   box-shadow: var(--shadow);
+  /* contain: layout 会让这块 fixed 抽屉在滚动时按内容重新算尺寸，
+     实测表现为「一滚高度就变」，这里不要加。 */
+  overflow-anchor: none;
   animation: wp-drawer-in .24s var(--ease);
 }
 
@@ -1460,8 +1465,9 @@ html.is-wallpaper-scene .wp-overlay {
 .wp-card.is-selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 .wp-card.is-selected .wp-card-check { background: var(--accent); border-color: var(--accent); color: #fff; }
 .wp-selbar {
-  position: sticky;
-  bottom: 12px;
+  /* 原来这里是 sticky bottom：抽屉一滚到最底，吸底元素和滚动容器互相推挤，
+     高度每帧变化一次，看起来就是右侧界面在抽搐。改成普通块。 */
+  position: static;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1582,17 +1588,20 @@ html.is-wallpaper-scene .wp-overlay {
 }
 
 .wp-current-card,
-.wp-drawer,
 .wp-settings {
   backdrop-filter: blur(26px);
   -webkit-backdrop-filter: blur(26px);
 }
-/* 歌词页的音频可视化：只在该页显示，且不挡任何交互。 */
+/* 抽屉不在上面这条里：它的底色是 --panel-solid（#121318，完全不透明），
+   底下的模糊一点都看不见，却会让滚动的抽屉每帧重算一次 384×820 的 26px 模糊。
+   抽屉自己的规则（见 .wp-drawer）本来就是实色底，注释也写了不要再叠模糊——
+   这里是后来被这条通用规则误加的，去掉后画面完全一样，滚动不再重模糊。 */
+/* 软件底部的音频可视化：常驻整窗底部，上面盖播放条，不挡任何交互。 */
 .lyric-vis {
   display: none;
   position: fixed;
   inset: 0;
-  z-index: 1;
+  z-index: 45;
   pointer-events: none;
 }
 
@@ -1603,6 +1612,7 @@ html.is-wallpaper-scene .wp-overlay {
 .lyric-vis .wp-visualizer {
   position: absolute;
   left: 0;
+  bottom: 0;
 }
 
 /* ---------------- 设置页：套用全局设置的布局语言 ---------------- */
