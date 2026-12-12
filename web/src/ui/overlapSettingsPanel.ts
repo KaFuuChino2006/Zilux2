@@ -3,6 +3,8 @@ import { installSettingsSections } from './settingsSections';
 import type { LumiereSongInput } from './lumiere';
 import { lyricPreviewSong } from './lyrics';
 import { createFlowScene } from './flowScene';
+import { onPlayer, playerState } from './player';
+import { onlineArtwork } from '../online/artwork';
 import {
   OVERLAP_DEFAULTS,
   OVERLAP_RANGES,
@@ -113,6 +115,16 @@ export function openOverlapSettingsSheet(): void {
       status.textContent = `预览不可用：${error instanceof Error ? error.message : String(error)}`;
     }, false, previewStyle(), false, 'preview'));
     stage.append(scene.root);
+    const cover = document.createElement('div');
+    cover.className = 'flow-cover-backdrop is-lyrics-sync';
+    cover.hidden = true;
+    previewCover = cover;
+    scene.root.insertBefore(cover, scene.root.firstChild);
+    const scrim = document.createElement('div');
+    scrim.className = 'flow-cover-scrim';
+    scrim.hidden = true;
+    previewScrim = scrim;
+    scene.root.insertBefore(scrim, cover.nextSibling);
     paintBackdrop();
     scene.setSong(song);
     paintPreview(position);
@@ -203,11 +215,36 @@ export function openOverlapSettingsSheet(): void {
     ctx.fillText(`位移峰值 ${Math.round(amplitude)}px`, left + 2, bottom - 4);
   };
 
-  // 预览窗里「跟随主题」仍压成黑色（面板背景不适合当舞台底），纯黑/纯白照选。
+  // 预览窗里的「跟随主题」要和软件内一致：封面糊底 + 压暗层，而不是一块黑。
+  let previewCover: HTMLDivElement | null = null;
+  let previewScrim: HTMLDivElement | null = null;
+  let previewCoverUrl = '';
+  const syncPreviewCover = () => {
+    if (!scene || !previewCover) return;
+    const wanted = draft.backdrop === 'theme';
+    if (previewScrim) previewScrim.hidden = !wanted;
+    if (!wanted) {
+      previewCover.hidden = true;
+      previewCover.style.backgroundImage = 'none';
+      previewCoverUrl = '';
+      return;
+    }
+    const track = playerState().track;
+    const url = track ? onlineArtwork(track, 640) : '';
+    if (url !== previewCoverUrl) {
+      previewCoverUrl = url;
+      previewCover.style.backgroundImage = url ? `url("${url}")` : 'none';
+    }
+    previewCover.hidden = !url;
+  };
   const paintBackdrop = () => {
     if (!scene) return;
-    scene.root.style.backgroundColor = draft.backdrop === 'theme' ? '#000000' : overlapBackdropColor(draft.backdrop);
+    // theme 的底交给封面层；纯黑/纯白照选。
+    scene.root.style.backgroundColor = draft.backdrop === 'theme' ? 'transparent' : overlapBackdropColor(draft.backdrop);
+    syncPreviewCover();
   };
+  // 放在 syncPreviewCover 之后：onPlayer 会立刻回调一次，写在前面就是 TDZ 报错。
+  const stopPreviewCoverWatch = onPlayer(() => syncPreviewCover());
 
   const update = () => {
     draft = normalizeOverlapSettings(draft);
@@ -215,7 +252,11 @@ export function openOverlapSettingsSheet(): void {
     clearTimeout(pending);
     pending = window.setTimeout(() => {
       if (disposed) return;
-      withOverlapFx(draft, () => scene?.setStyle(previewStyle()));
+      withOverlapFx(draft, () => {
+        scene?.setStyle(previewStyle());
+        // setStyle 会把 root 底色改回主题色，底色与封面层必须在它之后落。
+        paintBackdrop();
+      });
     }, 90);
   };
 
@@ -451,6 +492,7 @@ export function openOverlapSettingsSheet(): void {
   const close = () => {
     if (disposed) return;
     disposed = true;
+    stopPreviewCoverWatch();
     clearTimeout(pending);
     cancelAnimationFrame(raf);
     setPreviewFx(null);

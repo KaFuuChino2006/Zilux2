@@ -48,6 +48,9 @@ interface MediaPayload {
   queue?: unknown[];
   queueIndex?: number;
   spectrum?: number[];
+  /** 无缝过渡进行中：AM 样式的「智能过渡」徽标靠它切字。 */
+  transitioning?: boolean;
+  transitionRemainingMs?: number;
 }
 
 export function isBackgroundLyricsScene(): boolean {
@@ -672,7 +675,7 @@ window.addEventListener('storage', (event) => {
     if (event.key && STYLE_KEYS.has(event.key)) view.refreshSharedStyle();
   });
 
-  const clock = { positionMs: 0, durationMs: 0, playing: false, syncedAt: performance.now() };
+  const clock = { positionMs: 0, durationMs: 0, playing: false, syncedAt: performance.now(), transitioning: false };
   let pushedPositionMs = 0;
   let lastTrackKeyPushed = '';
   let lastPushedSignature = '';
@@ -688,10 +691,17 @@ window.addEventListener('storage', (event) => {
     if (clock.playing) position = Math.max(position, pushedPositionMs);
     pushedPositionMs = position;
     // 暂停且位置/时长都没变时跳过：重复推同一帧只会触发一次没有任何变化的整页同步。
-    const signature = `${clock.playing ? 1 : 0}|${Math.round(position)}|${Math.round(clock.durationMs)}`;
+    // 过渡状态也算进签名：过渡开始/结束那一下位置可能几乎没动，
+    // 不算进来就会整段过渡都推不出「智能过渡」徽标要的切换。
+    const signature = `${clock.playing ? 1 : 0}|${Math.round(position)}|${Math.round(clock.durationMs)}|${clock.transitioning ? 1 : 0}`;
     if (signature === lastPushedSignature) return;
     lastPushedSignature = signature;
-    applyExternalPlayback({ positionMs: position, durationMs: clock.durationMs, playing: clock.playing });
+    applyExternalPlayback({
+      positionMs: position,
+      durationMs: clock.durationMs,
+      playing: clock.playing,
+      transitioning: clock.transitioning,
+    });
   };
 
   host.onMessage((message) => {
@@ -713,6 +723,9 @@ window.addEventListener('storage', (event) => {
     clock.positionMs = next;
     if (typeof payload.durationMs === 'number') clock.durationMs = Math.max(0, payload.durationMs);
     clock.playing = payload.playing === true;
+    // 背景页没有播放引擎，过渡状态只能由主窗口转发；只认 true，缺失即「没在过渡」。
+    clock.transitioning = payload.transitioning === true
+      || (typeof payload.transitionRemainingMs === 'number' && payload.transitionRemainingMs > 0);
     clock.syncedAt = performance.now();
     const track = playerState().track;
     if (track) {

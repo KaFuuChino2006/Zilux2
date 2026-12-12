@@ -93,7 +93,9 @@ internal sealed class StemModelInstaller : IDisposable
     /// <summary>模型已在盘上（随包或已下载）就直接返回 ready。</summary>
     internal bool Exists()
     {
-        var path = StemSeparationService.ResolveModelPath();
+        // 下载器负责的是六轨模型，必须只认 6s：否则盘上还留着 legacy 4 轨模型时
+        // 这里会返回 true，Ensure() 直接把状态设成 Ready，下载永远不会启动。
+        var path = StemSeparationService.ResolveModelPath(true);
         return File.Exists(path);
     }
 

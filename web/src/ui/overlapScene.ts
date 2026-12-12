@@ -11,6 +11,8 @@ import {
   type FxOwner,
   type OverlapSettings,
 } from './overlapSettings';
+import { onPlayer, playerState } from './player';
+import { onlineArtwork } from '../online/artwork';
 import type { Theme } from './lumiere-folia/types';
 
 export function createWenflashScene(onPainted: () => void, onError: (error: unknown) => void) {
@@ -40,13 +42,76 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
     };
   };
   const type = createFlowScene(onPainted, onError, false, styleOf(overlapSettings()), glyphsOnly, owner);
-  // 整屏底色单独一档：重合默认透明（露封面底）；文闪用自己的封面 / 自定义 / 纯黑 / 纯白。
-  const paintBackdrop = () => {
+  // 文闪「背景来源＝封面」的底：自己画，不借用页面那层 .lyrics-bg。
+  // 画布类效果在桌面背景歌词窗里既没有 .lyrics-bg（被 opacity:0 关掉），
+  // 也没有别的封面层，所以这一层必须挂在 canvas 之下、跟着换歌换。
+  const bgLyricsScene = () => document.documentElement.classList.contains('is-bg-lyrics-scene');
+  // 主题底色取应用自己的语义令牌：--bg-soft 就是 .lyrics-view 的底色，
+  // 亮色主题下它会被覆盖成米白，所以不能写死深色。
+  const themeBackdropColor = (): string => {
+    const styles = getComputedStyle(document.documentElement);
+    const soft = styles.getPropertyValue('--bg-soft').trim();
+    const base = styles.getPropertyValue('--bg').trim();
+    return soft || base || '#0d0e12';
+  };
+  const coverLayer = document.createElement('div');
+  coverLayer.className = 'flow-cover-backdrop';
+  coverLayer.hidden = true;
+  type.root.insertBefore(coverLayer, type.root.firstChild);
+  // 与软件内 `.lyrics-scrim` 同款压暗层：只有重合「跟随主题」在背景歌词窗里同步封面时用。
+  const coverScrim = document.createElement('div');
+  coverScrim.className = 'flow-cover-scrim';
+  coverScrim.hidden = true;
+  type.root.insertBefore(coverScrim, coverLayer.nextSibling);
+  let coverUrl = '';
+  // 需要自己垫封面底的两档：
+  // 1) 文闪「背景来源＝封面」——文闪一路都自己画；
+  // 2) 重合「跟随主题」在桌面背景歌词窗里——软件内靠页面那层 .lyrics-bg，
+  //    背景歌词窗把它关了，于是要和软件内同步就得在这里补一张同样的封面底。
+  const coverWanted = (): boolean => {
+    if (glyphsOnly) return wenflashBackdropMode() === 'cover';
+    return overlapSettings().backdrop === 'theme' && bgLyricsScene();
+  };
+  const syncCoverBackdrop = (): void => {
+    const wanted = coverWanted();
+    coverLayer.classList.toggle('is-lyrics-sync', !glyphsOnly);
+    coverScrim.hidden = !(wanted && !glyphsOnly);
+    if (!wanted) {
+      coverLayer.hidden = true;
+      coverLayer.style.backgroundImage = 'none';
+      coverUrl = '';
+      return;
+    }
+    const track = playerState().track;
+    const url = track ? onlineArtwork(track, 720) : '';
+    if (url !== coverUrl) {
+      coverUrl = url;
+      coverLayer.style.backgroundImage = url ? `url("${url}")` : 'none';
+    }
+    coverLayer.hidden = !url;
+  };
+  // 换歌要换封面：两档都订阅（重合只在背景歌词窗里真的会画）。
+  const stopCoverWatch = onPlayer(() => syncCoverBackdrop());
+  // 桌面背景歌词窗（壁纸模式）：页面把 .lyrics-view 的底色与 .lyrics-bg 都关成透明，
+  // 免得挡住桌面壁纸。画布效果在这一窗里就没有「底下那层」了，需要自己垫。
+const paintBackdrop = () => {
+    syncCoverBackdrop();
     if (!glyphsOnly) {
-      type.root.style.backgroundColor = overlapBackdropColor(overlapSettings().backdrop);
+      const mode = overlapSettings().backdrop;
+      // 「跟随主题」在软件内是透明的：让 .lyrics-view 自己的底色/封面透上来。
+      // 桌面背景歌词窗没有那层底色，透明等于把壁纸透出来 —— 这一档改为自己垫主题底色。
+      type.root.style.backgroundColor = mode === 'theme'
+        ? (bgLyricsScene() ? themeBackdropColor() : 'transparent')
+        : overlapBackdropColor(mode);
       return;
     }
     const mode = wenflashBackdropMode();
+    // 「封面」这一档以前什么都不画，指望歌词页自己的 .lyrics-bg 透上来；
+    // 桌面背景歌词窗为了不挡壁纸把那一层关掉了，于是整页透明、壁纸直接透出来。
+    // 现在自己在本场景里垫一层封面（见上面的 coverLayer），不再依赖页面那层。
+    // 同时挂一个类：桌面背景窗默认给舞台加 mix-blend-mode:screen（让壁纸透上来），
+    // 有封面当底时那会把壁纸一起「透过」封面，必须在这一档切回 normal。
+    document.documentElement.classList.toggle('is-wenflash-cover', mode === 'cover');
     type.root.style.backgroundColor = mode === 'custom'
       ? wenflashBackdropColor()
       : mode === 'black'
@@ -56,11 +121,12 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
           : 'transparent';
   };
   const refreshSplit = () => {
-    paintBackdrop();
     type.setStyle(styleOf(overlapFx()));
     // 拆句、落位方式、随机切换的两套时长都不进 FlowSettings，只改样式不会重排；
     // 不 invalidate 的话，改完设置画面一点变化都没有，得等换歌/拖动把场景重建才生效。
     type.refresh();
+    // setStyle/setTheme 会把 root 底色重新写成主题色，所以底色必须在它之后落。
+    paintBackdrop();
   };
   if (glyphsOnly) window.addEventListener(WENFLASH_SPLIT_EVENT, refreshSplit);
   paintBackdrop();
@@ -69,10 +135,10 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
   const refresh = (event: Event) => {
     const saved = (event as CustomEvent<OverlapSettings>).detail ?? overlapSettings();
     setOverlapFx(saved);
-    paintBackdrop();
     type.setStyle(styleOf(saved));
     // 落位方式、铺法方向这些不进 FlowSettings，样式类名相同也要重排一次。
     type.refresh();
+    paintBackdrop();
   };
   // 只有重合档听重合的保存事件；文闪的参数已经独立，不再因为「重合改了」重排整场。
   if (!glyphsOnly) window.addEventListener(OVERLAP_SETTINGS_EVENT, refresh);
@@ -172,6 +238,9 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
     },
     dispose() {
       unbindManualCamera();
+      stopCoverWatch();
+      coverLayer.remove();
+      if (glyphsOnly) document.documentElement.classList.remove('is-wenflash-cover');
       if (glyphsOnly) window.removeEventListener(WENFLASH_SPLIT_EVENT, refreshSplit);
       else window.removeEventListener(OVERLAP_SETTINGS_EVENT, refresh);
       setFxOwner('overlap');

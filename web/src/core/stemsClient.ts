@@ -138,6 +138,72 @@ export function stemWindowIndex(positionSec: number): number {  if (!Number.isFi
   return Math.floor(positionSec / STEM_WINDOW_SEC);
 }
 
+/** 设置→模型：单条模型的状态（两个模型：six=六轨，vocals=人声分离）。 */
+export interface StemModelEntry {
+  id: 'six' | 'vocals' | string;
+  name: string;
+  purpose: string;
+  fileName: string;
+  path: string;
+  exists: boolean;
+  bytes: number;
+  expectedBytes: number;
+  sha256: string;
+  state: 'idle' | 'downloading' | 'verifying' | 'ready' | 'failed';
+  progressBytes: number;
+  totalBytes: number;
+  message: string;
+  downloadUrl: string;
+}
+
+/** GPU 组件（CUDA 运行库 + GPU 版 onnxruntime）的下载状态。 */
+export interface StemGpuInfo {
+  state: 'idle' | 'downloading' | 'ready' | 'failed' | string;
+  progressBytes: number;
+  totalBytes: number;
+  message: string;
+  url: string;
+  installed: boolean;
+}
+
+/** 推理后端快照：preference 是用户选择，provider 是实际在用的那个。 */
+export interface StemBackendInfo {
+  preference: 'auto' | 'cpu' | 'cuda' | string;
+  provider: 'cpu' | 'cuda' | string;
+  reason: string;
+  cudaPackage: boolean;
+  cudaDirectories: string[];
+  adapters: string[];
+  note: string;
+  gpu: StemGpuInfo;
+}
+
+export interface StemModelsPayload {
+  models: StemModelEntry[];
+  backend: StemBackendInfo;
+}
+
+/** GET /api/stems/models：两个模型的下载/校验状态 + 推理后端。 */
+export async function fetchStemModels(): Promise<StemModelsPayload> {
+  return api<StemModelsPayload>('/api/stems/models', {}, 15_000);
+}
+
+/**
+ * POST /api/stems/models：?model=&action=download|verify|cancel，或 ?action=backend&value=…
+ * 宿主执行后回整包快照，调用方不用再 GET。
+ */
+export async function stemModelsAction(
+  params: Record<string, string>,
+): Promise<StemModelsPayload> {
+  return api<StemModelsPayload>('/api/stems/models', params, 20_000, 'POST');
+}
+
+/** 切换推理后端（auto / cpu / cuda），返回新的整包快照。 */
+export async function setStemBackend(value: 'auto' | 'cpu' | 'cuda'): Promise<StemModelsPayload> {
+  return stemModelsAction({ action: 'backend', value });
+}
+
+
 /** 宿主需要的曲目定位参数，与 /api/analysis 同一套（本地 rel / 在线 source+id+quality）。 */
 function trackParams(track: OnlineTrack): Record<string, string> | null {
   if (track.source === 'local') {

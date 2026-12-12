@@ -4207,6 +4207,22 @@ body,
   border: 1px solid var(--line);
 }
 
+/* 话语预览里的封面底：舞台自己也会画一层封面，这层兜住「舞台还没解码好」和
+   「预览没有整页 .lyrics-bg」两种情况，参数与舞台内那层模糊底保持一致。 */
+.huayu-preview-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-position: center;
+  background-size: cover;
+  filter: blur(16px) saturate(1.05);
+  opacity: 0.92;
+}
+.huayu-preview-cover[hidden] {
+  display: none;
+}
+
 .ts-preview-stage .lyrics-stage {
   position: absolute;
   inset: 0;
@@ -9895,6 +9911,28 @@ html.is-bg-booting .lyrics-view.is-background-lyrics .lyrics-frame{transition: n
 .lyrics-view.is-background-lyrics .lyrics-close{display:none}
 /* 歌词页自己的模糊封面/渐变会挡住壁纸，背景模式里关掉；只留一层很淡的压暗保证白字可读。 */
 .lyrics-view.is-background-lyrics .lyrics-bg{opacity:0}
+/* 文闪「背景来源＝封面」的封面底：由 overlapScene.ts 插在画布场景的第一个子节点，
+   canvas 在它之上，所以不会被模糊带上（模糊只作用于这层自己）。
+   用 absolute + 负 inset 让模糊边缘不露白，明暗跟「封面明暗」那条设置走。 */
+.flow-cover-backdrop{
+  position:absolute;inset:-6%;z-index:0;pointer-events:none;
+  background-size:cover;background-position:center;background-repeat:no-repeat;
+  filter:blur(46px) saturate(1.08) brightness(var(--lyrics-bg-brightness,.92));
+}
+/* 与软件内 `.lyrics-bg` 对齐的一档：重合「跟随主题」在背景歌词窗 / 设置预览里补的封面底，
+   模糊半径、饱和度、缩放、不透明度都照抄歌词页那层，做到两处观感一致。 */
+.flow-cover-backdrop.is-lyrics-sync{
+  inset:-8%;opacity:.85;
+  filter:blur(64px) saturate(1.3) brightness(var(--lyrics-bg-brightness,.92));
+  transform:scale(1.08);
+}
+/* 封面底之上的压暗层：对应歌词页的 `.lyrics-scrim`（背景歌词窗的那套取值）。 */
+.flow-cover-scrim{
+  position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(90% 70% at 50% 42%,rgb(0 0 0 / .05),rgb(0 0 0 / .42) 82%),
+    linear-gradient(180deg,rgb(0 0 0 / .3),rgb(0 0 0 / .12) 34%,rgb(0 0 0 / .38));
+}
 .lyrics-view.is-background-lyrics .lyrics-scrim{
   background:
     radial-gradient(90% 70% at 50% 42%,rgb(0 0 0 / .05),rgb(0 0 0 / .42) 82%),
@@ -11375,6 +11413,10 @@ html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiti
 
 /* 文闪背景反色：整幅画面一起黑白翻转（含旧句、装饰、图片与底色）。 */
 .zl-flow-scene.is-invert-flipped{filter:invert(1)}
+/* 封面底是定位元素、canvas 是普通流内元素——定位元素默认画在流内元素之上，
+   会把整幅画盖住。把 canvas 提成 z-index:1，两者顺序才回到「底 → 字」。 */
+.zl-flow-scene > canvas{position:relative;z-index:1}
+
 
 /* 两侧始终平分空间，收放时上一首和下一首在主按钮两边对称展开。 */
 .playerbar .pb-leading, .playerbar .pb-trailing { display: contents; }

@@ -200,6 +200,44 @@ interface TemperaStagedSong {
     credits: TemperaCreditsView | null;
 }
 
+/**
+ * Pixi throws `Unable to convert color NaN` from inside `Graphics.fill/stroke` when a style
+ * carries an undefined or non-finite colour - a missing palette entry on a theme that only
+ * filled some slots, typically. Every composite draw goes through those two methods, so the
+ * guard sits there rather than on the hundreds of call sites: an unusable colour becomes mid
+ * grey instead of tearing the whole scene down.
+ */
+const guardGraphicsColours = (pixi: typeof import('pixi.js')) => {
+    const proto = pixi.Graphics.prototype as unknown as Record<string, unknown> & {
+        __colourGuarded?: boolean;
+    };
+    if (proto.__colourGuarded) return;
+    proto.__colourGuarded = true;
+    let guardReported = 0;
+    const usable = (value: unknown) => (
+        typeof value === 'string'
+            ? value.trim().length > 0 && !value.includes('NaN') && value !== 'undefined'
+            : typeof value === 'number' && Number.isFinite(value)
+    );
+    for (const name of ['fill', 'stroke'] as const) {
+        const original = proto[name] as (...args: unknown[]) => unknown;
+        proto[name] = function guarded(this: unknown, style: unknown, ...rest: unknown[]) {
+            if (style && typeof style === 'object' && 'color' in (style as Record<string, unknown>)) {
+                const styleRecord = style as Record<string, unknown>;
+                if (!usable(styleRecord.color)) {
+                    if (guardReported < 8) {
+                        guardReported += 1;
+                        const where = new Error().stack?.split('\n').slice(2, 6).join(' <- ') ?? '';
+                        console.warn('[tempera] unusable colour', name, JSON.stringify(styleRecord).slice(0, 160), where);
+                    }
+                    style = {...styleRecord, color: '#808080'};
+                }
+            }
+            return original.call(this, style, ...rest);
+        };
+    }
+};
+
 export class TemperaPixiRuntime {
     /**
      * Scenes the song handover replaced wait in the cache's retired queue to be freed. Destroying
@@ -331,6 +369,7 @@ export class TemperaPixiRuntime {
 
     static async create(options: TemperaRuntimeOptions) {
         const pixi = await loadPixi();
+        guardGraphicsColours(pixi);
         // The options the WebGL context is made with, ahead of Pixi (makePixiContext).
         const contextOptions = {
             backgroundAlpha: 0,

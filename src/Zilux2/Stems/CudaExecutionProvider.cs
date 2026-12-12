@@ -82,6 +82,14 @@ internal static class CudaExecutionProvider
     }
 
     /// <summary>cuda\ 与 ZILUX2_CUDA_DIR 的目录列表（已去重、已存在）。</summary>
+    /// <summary>目录里有 CUDA 13 运行库（安装包自带 GPU 组件时就是这样放的）。</summary>
+    private static bool HasRuntimeLibrary(string directory)
+    {
+        return File.Exists(Path.Combine(directory, "cudart64_13.dll"))
+            || File.Exists(Path.Combine(directory, "cublasLt64_13.dll"))
+            || File.Exists(Path.Combine(directory, "cudart64_12.dll"));
+    }
+
     internal static IReadOnlyList<string> ResolveDirectories()
     {
         var directories = new List<string>();
@@ -89,6 +97,21 @@ internal static class CudaExecutionProvider
         if (!string.IsNullOrWhiteSpace(baseDirectory))
         {
             directories.Add(Path.Combine(baseDirectory, CudaDirectoryName));
+            // 安装包自带 CUDA 13 运行库时 dll 就在 exe 旁边，这里显式列进来，
+            // 让它参与 PrependPath 与预加载，而不是只靠 LoadLibrary 的默认搜索。
+            if (HasRuntimeLibrary(baseDirectory))
+            {
+                directories.Add(baseDirectory);
+            }
+        }
+
+        // 设置里「切到 GPU 就自动补齐」下下来的组件包：cuda dll 在这里，优先于随包目录。
+        foreach (var auto in new[] { StemGpuRuntime.CudaDirectory, Path.Combine(StemGpuRuntime.Directory, "cuda13"), StemGpuRuntime.Directory })
+        {
+            if (Directory.Exists(auto))
+            {
+                directories.Add(auto);
+            }
         }
 
         // 本地验收/调试：ZILUX2_CUDA_DIR 可分号分隔多个目录（tmp\cuda13\bin;...\torch\lib）。
@@ -121,6 +144,9 @@ internal static class CudaExecutionProvider
             SetLast(disabled);
             return disabled;
         }
+
+        // 有自动补齐的 GPU 组件时，把 onnxruntime 指到那份 GPU 版 dll（没有就保持随包 CPU 版）。
+        StemGpuRuntime.InstallResolver();
 
         var directories = ResolveDirectories();
         if (directories.Count == 0)

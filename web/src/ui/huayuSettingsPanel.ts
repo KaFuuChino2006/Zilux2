@@ -7,7 +7,8 @@
  */
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
-import { playerState } from './player';
+import { onPlayer, playerState } from './player';
+import { onlineArtwork } from '../online/artwork';
 import { createHuayuStage, type HuayuStage } from './huayu';
 import { lyricsLumiereTheme, lyricPreviewSong } from './lyrics';
 import {
@@ -193,6 +194,9 @@ export function openHuayuSettingsSheet(): void {
   const clipEnd = Math.max(clipStart + 8000, previewSong.durationMs || 24000);
   let clockMs = Math.min(clipEnd - 500, clipStart + 900);
   let previewStage: HuayuStage | null = null;
+  let previewCover: HTMLDivElement | null = null;
+  let previewCoverKey = '';
+  let stopCoverWatch: (() => void) | null = null;
   let previewRaf = 0;
   let previewLast = 0;
   const previewLoop = (now: number): void => {
@@ -203,14 +207,39 @@ export function openHuayuSettingsSheet(): void {
     if (clockMs >= clipEnd) clockMs = clipStart;
     previewRaf = window.requestAnimationFrame(previewLoop);
   };
+  // 预览里没有整页的 .lyrics-bg，所以「跟随封面」要自己铺一层：直接读当前播放歌曲的封面，
+  // 模糊后压一层白纱，和舞台里那层封面底的参数保持一致。舞台自己也画封面，这层只兜住
+  // 舞台还没解码好、或者根本没画出封面的时候。
+  const syncPreviewCover = (): void => {
+    if (!previewStage) return;
+    if (!previewCover) {
+      previewCover = h('div', { class: 'huayu-preview-cover' });
+      previewStage.root.insertBefore(previewCover, previewStage.root.firstChild);
+    }
+    const track = playerState().track;
+    const wanted = draft.bgMode === 'cover' && !!track;
+    previewCover.hidden = !wanted;
+    if (!wanted || !track) return;
+    const key = `${track.id}|${track.cover ?? ''}|${track.title ?? ''}`;
+    if (key === previewCoverKey) return;
+    previewCoverKey = key;
+    const src = onlineArtwork(track, 640).replace(/"/g, '%22');
+    previewCover.style.backgroundImage = `linear-gradient(180deg, rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.82) 55%, rgb(255 255 255 / 0.76)), url("${src}")`;
+  };
+
   const applyDraft = (): void => {
     previewHuayuSettings({ ...draft });
+    syncPreviewCover();
   };
 
   const close = (revert: boolean): void => {
     if (revert) restoreHuayuSettings();
     if (previewRaf) window.cancelAnimationFrame(previewRaf);
     previewRaf = 0;
+    stopCoverWatch?.();
+    stopCoverWatch = null;
+    previewCover = null;
+    previewCoverKey = '';
     previewStage?.dispose();
     previewStage = null;
     previewHost.textContent = '';
@@ -593,6 +622,8 @@ export function openHuayuSettingsSheet(): void {
     previewStage.setSong(previewSong);
     previewStage.setMode('huayu');
     previewStage.activate();
+    syncPreviewCover();
+    stopCoverWatch = onPlayer(() => syncPreviewCover());
     previewRaf = window.requestAnimationFrame(previewLoop);
   } catch (err) {
     previewStage = null;

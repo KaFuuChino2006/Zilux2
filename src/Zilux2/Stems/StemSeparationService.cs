@@ -154,7 +154,12 @@ internal sealed class StemSeparationService : IDisposable
         return Path.Combine(HostFolders.Root, "models", LegacyModelFileName);
     }
 
-    internal static bool ModelExists() => File.Exists(ResolveModelPath());
+    /// <summary>
+    /// 模型是否在盘上。<paramref name="sixStem"/> 必须由调用方按用途传入：
+    /// 不带参数会回退到 legacy 4 轨模型，六轨请求会因此被误判成「模型已就绪」，
+    /// 于是既不起下载、也永远拿不到 6s 模型。
+    /// </summary>
+    internal static bool ModelExists(bool sixStem = false) => File.Exists(ResolveModelPath(sixStem));
 
     /// <summary>
     /// 允许按需下载模型：默认开；设 ZILUX2_STEMS_NO_DOWNLOAD=1 时退回旧行为（只报 model-missing）。
@@ -547,7 +552,11 @@ internal sealed class StemSeparationService : IDisposable
                 return _session;
             }
 
-            var session = HtdemucsSession.Open(modelPath, HtdemucsSession.DefaultThreadCount);
+            // 后端由设置决定：cpu 传 -1 强制不挂 CUDA；auto/cuda 传 0（挂不上 CUDA 会在 Open 里回落 CPU）。
+            var session = HtdemucsSession.Open(
+                modelPath,
+                HtdemucsSession.DefaultThreadCount,
+                gpuDevice: StemModelManager.Shared.BackendDevice);
             _session = session;
             _sessionUsedUtc = DateTime.UtcNow;
             HostLog.Info(

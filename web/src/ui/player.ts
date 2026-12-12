@@ -471,11 +471,19 @@ export interface TrackEndedDetail {
   reason: 'natural';
 }
 
+/**
+ * 外部场景（桌面背景歌词 / 桌面歌词）没有播放引擎，过渡状态由主窗口转发进来。
+ * 这里单独存一份：snapshot() 原本无条件用本地 crossfadeIsFading() 覆盖，
+ * 于是转发过来的 true 会被当场抹成 false —— 「智能过渡」徽标永远不亮就是这个原因。
+ * 只有真的被外部设置过（非 null）才让它说话，主窗口里恒为 null，行为不变。
+ */
+let externalTransitioning: boolean | null = null;
+
 function snapshot(): PlayerState {
   return {
     ...state,
     queue: state.queue.slice(),
-    transitioning: crossfadeIsFading(),
+    transitioning: externalTransitioning ?? crossfadeIsFading(),
     transitionProgress: crossfadeProgress(),
     transitionRemainingMs: crossfadeRemainingMs(),
   };
@@ -532,6 +540,9 @@ export function setExternalPlaybackCommandSink(
  * 只用于没有播放引擎的辅助窗口：不碰解码器、不持久化、不回报宿主。
  */
 export function applyExternalPlayback(patch: Partial<PlayerState>): void {
+  if (Object.prototype.hasOwnProperty.call(patch, 'transitioning')) {
+    externalTransitioning = patch.transitioning === true;
+  }
   state = { ...state, ...patch };
   emit();
 }

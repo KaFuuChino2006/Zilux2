@@ -331,6 +331,12 @@ internal sealed partial class LocalMusicServer : IDisposable
                 "/api/stems/audio" => isGet
                     ? await HandleStemsAudioAsync(context).ConfigureAwait(false)
                     : MethodNotAllowed(context),
+                // 设置→模型：两个模型的下载/校验 + 推理后端切换（契约 docs/zilux2-stems-contract.md）。
+                "/api/stems/models" => isGet
+                    ? HandleStemModelsStatus(context)
+                    : isPost
+                        ? HandleStemModelsAction(context)
+                        : MethodNotAllowed(context),
                 // 在线歌曲下载（网易云 / QQ / 酷狗 / 无名音乐统一走这里）。
                 "/api/downloads" => isGet ? WriteDownloads(context) : MethodNotAllowed(context),
                 "/api/download" => isPost ? await HandleDownloadStartAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
@@ -1183,10 +1189,114 @@ internal sealed partial class LocalMusicServer : IDisposable
         return 202;
     }
 
-    private static string SerializeStemModel(StemSeparationService stems)
+    /// <summary>
+    /// GET /api/stems/models：设置面板「模型」一节的数据源。
+    /// 与旧 /api/stems/model 的区别：这里同时列两个模型（六轨 / 人声分离）并带推理后端。
+    /// </summary>
+    private int HandleStemModelsStatus(HttpListenerContext context)
     {
+        var manager = StemModelManager.Shared;
+        var models = manager.Snapshot().Select(model => new
+        {
+            id = model.Id,
+            name = model.Name,
+            purpose = model.Purpose,
+            fileName = model.FileName,
+            path = model.Path,
+            exists = model.Exists,
+            bytes = model.Bytes,
+            expectedBytes = model.ExpectedBytes,
+            sha256 = model.Sha256,
+            state = model.State,
+            progressBytes = model.ProgressBytes,
+            totalBytes = model.TotalBytes,
+            message = model.Message,
+            downloadUrl = model.DownloadUrl,
+        }).ToArray();
+        var backend = manager.Backend();
+
+        WriteJson(context, 200, JsonSerializer.Serialize(new
+        {
+            models,
+            backend = new
+            {
+                preference = backend.Preference,
+                provider = backend.Provider,
+                reason = backend.Reason,
+                cudaPackage = backend.CudaPackage,
+                cudaDirectories = backend.CudaDirectories,
+                adapters = backend.Adapters,
+                note = backend.Note,
+                gpu = new
+                {
+                    state = backend.Gpu.State,
+                    progressBytes = backend.Gpu.ProgressBytes,
+                    totalBytes = backend.Gpu.TotalBytes,
+                    message = backend.Gpu.Message,
+                    url = backend.Gpu.Url,
+                    installed = backend.Gpu.Installed,
+                },
+            },
+        }));
+        return 200;
+    }
+
+    /// <summary>
+    /// POST /api/stems/models：?model=&lt;six|vocals&gt;&amp;action=download|verify|cancel，
+    /// 或 ?action=backend&amp;value=auto|cpu|cuda。返回和 GET 同样的整包快照。
+    /// </summary>
+    private int HandleStemModelsAction(HttpListenerContext context)
+    {
+        var manager = StemModelManager.Shared;
+        var query = context.Request.QueryString;
+        var action = (query["action"] ?? "download").Trim().ToLowerInvariant();
+        var modelId = query["model"];
+
+        switch (action)
+        {
+            case "backend":
+                manager.SetBackend(query["value"]);
+                break;
+            case "download":
+                if (!StemSeparationService.AutoDownloadEnabled)
+                {
+                    return WriteStemsError(context, 501, 0, "download-disabled", "已禁用模型下载（ZILUX2_STEMS_NO_DOWNLOAD=1）");
+                }
+
+                if (!manager.Download(modelId))
+                {
+                    return WriteStemsError(context, 400, 0, "model-not-supported", "未知的模型 id");
+                }
+
+                break;
+            case "verify":
+                if (!manager.Verify(modelId))
+                {
+                    return WriteStemsError(context, 400, 0, "model-not-supported", "未知的模型 id");
+                }
+
+                break;
+            case "cancel":
+                manager.Cancel(modelId);
+                break;
+            case "gpu-install":
+                StemGpuRuntime.Start();
+                break;
+            case "gpu-cancel":
+                StemGpuRuntime.Cancel();
+                break;
+            default:
+                return WriteStemsError(context, 400, 0, "action-not-supported", "action 只支持 download / verify / cancel / backend / gpu-install / gpu-cancel");
+        }
+
+        // 动作完成后重新读一遍，前端不用再发一次 GET。
+        return HandleStemModelsStatus(context);
+    }
+
+    private static string SerializeStemModel(StemSeparationService stems)    {
         var status = stems.ModelStatus;
-        var ready = StemSeparationService.ModelExists();
+        // 这里回答的是「六轨模型是否就绪」：只认 6s，不能回退 legacy 4 轨。
+        var ready = StemSeparationService.ModelExists(true);
         var buffer = new System.Buffers.ArrayBufferWriter<byte>(256);
         using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
         {

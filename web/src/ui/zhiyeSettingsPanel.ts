@@ -10,6 +10,8 @@
  */
 import { h, icon, toast } from './dom';
 import { createZhiyeStage } from './zhiye';
+import { onPlayer, playerState } from './player';
+import { onlineArtwork } from '../online/artwork';
 import type { LumiereSongInput } from './lumiere';
 import {
   ZHIYE_DEFAULTS,
@@ -42,6 +44,22 @@ const PREVIEW_SONG: LumiereSongInput = {
     { timeMs: 8000, durationMs: 4000, text: '一句一句飞回 该在的位置上', translation: '', words: [] },
     { timeMs: 12000, durationMs: 4000, text: '余下的墨迹 还在慢慢游走', translation: '', words: [] },
   ],
+};
+
+/**
+ * 预览曲目：歌词永远是这几句合成句，但封面要跟当前播放的歌走——
+ * 「零散」的底色、文字颜色与云层都吃封面的明暗，写死没有 coverUrl 的预览只能看到兜底色，
+ * 看起来就是「设置里不显示封面」。
+ */
+const previewSongForTrack = (): LumiereSongInput => {
+  const track = playerState().track;
+  return track ? { ...PREVIEW_SONG, coverUrl: onlineArtwork(track, 300) } : PREVIEW_SONG;
+};
+
+/** 封面换成别的歌才值得重建一次世界；位置更新每秒好几次，不能每次都 setSong。 */
+const coverSignature = (): string => {
+  const track = playerState().track;
+  return track ? `${track.source}:${track.id}|${onlineArtwork(track, 300)}` : '';
 };
 
 interface Preset {
@@ -86,7 +104,7 @@ const GROUPS: Group[] = [
   {
     title: '运镜',
     hint: '换句时镜头沿这条贝塞尔曲线走到句子位置：在图上直接拖两个控制点，两端越平，起手与落座就越轻。',
-    ranges: ['followAmp', 'idleDrift', 'cameraMoveMs', 'cameraLead', 'rollRange', 'rollFollow'],
+    ranges: ['followAmp', 'idleDrift', 'camSway', 'camSwaySpeed', 'cameraMoveMs', 'cameraLead', 'rollRange', 'rollFollow'],
     curve: true,
   },
   {
@@ -109,6 +127,8 @@ export function openZhiyeSettingsSheet(): void {
   const previousFocus = document.activeElement as HTMLElement | null;
   let draft: ZhiyeSettings = zhiyeSettings();
   let disposed = false;
+  let stopCoverWatch: (() => void) | null = null;
+  let coverSeen = '';
   let activePreset: string | null = null;
 
   const rangeByKey = new Map(ZHIYE_RANGES.map((entry) => [entry[0], entry]));
@@ -513,6 +533,8 @@ export function openZhiyeSettingsSheet(): void {
     if (disposed) return;
     disposed = true;
     document.removeEventListener('keydown', key, true);
+    stopCoverWatch?.();
+    stopCoverWatch = null;
     previewStage.dispose();
     root.remove();
     opened = null;
@@ -587,8 +609,17 @@ export function openZhiyeSettingsSheet(): void {
   };
   document.body.append(root);
   opened = root;
-  previewStage.setSong(PREVIEW_SONG);
+  coverSeen = coverSignature();
+  previewStage.setSong(previewSongForTrack());
   previewStage.activate();
+  // 换歌才重建：同一首的位置更新不动预览，避免整页重排卡顿。
+  stopCoverWatch = onPlayer(() => {
+    if (disposed) return;
+    const next = coverSignature();
+    if (next === coverSeen) return;
+    coverSeen = next;
+    previewStage.setSong(previewSongForTrack());
+  });
   document.addEventListener('keydown', key, true);
   exit.focus();
 }

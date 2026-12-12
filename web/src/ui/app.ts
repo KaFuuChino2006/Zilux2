@@ -134,6 +134,7 @@ import { analysisKey, analyzeTrack, cachedAnalysis, ensureEnhancedAnalysis } fro
 import type { AnalysisResult } from '../online/analysis';
 import { resolveMixSources, saveMixSources, type MixKind } from './mixSources';
 import { buildAnalysisSection } from './analysisSection';
+import { buildStemsModelsSection } from './stemsModelsSection';
 import { autoPlaySettings, listAutoPlayPlaylists, onAutoPlayChange, saveAutoPlaySettings, type AutoPlayPlaylistGroup, type AutoPlaySource } from './autoPlay';
 import {
   buildCrossfadeSection,
@@ -156,7 +157,7 @@ import {
   suppressNextCrossfade,
   crossfadeLiveSnapshot,
   crossfadeV3LabSnapshot,
-  crossfadeIsFading,
+  crossfadeIsFading, onStemModelStatus
 } from './crossfadeDeck';
 import { createMixHud, type MixHudHandle } from './mixHud';
 import { openV3MixLab } from './v3MixLab';
@@ -1188,6 +1189,8 @@ export class App {
   private modelDlBytes = -1;
   private modelDlAt = 0;
   private modelDlSpeed = 0;
+  /** 是否真的在下载过：就绪时据此决定「收卡」还是「留在原地」。 */
+  private modelDlActive = false;
   private stemHandle: StemModeHandle | null = null;
   /** 每个「曲目|起始窗」上次排分离队列的时间，用来抑制 90 s 内的重复排队（见 warmStemOnce）。 */
   private readonly stemWarmAt = new Map<string, number>();
@@ -1204,8 +1207,20 @@ export class App {
   private transitionLive = false;
   /** 上一次已提示过的六轨失败时间戳；同一次失败只弹一次。 */
   private v3FailureAt = 0;
+
+  /** 上一拍 V3 准备是否在跑：用来抓「刚好做完」那一拍，好在卡片上收尾成「已就绪」。 */
+  private v3WasPreparing = false;
+
+  /** 「已就绪」卡片的停留截止时间（performance.now 基准）；0 表示不显示。 */
+  private v3ReadyUntil = 0;
   /** 分轨预分析卡是否正在显示（完成时只收一次）。 */
   private transitionLabel = '';
+
+  /**
+   * 手动切歌（点上一首/下一首、点队列、外部命令）时把「本次切歌」手法卡压掉的时间窗口。
+   * 手动切歌是用户的主动操作，弹一张解释「怎么过渡」的卡片属于噪音，只有自动过渡才需要。
+   */
+  private transitionMuteUntil = 0;
   /** 手法卡的收卡定时器（显示 2.4 秒，不等淡化结束）。 */
   private dockPoll = 0;
   private stemPoll = 0;
@@ -1376,6 +1391,8 @@ export class App {
   private readonly disposers = new Disposers();
 
   constructor() {
+    // V3 六轨模型下载时左下角也要显示进度：这里把宿主的下载状态接到同一张卡上。
+    this.disposers.add(onStemModelStatus((status) => this.updateModelDownload(status)));
     // 启动时读一次 AM 设置，顺带把旧默认值（6s）迁成 2s 并落盘。
     amSettings();
     // 控制色是整站主题的一部分：先按本机保存的颜色覆盖语义令牌，再建界面。
@@ -1698,11 +1715,19 @@ export class App {
       if (message.type !== 'command') return;
       const action = typeof message.action === 'string' ? message.action : '';
       if (action === 'togglePlay') toggle();
-      else if (action === 'prev') prev();
-      else if (action === 'next') next();
+      else if (action === 'prev') {
+        this.muteTransitionCard();
+        prev();
+      } else if (action === 'next') {
+        this.muteTransitionCard();
+        next();
+      }
       else if (action === 'playIndex') {
         const index = typeof message.index === 'number' ? message.index : NaN;
-        if (Number.isFinite(index)) playAtHard(index);
+        if (Number.isFinite(index)) {
+          this.muteTransitionCard();
+          playAtHard(index);
+        }
       }
       else if (action === 'seek') {
         const positionMs = typeof message.positionMs === 'number' ? message.positionMs : NaN;
@@ -7313,7 +7338,7 @@ export class App {
       },
     );
 
-    const v3LabBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '打开六轨过渡台' });
+    const v3LabBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '打开 V3 过渡台' });
     v3LabBtn.addEventListener('click', () => openV3MixLab());
     const v3LabRow = h(
       'div',
@@ -7321,10 +7346,10 @@ export class App {
       h(
         'div',
         { class: 'set-row-main' },
-        h('div', { class: 'field-label set-row-label', text: '六轨过渡可视化' }),
+        h('div', { class: 'field-label set-row-label', text: 'V3 过渡可视化' }),
         h('div', {
           class: 'field-hint set-row-hint',
-          text: '实时查看 A/B 六轨的增益、滤波、声像、延迟/混响送出、音色匹配与手法曲线。'
+          text: '实时查看 A/B 两侧分轨的增益、滤波、声像、延迟/混响送出、音色匹配与手法曲线。'
             + '只读，不参与音频调度；默认不显示，只在过渡准备期间有数据。',
         }),
       ),
@@ -8528,6 +8553,7 @@ export class App {
       );
       const transitionPage = h('div', { class: 'crossfade-page' }, transitionSection, labRow);
       const analysisSection = buildAnalysisSection(this.sheetScope);
+      const stemsModelsSection = buildStemsModelsSection(this.sheetScope);
 
 
       // 账号
@@ -9019,6 +9045,7 @@ export class App {
         { key: 'preview', label: '试听', node: preview },
         { key: 'transition', label: '过渡', node: transitionPage },
         { key: 'analysis', label: '分析', node: analysisSection },
+        { key: 'models', label: '模型', node: stemsModelsSection },
         { key: 'shortcuts', label: '快捷键', node: shortcutsSection },
         { key: 'eq', label: '均衡器', node: eqSection },
         { key: 'downloads', label: '下载', node: downloadsSection },
@@ -10477,6 +10504,7 @@ export class App {
     prevBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      this.muteTransitionCard();
       prev();
     });
     this.pbPlayBtn = h('button', { class: 'pb-btn is-main', title: '播放/暂停', 'data-guide': 'pb-play' }, icon('play', 20));
@@ -10489,6 +10517,7 @@ export class App {
     nextBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      this.muteTransitionCard();
       next();
     });
 
@@ -11229,6 +11258,7 @@ export class App {
 
     const skip = h('button', { class: 'upnext-pill upnext-skip', title: '切换到下一首（当前这首不再播放）', text: '跳过这首' });
     skip.addEventListener('click', () => {
+      this.muteTransitionCard();
       next();
       this.closeUpNext();
     });
@@ -13133,6 +13163,10 @@ export class App {
       writeCrossfadeSettings({ enabled: next });
       toast(next ? '已开启无缝衔接' : '已关闭无缝衔接');
     });
+    const crossManualSwitch = this.pillSwitch(cross.manualTransition, (next) => {
+      writeCrossfadeSettings({ manualTransition: next });
+      toast(next ? '手动切歌也走过渡' : '手动切歌改为直接切换');
+    });
     const crossLengthModeSeg = quickSeg(
       [
         { value: 'auto', label: '自动' },
@@ -13231,6 +13265,7 @@ export class App {
         cell('过渡时长数值', true, crossLengthValueHost),
         cell('过渡风格', true, crossStyleSeg),
         cell('无缝衔接', false, crossEnabledSwitch.root),
+        cell('手动切歌过渡', false, crossManualSwitch.root),
         cell(
           '歌词衔接',
           false,
@@ -13278,6 +13313,8 @@ export class App {
       ['最长试听时长', 'preview'],
       ['点击接管续播', 'preview'],
       ['无缝衔接', 'transition'],
+      // 自建卡片（非 cell() 生成）也要登记，否则 groupOfTitle 查不到会永远显示在所有页。
+      ['手动切歌过渡', 'transition'],
       ['过渡时长模式', 'transition'],
       ['过渡时长数值', 'transition'],
       ['过渡风格', 'transition'],
@@ -14503,28 +14540,84 @@ export class App {
     return ms > 0 ? `${(ms / 1000).toFixed(1)} 秒` : '';
   }
 
+  /**
+   * 手动切歌前调用：不弹「本次切歌」手法卡（4 秒窗口，避免误吞自动过渡）；
+   * 设置里关掉「手动切歌过渡」时，再顺手压掉这一次的交叉淡化 → 直接硬切。
+   */
+  private muteTransitionCard(): void {
+    this.transitionMuteUntil = performance.now() + 4000;
+  }
+
   /** 120 ms tick：分离进度 + 切歌过渡（手法 / 剩余秒数 / 进度）都写进同一张卡。 */
   private syncProgressDock(): void {
     const live = crossfadeLiveSnapshot();
-    // 六轨准备正常时不占左侧卡片：它一挂就是整个准备期，会把「本次切歌」压掉。
-    // 只有 prepare 真正失败才留一张失败卡；开始下一次准备时清掉上一张。
+    // 六轨准备重新占用左侧卡片：窗口请求/解码要几秒到十几秒，用户需要看见在做什么。
+    // 失败时下面另有失败卡；开始下一次准备时清掉上一张失败卡。
     if (live.v3?.prepare?.active && this.v3FailureAt) {
       this.v3FailureAt = 0;
       this.stemDock?.clearTask('v3');
     }
+    const v3Prepare = live.v3?.prepare ?? null;
+    let v3CardShown = false;
+    if (v3Prepare?.active) {
+      const model = v3Prepare.model;
+      const modelBusy = !!model && (model.state === 'downloading' || model.state === 'verifying');
+      const ratio = Math.max(0, Math.min(1, modelBusy && model ? model.ratio : v3Prepare.ratio));
+      this.progressDock().setTask({
+        id: 'v3',
+        title: 'V3 过渡',
+        stage: modelBusy && model
+          ? model.state === 'verifying'
+            ? 'V3 模型校验中'
+            : 'V3 模型下载中'
+          : v3Prepare.stage === 'b'
+            ? '准备下一首'
+            : v3Prepare.stage === 'a'
+              ? '准备本曲'
+              : '收尾',
+        meta: modelBusy && model && model.total > 0 ? `${formatMib(model.bytes)} / ${formatMib(model.total)}` : '',
+        detail: `${Math.round(ratio * 100)}%`,
+        ratio,
+      });
+      v3CardShown = true;
+    }
+    // 准备刚好做完的那一拍：卡片不要直接消失，先停成「已就绪 · 等待切入」约 1.8 秒。
+    const v3Finished = this.v3WasPreparing && !v3Prepare?.active;
+    this.v3WasPreparing = !!v3Prepare?.active;
+    if (v3Finished && !live.v3Failure) {
+      this.v3ReadyUntil = performance.now() + 1800;
+    }
+    if (!v3CardShown && this.v3ReadyUntil > 0 && performance.now() < this.v3ReadyUntil) {
+      this.progressDock().setTask({
+        id: 'v3',
+        title: 'V3 过渡',
+        stage: '六轨已就绪 · 等待切入',
+        detail: '100%',
+        ratio: 1,
+      });
+      v3CardShown = true;
+    } else if (this.v3ReadyUntil > 0 && performance.now() >= this.v3ReadyUntil) {
+      this.v3ReadyUntil = 0;
+    }
+
     const v3Failure = live.v3Failure;
     if (v3Failure && v3Failure.at !== this.v3FailureAt) {
       this.v3FailureAt = v3Failure.at;
       this.progressDock().setTask({
         id: 'v3',
-        title: '六轨分离',
-        stage: '六轨未就绪 · 已回落标准过渡',
+        title: 'V3 过渡',
+        stage: 'V3 未就绪 · 已回落标准过渡',
         detail: v3Failure.text,
         ratio: null,
         failed: true,
         retry: false,
       });
+      // 失败卡不是常驻提示：6 秒后自己收回，避免一直挡在左下角。
+      window.setTimeout(() => this.stemDock?.clearTask('v3'), 6000);
+      v3CardShown = true;
     }
+    // 既没有进行中的准备、也没有失败：把上一次的六轨卡收掉，别让它停在那里。
+    if (!v3CardShown) this.stemDock?.clearTask('v3');
     if (this.stemMode === 'off' && this.stemProgressWindow < 0) {
       this.stemDock?.clearTask('stem');
     }
@@ -14546,14 +14639,19 @@ export class App {
       if (!this.transitionLive) {
         this.transitionLive = true;
         this.transitionLabel = this.mixMoveLabel();
-        this.progressDock().setTask({
-          id: 'transition',
-          title: '本次切歌',
-          stage: this.transitionLabel,
-          meta: this.mixMoveMeta(),
-          ratio: 1,
-          plain: true,
-        });
+        if (performance.now() < this.transitionMuteUntil) {
+          // 手动切歌：不弹手法卡，把窗口用掉，别让它挡住后面的自动过渡。
+          this.transitionMuteUntil = 0;
+        } else {
+          this.progressDock().setTask({
+            id: 'transition',
+            title: '本次切歌',
+            stage: this.transitionLabel,
+            meta: this.mixMoveMeta(),
+            ratio: 1,
+            plain: true,
+          });
+        }
       }
     } else if (this.transitionLive) {
       this.transitionLive = false;
@@ -14592,24 +14690,36 @@ export class App {
     this.modelDlBytes = bytes;
     this.modelDlAt = now;
 
+    if (status.state === 'downloading' || status.state === 'verifying') this.modelDlActive = true;
     if (status.state === 'failed') {
+      this.modelDlActive = false;
       dock.fail('model', '下载失败');
       return;
     }
-    const ratio = total > 0 ? Math.min(1, bytes / total) : status.state === 'ready' ? 1 : null;
+    if (status.state === 'ready') {
+      // 下载完成后自己收卡：之前这里只改标题，卡片会一直挂在左下角。
+      if (this.modelDlActive) {
+        this.modelDlActive = false;
+        dock.finish('model', '模型已就绪');
+        return;
+      }
+      // 没有下载过就不要为「本来就是 ready」留一张常驻卡。
+      dock.clearTask('model');
+      return;
+    }
+    // ready 已在上面处理并收卡，这里只剩 idle / downloading / verifying。
+    const ratio = total > 0 ? Math.min(1, bytes / total) : null;
     dock.setTask({
       id: 'model',
-      title: '人声分离模型',
+      title: '分离模型',
       stage:
         status.state === 'verifying'
           ? '校验中'
-          : status.state === 'ready'
-            ? '已就绪'
-            : status.state === 'downloading'
-              ? total > 0
-                ? `下载中 · ${formatMib(total)}`
-                : '下载中'
-              : '准备中',
+          : status.state === 'downloading'
+            ? total > 0
+              ? `下载中 · ${formatMib(total)}`
+              : '下载中'
+            : '准备中',
       meta: status.state === 'downloading' && this.modelDlSpeed > 0 ? `${formatMib(this.modelDlSpeed)}/s` : '',
       detail: total > 0 ? `${formatMib(bytes)} / ${formatMib(total)}` : '',
       ratio,
@@ -16272,6 +16382,7 @@ export class App {
   }
 
   nextTrack(): void {
+    this.muteTransitionCard();
     next();
   }
 
@@ -16401,6 +16512,7 @@ export class App {
   }
 
   prevTrack(): void {
+    this.muteTransitionCard();
     prev();
   }
 }

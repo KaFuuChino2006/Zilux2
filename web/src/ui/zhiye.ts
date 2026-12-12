@@ -23,7 +23,7 @@
  * 与其它舞台完全一致，改视觉效果时不用碰。
  */
 
-import { playerState } from './player';
+import { onPlayer, playerState } from './player';
 import type { LumiereSongInput, LumiereStage } from './lumiere';
 import { lyricFontStack, onLyricFont } from './lyricFont';
 import { extractLyricKeywords, type LyricKeyword } from './keywords';
@@ -282,6 +282,8 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     }
     // 密度是建网格时定的，改完得重铺整张纸（字会重新散开，可以接受）。
     if (densityChanged && song) buildWorld(song);
+    // 冻结中改设置：先把循环叫醒画一帧，新值才看得见。
+    resume();
   };
   window.addEventListener(ZHIYE_SETTINGS_EVENT, onSettings);
 
@@ -324,6 +326,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     if (advancing) lastAdvanceAt = now;
     lastReported = reported;
     const frozen = !state.playing && !advancing && now - lastAdvanceAt > 420;
+    frozenRealtime = frozen;
     if (frozen) {
       clockMs = reported;
       return clockMs;
@@ -963,6 +966,15 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   let effZoom = 1;
   let dragging = false;
   let dragPointer = -1;
+  /**
+   * 暂停冻结：播放器停住、拖动与缩放都回位后就不再排下一帧。
+   * 之前暂停只是把时钟钉住，rAF 仍在跑满 60 帧 —— 满屏字每帧 fillText，
+   * 明明画面不会变，风扇却在转。判定见 animating()。
+   */
+  let frozenRealtime = false;
+  let lastInteractAt = 0;
+  /** 构造完成前不允许排帧：注册类回调可能在构造期就被同步触发一次。 */
+  let stageReady = false;
   let dragLastX = 0;
   let dragLastY = 0;
   let lastDrawAt = 0;
@@ -2009,7 +2021,10 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   const offFont = onLyricFont(() => {
     if (song) buildWorld(song);
     lastLineIndex = -2;
+    resume();
   });
+  // 播放器任何状态变化（暂停/继续/跳播/换歌）都叫醒循环：冻结后没人排帧，只能靠事件回来。
+  const offPlayer = onPlayer(() => resume());
 
   const draw = (now: number): void => {
     if (!ctx) {
@@ -2109,10 +2124,17 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       const anchor = anchors[i];
       const lineWidth = lineWidths[i] ?? 0;
       if (!entries || !entries.length || lineWidth <= 0) return [0, 0];
-      // 裁切量用锚点自己的深度算：跟着 camZ 算的话，镜头一动上限也在动，
-      // 偏移会被一帧帧重新夹一遍，跟句和跟字就在同一个轴上互相拽。
-      const lineScreen = (lineWidth * FOCAL) / Math.max(180, FOCAL + anchor.z);
-      const maxShift = Math.max(0, width * 0.5 - 26 - lineScreen / 2);
+      /*
+       * 跟随量一律先在**屏幕像素**里算，最后再除以投影比例换回世界单位。
+       * 以前直接用世界宽度当上限，而画面实际比例是 effZoom（滚轮可以到 0.45–4），
+       * 两者差一个量级时「跟随」就等于没有 —— 长句只能看到中间一段，两头被裁掉。
+       */
+      const projScale = Math.max(0.08, effZoom * (FOCAL / Math.max(180, FOCAL + anchor.z)));
+      const lineScreen = lineWidth * projScale;
+      const margin = Math.min(52, width * 0.06);
+      const half = Math.max(80, width * 0.5 - margin);
+      // 句比屏幕宽出多少：这就是「必须横着扫过去」的行程，一句从句首看到句尾。
+      const over = Math.max(0, lineScreen * 0.5 - half);
       /*
        * 跟随整句的时间走，不跟单颗字。
        * 逐字插值虽然连续，但每个字都是一段新的曲线（每段起终点不同），
@@ -2128,15 +2150,15 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       const raw = Math.min(1, Math.max(0, (time - start) / (end - start)));
       const t = reduced ? raw : raw * raw * (3 - 2 * raw);
       /*
-       * 跟随量以「本句第一颗字」为原点：开唱那一刻正好是 0，句尾推到 +travel。
-       * 以前是按字的绝对位置算（句首就是 -半句宽），换句时先往左甩半句再往右推，
-       * 和镜头自己朝新锚点的横移叠在一起，就是那下「抽」。
-       * 现在一个 0→travel 的单向斜坡，出场处也回到 0，两条曲线同向，不再互相拽。
+       * 行程：宽句按「溢出量的两倍」走完 -over → +over（开唱看句首、唱完看句尾，两端都不裁）；
+       * 窄句按「跟随」滑杆给一点轻漂。早期版本这里乘的是世界宽度，换算漏了投影比例，
+       * 所以长句几乎不动、被裁在两边 —— 就是「跟随很低、字看不全」的来源。
        */
-      // 位移量按整句宽度算，再乘 2.2：早先按字的绝对位置算是 ±半句宽（峰峰值约 2×宽度×幅度），
-      // 改成从 0 起推之后同样的系数只剩一半，看着就「几乎不跟」了，这里补回来。
-      const travel = Math.max(-maxShift, Math.min(maxShift, (last.sx - first.sx) * settings.followAmp * 2.2));
-      return [travel * t, (last.sy - first.sy) * 0.24 * t];
+      const amp = Math.max(0, Math.min(1, settings.followAmp));
+      const gentle = lineScreen * 0.5 * amp;
+      const rangePx = Math.max(over * 2, gentle);
+      const panPx = (t - 0.5) * rangePx;
+      return [panPx / projScale, (last.sy - first.sy) * 0.24 * t];
     };
 
     /**
@@ -2186,6 +2208,22 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     // 跟随走到句尾之后叠一点永不停止的慢漂移：镜头不会站住。
     viewX = camX + followOffX + driftX * driftW;
     viewY = camY + followOffY + driftY * driftW + dragPitch;
+
+    /*
+     * 手持晃动：三条不可通约的低频正弦叠成「平滑随机」，不是每帧重抽的噪声 ——
+     * 纯随机看着是噪点，正弦叠加才像有人端着镜头在呼吸。
+     * 幅度给的是世界单位，随投影一起放大/缩小：镜头贴近字时晃得也更明显，符合手持的物理直觉。
+     * 时间取 lyricMs 而不是 now：暂停时画面本来就冻结，晃动也一起停在同一帧上。
+     */
+    if (settings.camSway > 0.001 && !reduced) {
+      const amp = settings.camSway * 30;
+      const pace = 0.22 + settings.camSwaySpeed * 1.15;
+      const st = (lyricMs / 1000) * pace;
+      viewX += (Math.sin(st * 1.13 + 1.7) * 0.55 + Math.sin(st * 2.31 + 4.1) * 0.3 + Math.sin(st * 3.77 + 0.6) * 0.15) * amp;
+      viewY += (Math.sin(st * 0.97 + 3.3) * 0.5 + Math.sin(st * 2.07 + 1.2) * 0.32 + Math.sin(st * 3.31 + 5.4) * 0.18) * amp * 0.72;
+      // 一点点滚转：镜头绕着视线方向轻歪，是「手持」最容易被眼睛认出的一项。
+      camRoll += Math.sin(st * 0.83 + 2.2) * 0.006 * settings.camSway;
+    }
 
     const arrivedAt = target >= 0 ? lines[target].timeMs : 0;
     const since = Math.max(0, lyricMs - arrivedAt);
@@ -2477,9 +2515,38 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     }
   };
 
+  /**
+   * 还要不要下一帧。
+   * 暂停、且拖动/滚轮都已经回位、也没人刚碰过画面 —— 就返回 false，循环自己停下。
+   * 恢复靠 resume()：播放器状态一变、指针/滚轮一动、设置或尺寸变更都会叫它。
+   */
+  const animating = (now: number): boolean => {
+    if (!frozenRealtime) return true;
+    if (dragging) return true;
+    if (now - lastInteractAt < 700) return true;
+    // 两级阻尼还没回位：让它们走完，否则停在一半的转角上会硌住。
+    if (Math.abs(zoomBiasT - zoomBias) > 0.002) return true;
+    if (Math.abs(dragYawT - dragYaw) > 0.001 || Math.abs(dragPitchT - dragPitch) > 0.5) return true;
+    return false;
+  };
+
+  /**
+   * 叫醒循环。写成函数声明是为了提升：`onPlayer` / `onLyricFont` 注册时会**立刻回调一次**，
+   * 那一刻后面的 `const` 还在 TDZ 里（与话语面板踩过的坑同源），必须能在构造期安全调用。
+   * `stageReady` 之前什么也不做 —— 构造期间还没有合法的 loop 可排。
+   */
+  function resume(): void {
+    lastInteractAt = performance.now();
+    if (!stageReady || disposed || !active || raf) return;
+    raf = window.requestAnimationFrame(loop);
+  }
+
   const loop = (): void => {
     if (disposed || !active) return;
-    draw(performance.now());
+    raf = 0;
+    const now = performance.now();
+    draw(now);
+    if (!animating(now)) return;
     raf = window.requestAnimationFrame(loop);
   };
 
@@ -2488,6 +2555,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     clockNow = 0;
     lastAdvanceAt = 0;
     lastLineIndex = -2;
+    lastInteractAt = performance.now();
     resize();
     raf = window.requestAnimationFrame(loop);
   };
@@ -2526,6 +2594,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
 
   const onPointerDown = (event: PointerEvent): void => {
     if (!active) return;
+    resume();
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const target = event.target as Element | null;
     // 按钮、滑杆、播放条、关闭键这些是来点东西的，不是来转镜头的。
@@ -2547,6 +2616,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
 
   const onPointerMove = (event: PointerEvent): void => {
     if (!dragging || event.pointerId !== dragPointer) return;
+    resume();
     const dx = event.clientX - dragLastX;
     const dy = event.clientY - dragLastY;
     dragLastX = event.clientX;
@@ -2562,6 +2632,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
    */
   const onWheel = (event: WheelEvent): void => {
     if (!active) return;
+    resume();
     const target = event.target as Element | null;
     if (target?.closest('.ts-sheet, .playerbar, input, select, textarea')) return;
     event.preventDefault();
@@ -2574,6 +2645,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     if (event.pointerId !== dragPointer) return;
     dragging = false;
     dragPointer = -1;
+    resume();
     root.classList.remove('is-dragging');
     if (dragHost) {
       dragHost.style.cursor = 'grab';
@@ -2619,6 +2691,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   const sizeObserver = new ResizeObserver(() => {
     resize();
     if (active) draw(performance.now());
+    resume();
   });
   sizeObserver.observe(root);
   resize();
@@ -2626,6 +2699,8 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   void document.fonts?.ready?.then(() => {
     if (!disposed) invalidateSprites();
   });
+
+  stageReady = true;
 
   return {
     root,
@@ -2689,6 +2764,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       if (teardownTimer) window.clearTimeout(teardownTimer);
       teardownTimer = 0;
       offFont();
+      offPlayer();
       unbindDrag();
       sizeObserver.disconnect();
       root.remove();

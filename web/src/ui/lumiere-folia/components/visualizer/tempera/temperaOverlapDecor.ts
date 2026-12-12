@@ -81,6 +81,22 @@ const hashLineKey = (key: string, salt: number) => {
     return ((hash >>> 0) % 100000) / 100000;
 };
 
+/** Ever colour that reaches Pixi passes through here: an unparseable input becomes mid grey, never NaN. */
+const toHex = (value: string): string => {
+    const text = (value ?? '').trim();
+    const rgb = /^rgba?\(([^)]+)\)$/i.exec(text);
+    if (rgb) {
+        const parts = rgb[1].split(/[\s,/]+/).filter(Boolean).slice(0, 3).map(part => Number.parseFloat(part));
+        if (parts.length === 3 && parts.every(part => Number.isFinite(part))) {
+            return '#' + parts.map(part => Math.min(255, Math.max(0, Math.round(part))).toString(16).padStart(2, '0')).join('');
+        }
+    }
+    const hex = text.replace('#', '');
+    const full = hex.length === 3 ? hex.split('').map(c => c + c).join('') : hex;
+    if (/^[0-9a-f]{6}/i.test(full)) return '#' + full.slice(0, 6).toLowerCase();
+    return '#808080';
+};
+
 export const createTemperaOverlapDecor = (
     pixi: PixiModule,
     _width: number,
@@ -104,17 +120,21 @@ export const createTemperaOverlapDecor = (
     container.addChild(hotGraphics);
     // The stroke is written in the page's own two inks: the cooled tail takes the lyric colour,
     // the hot head takes the accent, so the pen changes colour with the song.
-    let inkHex = ink;
-    let accentHex = accent;
+    let inkHex = toHex(ink);
+    let accentHex = toHex(accent);
     const mixHex = (from: string, to: string, amount: number) => {
-        const parse = (hex: string) => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16));
+        const parse = (hex: string) => [1, 3, 5].map(index => parseInt(toHex(hex).slice(index, index + 2), 16));
         const a = parse(from);
         const b = parse(to);
-        return '#' + a.map((value, index) => Math.round(value + (b[index]! - value) * amount).toString(16).padStart(2, '0')).join('');
+        const blend = (value: number, index: number) => {
+            const mixed = value + (b[index]! - value) * (Number.isFinite(amount) ? amount : 0);
+            return Math.min(255, Math.max(0, Math.round(Number.isFinite(mixed) ? mixed : value)));
+        };
+        return '#' + a.map(blend).map(value => value.toString(16).padStart(2, '0')).join('');
     };
     const setPalette = (nextInk: string, nextAccent: string) => {
-        inkHex = nextInk;
-        accentHex = nextAccent;
+        inkHex = toHex(nextInk);
+        accentHex = toHex(nextAccent);
     };
 
     // Only the newest hop is drawn: a chain of five marks read as a chart of the song rather

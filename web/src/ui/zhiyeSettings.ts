@@ -25,6 +25,10 @@ export interface ZhiyeSettings {
   followAmp: number;
   /** 空镜漂移幅度（0–1）：一句唱完之后镜头自己慢慢走，不停死。 */
   idleDrift: number;
+  /** 手持晃动幅度（0–1）：像有人端着镜头，柔和地随机摇；0 是完全固定的机位。 */
+  camSway: number;
+  /** 手持晃动节奏（0–1）：低频呼吸式 → 稍快的手抖。 */
+  camSwaySpeed: number;
   /** 换句时镜头走完的时长（毫秒）。 */
   cameraMoveMs: number;
   /** 镜头远近倍率：越大镜头越贴到字上（默认比 1 稍近一点）。 */
@@ -88,6 +92,8 @@ export interface ZhiyeSettings {
 export const ZHIYE_DEFAULTS: ZhiyeSettings = {
   followAmp: 0.34,
   idleDrift: 0.55,
+  camSway: 0.32,
+  camSwaySpeed: 0.3,
   cameraMoveMs: 1000,
   cameraZoom: 1.32,
   curveX1: 0.42,
@@ -124,6 +130,8 @@ export type ZhiyeRangeKey =
   | 'paperStrength'
   | 'followAmp'
   | 'idleDrift'
+  | 'camSway'
+  | 'camSwaySpeed'
   | 'cameraMoveMs'
   | 'cameraZoom'
   | 'curveX1'
@@ -157,6 +165,8 @@ export const ZHIYE_RANGES: Array<[ZhiyeRangeKey, string, number, number, number,
   ['curveY2', '曲线 Y2', 0, 1.4, 0.01, '第二个控制点的纵向位置；大于 1 会轻微过冲'],
   ['density', '散字密度', 1, 3, 1, '每个网格点放几个字；改完会在下一帧重建整张纸'],
   ['lifeSec', '散字寿命', 4, 30, 1, '一个散字从出现到淡出重生的基准时间（秒）'],
+  ['camSway', '镜头晃动', 0, 1, 0.02, '手持感：镜头柔和地随机摇，0 是完全固定的机位'],
+  ['camSwaySpeed', '晃动节奏', 0, 1, 0.02, '低频呼吸式的缓慢漂移 → 稍快的手持抖动'],
   ['driftScale', '漂移幅度', 0, 2, 0.01, '散字在纸上缓慢游走的幅度'],
   ['spinScale', '自转幅度', 0, 2, 0.01, '散字自己慢慢转动的幅度；0 就完全摆正'],
   ['sizeScale', '座位字号', 0.7, 1.5, 0.01, '拼成整句时的字号倍率，长句仍会自动收字'],
@@ -182,6 +192,8 @@ export function normalizeZhiyeSettings(input: Partial<ZhiyeSettings> | null | un
   return {
     followAmp: number(input?.followAmp, ZHIYE_DEFAULTS.followAmp, 0, 0.6),
     idleDrift: number(input?.idleDrift, ZHIYE_DEFAULTS.idleDrift, 0, 1),
+    camSway: number(input?.camSway, ZHIYE_DEFAULTS.camSway, 0, 1),
+    camSwaySpeed: number(input?.camSwaySpeed, ZHIYE_DEFAULTS.camSwaySpeed, 0, 1),
     cameraMoveMs: number(input?.cameraMoveMs, ZHIYE_DEFAULTS.cameraMoveMs, 400, 2400),
     cameraZoom: number(input?.cameraZoom, ZHIYE_DEFAULTS.cameraZoom, 0.8, 2.4),
     curveX1: number(input?.curveX1, ZHIYE_DEFAULTS.curveX1, 0, 1),

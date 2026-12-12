@@ -2001,6 +2001,13 @@ html.is-bg-lyrics-scene.is-bg-motion .lyrics-view .lyrics-stage canvas {
   background: transparent !important;
 }
 
+/* 文闪「背景来源＝封面」自带一层封面底（.flow-cover-backdrop）。这一档如果继续 screen 混合，
+   封面就会和壁纸相加——用户看到的就是「透过封面还能看到壁纸」。转回 normal，
+   让封面成为真正的底，字正常叠在上面。类由 overlapScene.paintBackdrop() 挂。 */
+html.is-bg-lyrics-scene.is-bg-motion .lyrics-view.is-wenflash-cover .lyrics-stage {
+  mix-blend-mode: normal;
+}
+
 /* 房间 / 唱片是整套场景（自带底色与家具），它们的「壁纸」就是场景本身，
    这里只把最外层整屏底色让开，不强行抠穿场景。 */
 html.is-bg-lyrics-scene.is-bg-motion .lyrics-view.is-room,

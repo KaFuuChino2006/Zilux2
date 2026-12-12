@@ -181,6 +181,11 @@ export interface CrossfadeSettings {
   /** 播放条上方显示「下一首过渡预告」小卡：下一首是谁、这次大概怎么过渡、准备后从几分几秒开始。 */
   showPreview: boolean;
   /**
+   * 手动切歌（点上一首/下一首/点队列）也走交叉淡化。
+   * 关掉时手动切歌直接硬切——自动过渡（一首放完接下一首）不受影响，仍按 enabled 走。
+   */
+  manualTransition: boolean;
+  /**
    * 过渡长度单位：auto = 按两首歌的拍点/小节与前后奏空间自适应（不固定 5–10 秒）；
    * seconds = 固定秒数；beats / bars / phrase = 按真实拍点换算。
    */
@@ -243,6 +248,7 @@ const LENGTH_MAX_SEC = 30;
 const DEFAULT_SETTINGS: CrossfadeSettings = {
   enabled: true,
   showPreview: true,
+  manualTransition: true,
   lengthMode: 'auto',
   lengthValue: 10,
   alignment: 'beats',
@@ -551,6 +557,10 @@ export function readCrossfadeSettings(): CrossfadeSettings {
       enabled: typeof record.enabled === 'boolean' ? record.enabled : DEFAULT_SETTINGS.enabled,
       showPreview:
         typeof record.showPreview === 'boolean' ? record.showPreview : DEFAULT_SETTINGS.showPreview,
+      manualTransition:
+        typeof record.manualTransition === 'boolean'
+          ? record.manualTransition
+          : DEFAULT_SETTINGS.manualTransition,
       lengthMode: length.lengthMode,
       lengthValue: length.lengthValue,
       alignment: normalizeAlignment(record.alignment),
@@ -607,6 +617,8 @@ export function writeCrossfadeSettings(patch: Partial<CrossfadeSettings>): Cross
   const lengthMode = normalizeLengthMode(patch.lengthMode === undefined ? current.lengthMode : patch.lengthMode);
   const next: CrossfadeSettings = {
     enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+    manualTransition:
+      typeof patch.manualTransition === 'boolean' ? patch.manualTransition : current.manualTransition,
     showPreview:
       typeof patch.showPreview === 'boolean' ? patch.showPreview : current.showPreview,
     lengthMode,
@@ -678,6 +690,9 @@ export function writeCrossfadeSettings(patch: Partial<CrossfadeSettings>): Cross
       JSON.stringify({
         ...base,
         enabled: next.enabled,
+        // 手动切歌开关也写顶层：它不属于任何引擎桶，漏写会让每次 read 都弹回默认 true，
+        // 表现为「关掉后切一首歌自己又打开了」。
+        manualTransition: next.manualTransition,
         showPreview: next.showPreview,
         handoff: next.handoff,
         handoffGlobal: true,
@@ -4974,6 +4989,18 @@ function messageOf(err: unknown): string {
 }
 
 let suppressOnce = false;
+export type StemModelListener = (status: StemModelStatus) => void;
+const stemModelListeners = new Set<StemModelListener>();
+/** 订阅六轨模型下载状态：左下角进度卡靠它拿到百分比（V3 准备阶段也能看见）。 */
+export function onStemModelStatus(listener: StemModelListener): () => void {
+  stemModelListeners.add(listener);
+  return () => {
+    stemModelListeners.delete(listener);
+  };
+}
+
+/** 六轨模型下载提示只提示一次，避免每次过渡都弹。 */
+let stemModelNotified = false;
 
 /** Shift+X：本次切歌跳过无缝过渡（一次性，不改设置）。 */
 export function suppressNextCrossfade(): void {
@@ -5470,7 +5497,7 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
           finishedAt: performance.now(),
           active: false,
         };
-        noteFailure('六轨引擎未就绪');
+        noteFailure('V3 过渡引擎未就绪');
       }
       return;
     }
@@ -5497,9 +5524,22 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
   });
   };
   void ensureStemModel((status) => {
+    stemModelListeners.forEach((listener) => {
+      try {
+        listener(status);
+      } catch {
+        // 订阅方自己的异常不能打断下载准备。
+      }
+    });
     const total = Number(status.total) || 0;
     const done = Number(status.bytes) || 0;
     const pct = total > 0 ? Math.round(done * 100 / total) : 0;
+    // 用户在普通界面看不到任何提示：模型缺失时第一次过渡会静默回退等功率。
+    // 这里给一次可见提示，说明「正在下载 / 本次先用等功率」。
+    if ((status.state === 'downloading' || status.state === 'verifying') && !stemModelNotified) {
+      stemModelNotified = true;
+      toast('六轨模型首次下载中（约 258 MB），本次过渡先用等功率；下载完成后自动生效');
+    }
     runtime.prepare = {
       ...runtime.prepare,
       model: {
@@ -5513,9 +5553,14 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
       logEvent('v3-model', `六轨模型${status.state === 'verifying' ? '校验' : '下载'} ${pct}%`);
     }
   }).then((ready) => {
+    if (ready && stemModelNotified) {
+      stemModelNotified = false;
+      toast('六轨模型已就绪，下次过渡使用六轨');
+    }
     if (!ready || controller.signal.aborted) {
       runtime.prepare = { ...runtime.prepare, stage: 'error', ratio: 0, finishedAt: performance.now(), active: false };
       noteFailure('六轨模型不可用');
+      toast('六轨模型不可用，已回退等功率过渡', 'error');
       logEvent('v3-model-failed', '六轨模型不可用，取消本次 V3 准备');
       return;
     }
@@ -5892,6 +5937,12 @@ function createManualPlan(options: ManualCrossfadeOptions, kind: 'manual' | 'loo
  */
 export function startManualCrossfade(options: ManualCrossfadeOptions): boolean {
   cancelCrossfade('replaced');
+  // 设置里关掉「手动切歌过渡」= 点上一首/下一首/点队列直接硬切。
+  // 注意：这里必须自己判，不能靠 prepareCrossfade 的 suppressOnce——那条只作用于自动过渡。
+  if (!readCrossfadeSettings().manualTransition) {
+    logEvent('manual-skip', '设置里关闭了手动切歌过渡，直接硬切');
+    return false;
+  }
   const plan = createManualPlan(options, 'manual');
   if (!plan) return false;
   startManualFade(plan);
@@ -7030,7 +7081,7 @@ function beginTimeline(plan: ActivePlan): void {
     if (plan.v3) {
       restoreV3();
       plan.v3 = null;
-      logEvent('v3-fallback', '六轨未就绪，回落标准过渡');
+      logEvent('v3-fallback', 'V3 过渡未就绪，回落标准过渡');
     }
     // 标准档的长过渡也走 V2 的分频分布式图：整轨等功率只在短交叠/特别配对时保留。
     // 复用同一套 V2 图，采用 1.2.11 的 30%/58%/80% 三段式让位，不再提前把 B 的低/中频铺进来。
@@ -8608,6 +8659,19 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
       toast(value ? '过渡预告：已开启（播放条上方显示下一首怎么过渡）' : '过渡预告：已关闭');
     },
   });
+  const manualRow = segmentedControl<boolean>({
+    qa: 'crossfade-manual',
+    dataAttr: 'data-manual-transition',
+    items: [
+      { value: false, label: '直接切换', title: '点上一首/下一首/点队列时立刻换歌，不做交叉淡化' },
+      { value: true, label: '走过渡', title: '手动切歌也按这里的设置交叉淡化' },
+    ],
+    onPick: (value) => {
+      writeCrossfadeSettings({ manualTransition: value });
+      paint();
+      toast(value ? '手动切歌：走过渡' : '手动切歌：直接切换');
+    },
+  });
   const lengthModeRow = segmentedControl<CrossfadeLengthMode>({
     qa: 'crossfade-length',
     dataAttr: 'data-length',
@@ -8994,6 +9058,7 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
     const settings = readCrossfadeSettings();
     enableRow.paint(settings.enabled);
     showPreviewRow.paint(settings.showPreview);
+    manualRow.paint(settings.manualTransition);
     lengthModeRow.paint(settings.lengthMode);
     rebuildLengthValues(settings);
     lengthValueSeg?.paint(settings.lengthValue);
@@ -9062,6 +9127,20 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
           h('div', { class: 'field-hint', text: '关闭后行为与之前完全一致' }),
         ),
         enableRow.root,
+      ),
+      h(
+        'div',
+        { class: 'field' },
+        h(
+          'div',
+          {},
+          h('div', { class: 'field-label', text: '手动切歌' }),
+          h('div', {
+            class: 'field-hint',
+            text: '点上一首/下一首/点队列时也走这里的交叉淡化；选「直接切换」则立刻换歌，自动过渡不受影响',
+          }),
+        ),
+        manualRow.root,
       ),
       h(
         'div',
