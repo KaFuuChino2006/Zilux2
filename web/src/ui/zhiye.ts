@@ -573,6 +573,11 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   const buildWorld = (input: LumiereSongInput | null): void => {
     lineEntries = [];
     anchors = [];
+    camLimX = null;
+    camLimY = null;
+    camLimZ = null;
+    camLimYaw = null;
+    camLimAt = 0;
     seatedLines.clear();
     fillers = [];
     const lines = input?.lines ?? [];
@@ -985,6 +990,17 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   /** 镜头左右转的角度（弧度），世界绕镜头竖轴反着转。 */
   let camYaw = 0;
   /** 镜头滚转（弧度）：整张画布绕视线转，句子和散字一起歪。 */
+  /*
+   * 镜头限速：相机目标是每句锚点（可能横跨大半张纸），错帧 + 贝塞尔叠起来，
+   * 中段瞬时速度能到 5000 单位/秒 —— 一次换句就是「唰」地甩过去，看着很生硬。
+   * 这里给相机加一个速度上限（1600 单位/秒），追不上就慢一点追，
+   * 落点不变，只是把甩镜变成推镜。
+   */
+  let camLimX: number | null = null;
+  let camLimY: number | null = null;
+  let camLimZ: number | null = null;
+  let camLimYaw: number | null = null;
+  let camLimAt = 0;
   let camRoll = 0;
   /** 当前墨色（深色纸上会换成浅墨）。 */
   let inkNow = INK;
@@ -2103,10 +2119,26 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       camW = camSeg > 0 ? raw * raw * (3 - 2 * raw) : 1;
       const a = segAt(camSeg - 1, lyricMs);
       const b = segAt(camSeg, lyricMs);
-      camX = a.x + (b.x - a.x) * camW;
-      camY = a.y + (b.y - a.y) * camW;
-      camZ = a.z + (b.z - a.z) * camW;
-      camYaw = a.yaw + (b.yaw - a.yaw) * camW;
+      const wantX = a.x + (b.x - a.x) * camW;
+      const wantY = a.y + (b.y - a.y) * camW;
+      const wantZ = a.z + (b.z - a.z) * camW;
+      const wantYaw = a.yaw + (b.yaw - a.yaw) * camW;
+      const dtCam = camLimAt ? Math.max(4, Math.min(64, now - camLimAt)) : 16;
+      camLimAt = now;
+      const maxStep = 1.6 * dtCam;
+      const chase = (cur: number | null, want: number): number => {
+        if (cur === null || !Number.isFinite(cur)) return want;
+        const delta = want - cur;
+        return cur + Math.max(-maxStep, Math.min(maxStep, delta));
+      };
+      camLimX = chase(camLimX, wantX);
+      camLimY = chase(camLimY, wantY);
+      camLimZ = chase(camLimZ, wantZ);
+      camLimYaw = chase(camLimYaw, wantYaw);
+      camX = camLimX;
+      camY = camLimY;
+      camZ = camLimZ;
+      camYaw = camLimYaw;
       // roll 也走错帧：镜头跟着句子的滚转角，比例由「镜头跟转」控制。
       camRoll = (a.roll + (b.roll - a.roll) * camW) * Math.max(0, Math.min(1, settings.rollFollow));
     }
@@ -2136,12 +2168,23 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       // 句比屏幕宽出多少：这就是「必须横着扫过去」的行程，一句从句首看到句尾。
       const over = Math.max(0, lineScreen * 0.5 - half);
       /*
-       * 整句装得下就一点也不动。
-       * 以前这里还会按「跟随」滑杆给窄句一点轻漂（gentle），结果短句唱到时整行
-       * 从左滑到右；配上落座的轻微放大，看起来就是「放大把歌词挪了位置」。
-       * 只有真的超出屏幕、必须扫过去才允许位移，窄句一律停在原地。
+       * 窄句也要有跟随，只是不再「先左后右」整行扫动。
+       * 早期版本对窄句给的是 (t-0.5)*行程：开唱那一帧整行先被推到左边，
+       * 唱到中间才回到原位再滑到右边，看起来就是「唱到这句时歌词被挪了位置」。
+       * 现在窄句从 0 起步、只往一个方向慢慢飘一小段（不超过线宽的 0.28×跟随），
+       * 换句时用 camW 交叉淡化，位置不会跳。
        */
-      if (over <= 0.5) return [0, 0];
+      if (over <= 0.5) {
+        const firstN = entries[0];
+        const lastN = entries[entries.length - 1];
+        if (!firstN || !lastN) return [0, 0];
+        const startN = firstN.startMs;
+        const endN = Math.max(startN + 1, lastN.endMs > startN ? lastN.endMs : lastN.startMs);
+        const rawN = Math.min(1, Math.max(0, (time - startN) / (endN - startN)));
+        const tN = reduced ? rawN : rawN * rawN * (3 - 2 * rawN);
+        const ampN = Math.max(0, Math.min(1, settings.followAmp));
+        return [(-tN * lineScreen * 0.28 * ampN) / projScale, (lastN.sy - firstN.sy) * 0.24 * tN];
+      }
       /*
        * 跟随整句的时间走，不跟单颗字。
        * 逐字插值虽然连续，但每个字都是一段新的曲线（每段起终点不同），
@@ -2161,10 +2204,9 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
        * 窄句按「跟随」滑杆给一点轻漂。早期版本这里乘的是世界宽度，换算漏了投影比例，
        * 所以长句几乎不动、被裁在两边 —— 就是「跟随很低、字看不全」的来源。
        */
-      // 「跟随」滑杆只调扫动幅度：宽句至少要扫完溢出量，最多扫到它的 1.4 倍。
+      // 宽句：开唱看句首、唱完看句尾，两端都不裁；跟随滑杆调的是扫动余量。
       const amp = Math.max(0, Math.min(1, settings.followAmp));
-      const rangePx = over * (1.7 + 0.7 * amp);
-      const panPx = (t - 0.5) * rangePx;
+      const panPx = (1 - 2 * t) * over * (0.9 + 0.6 * amp);
       return [panPx / projScale, (last.sy - first.sy) * 0.24 * t];
     };
 
@@ -2222,14 +2264,14 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
      * 幅度给的是世界单位，随投影一起放大/缩小：镜头贴近字时晃得也更明显，符合手持的物理直觉。
      * 时间取 lyricMs 而不是 now：暂停时画面本来就冻结，晃动也一起停在同一帧上。
      */
-    if (settings.camSway > 0.001 && !reduced) {
-      const amp = settings.camSway * 30;
-      const pace = 0.22 + settings.camSwaySpeed * 1.15;
-      const st = (lyricMs / 1000) * pace;
-      viewX += (Math.sin(st * 1.13 + 1.7) * 0.55 + Math.sin(st * 2.31 + 4.1) * 0.3 + Math.sin(st * 3.77 + 0.6) * 0.15) * amp;
-      viewY += (Math.sin(st * 0.97 + 3.3) * 0.5 + Math.sin(st * 2.07 + 1.2) * 0.32 + Math.sin(st * 3.31 + 5.4) * 0.18) * amp * 0.72;
-      // 一点点滚转：镜头绕着视线方向轻歪，是「手持」最容易被眼睛认出的一项。
-      camRoll += Math.sin(st * 0.83 + 2.2) * 0.006 * settings.camSway;
+
+    // 诊断口：只在控制台手动打开 __zhiyeDebug 时才写，正常播放零开销。
+    if ((window as unknown as { __zhiyeDebug?: boolean }).__zhiyeDebug) {
+      (window as unknown as { __zhiyeState?: Record<string, number> }).__zhiyeState = {
+        wall: performance.now(),
+        lyricMs, camSeg, camW, camX, camY, camZ, followOffX, followOffY, driftW, viewX, viewY,
+        anchors: anchors.length,
+      };
     }
 
     const arrivedAt = target >= 0 ? lines[target].timeMs : 0;
@@ -2292,6 +2334,22 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     zoomBias += (zoomBiasT - zoomBias) * chase;
     if (Math.abs(zoomBias - 1) < 0.0015 && zoomBiasT === 1) zoomBias = 1;
     effZoom = Math.max(0.45, Math.min(4, zoomBias));
+
+    /*
+     * 手持晃动（放在投影比例算好之后）：幅度按**屏幕像素**给，再换算回世界单位。
+     * 以前固定 30 世界单位，镜头拉远时投影只有 0.4–0.6 倍，落到屏上只剩几像素，
+     * 看起来就是「晃动没了」。现在无论镜头远近，屏上都是同一档轻微的呼吸。
+     */
+    if (settings.camSway > 0.001 && !reduced) {
+      const swayScale = Math.max(0.12, effZoom * (FOCAL / Math.max(180, FOCAL + camZ)));
+      const ampPx = settings.camSway * 26;
+      const pace = 0.22 + settings.camSwaySpeed * 1.15;
+      const st = (lyricMs / 1000) * pace;
+      viewX += ((Math.sin(st * 1.13 + 1.7) * 0.55 + Math.sin(st * 2.31 + 4.1) * 0.3 + Math.sin(st * 3.77 + 0.6) * 0.15) * ampPx) / swayScale;
+      viewY += ((Math.sin(st * 0.97 + 3.3) * 0.5 + Math.sin(st * 2.07 + 1.2) * 0.32 + Math.sin(st * 3.31 + 5.4) * 0.18) * ampPx * 0.72) / swayScale;
+      // 一点点滚转：镜头绕着视线方向轻歪，是「手持」最容易被眼睛认出的一项。
+      camRoll += Math.sin(st * 0.83 + 2.2) * 0.006 * settings.camSway;
+    }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // 只清不填：纸色与四角压暗交给 canvas 的 CSS 背景，省掉两次满屏绘制。
