@@ -19,7 +19,7 @@
 
 </div>
 
-<img src="docs/assets/readme/home.webp" alt="Zilux2 首页：今日推荐、私人雷达、我喜欢的音乐、最近播放与播放条" width="100%">
+<img src="docs/assets/readme/home.gif" alt="Zilux2 首页演示：今日推荐、私人雷达、收藏与最近播放" width="100%">
 
 <div align="center"><sub>首页把两个平台的推荐、收藏和最近播放摆在一起，打开就能接着听。</sub></div>
 
@@ -29,11 +29,51 @@
 
 点开封面，歌词不再是屏幕下方滚动的一行字，而是整页的舞台：字会自己出现、聚拢、散开，光影跟着节拍换气。
 
-六种播放效果各有脾气——**纯字**是墨迹落纸，**房间**是光从窗缝斜进来，**唱片**是一张会转的黑胶，**几何**把歌词排成流动的色块，**PV** 像一支文字短片；不喜欢花哨，也可以选**关闭**，只留干净的磨砂歌词页。
+**零散**把手写体摊在纸上，词句浮起来又沉下去；**唱片**是一张转着的黑胶，唱针停在纹路里；**房间**让光从窗缝斜进来，歌词悬在空气里。
 
-<img src="docs/assets/readme/lyrics.webp" alt="零散效果的歌词页：手写字漂浮在模糊封面上" width="100%">
+<img src="docs/assets/readme/lyrics-zhiye.gif" alt="零散效果：手写歌词浮在模糊封面上" width="100%">
 
-<div align="center"><sub>零散：歌词像随手写在纸上，跟着歌一句一句浮出来。</sub></div>
+<div align="center"><sub>零散 · 歌词像随手写在纸上，跟着歌一句一句浮出来。</sub></div>
+
+<br>
+
+<img src="docs/assets/readme/lyrics-vinyl.gif" alt="唱片效果：旋转的黑胶、唱臂与逐句歌词" width="100%">
+
+<div align="center"><sub>唱片 · 唱盘按 BPM 转，暂停时唱臂抬起。</sub></div>
+
+<br>
+
+<img src="docs/assets/readme/lyrics-room.gif" alt="房间效果：3D 空间里的光柱与漂浮歌词" width="100%">
+
+<div align="center"><sub>房间 · 一整个 3D 空间，光柱、尘埃和歌词一起缓慢移动。</sub></div>
+
+---
+
+## 还有更安静的两种
+
+**重合**把歌词压在封面上，一层层叠出景深；不喜欢花哨，也可以选**关闭**，只留干净的磨砂歌词页和流畅的滚动歌词。
+
+<img src="docs/assets/readme/lyrics-overlap.gif" alt="重合效果：歌词与封面叠在一起" width="100%">
+
+<div align="center"><sub>重合 · 封面在背后慢慢虚化，歌词一层层落在上面。</sub></div>
+
+另有**纯字**（墨迹落纸）、**几何**（流动的色块排版）、**PV**（文字短片）与 **AM 样式**，每个效果都有独立设置与实时预览。
+
+---
+
+## 想调什么，就调什么
+
+常用的开关都在快捷面板里：上一秒在调歌词效果，下一秒就能切到过渡、音效或下载，不用离开正在听的歌。
+
+<img src="docs/assets/readme/quick.gif" alt="快捷设置面板：歌词、过渡、播放页之间切换" width="100%">
+
+<div align="center"><sub>快捷设置 · 边听边调，改完立刻看到。</sub></div>
+
+更细的选项在设置里：外观、动态壁纸、播放、音效、过渡、分析、模型、快捷键……
+
+<img src="docs/assets/readme/settings.gif" alt="设置界面演示：外观、动态壁纸、过渡与快捷键分区" width="100%">
+
+<div align="center"><sub>设置 · 分区切换，每一页都有说明文字，不用猜。</sub></div>
 
 ---
 
@@ -41,22 +81,6 @@
 
 把画面铺到桌面上：壁纸层垫在桌面图标下面，歌词浮在壁纸之上，切歌、暂停都会同步。
 不想让桌面被占满，也可以只开「桌面歌词」——一行一行，安静地待在那里。
-
-<img src="docs/assets/readme/settings-wallpaper.webp" alt="设置 · 动态壁纸：开关、显示位置与素材库" width="100%">
-
-<div align="center"><sub>动态壁纸、桌面层、桌面歌词各自独立开关，随时可以只留一样。</sub></div>
-
----
-
-## 想调什么，就调什么
-
-每个效果都有自己的设置面板，调完立刻在右边的预览里看到，不用来回切页面。
-
-字重、字体、颜色、光晕、镜头晃动、跟随幅度、转动速度……常用的放在快捷面板，细的在设置里；不确定的时候，点一下「恢复默认」就回来了。
-
-<img src="docs/assets/readme/settings-analyze.webp" alt="设置 · 分析：节拍分析、节拍器与强拍加重" width="100%">
-
-<div align="center"><sub>设置里还藏着节拍分析：测出 BPM 和拍点，节拍器可以帮你核对鼓点准不准。</sub></div>
 
 ---
 
@@ -98,7 +122,7 @@
 
 Zilux2 以 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源，见 [`LICENSE`](LICENSE)：可以自由使用、修改、分发；分发修改版、或通过网络提供修改版功能时，需要保留原作者版权声明、标注修改日期并提供完整对应源码。
 
-「纯字」「拼合」等效果的渲染实现移植自 [Folia](https://github.com/chthollyphile/folia-major)（AGPL-3.0），版权归原作者所有，详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。此前按 MIT 发布的版本继续适用其发布时的 MIT 许可。
+「纯字」「拼合」等效果的渲染实现移植自 [Folia](https://github.com/chthollyphile/folia-major)（AGPL-3.0），版权归原作者所有，详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
 
 项目由 AI 全程参与开发，动效与边角场景难免有疏漏，遇到问题欢迎提 [Issue](https://github.com/KaFuuChino2006/Zilux2/issues)。
 
