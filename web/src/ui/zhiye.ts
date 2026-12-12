@@ -2136,6 +2136,13 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       // 句比屏幕宽出多少：这就是「必须横着扫过去」的行程，一句从句首看到句尾。
       const over = Math.max(0, lineScreen * 0.5 - half);
       /*
+       * 整句装得下就一点也不动。
+       * 以前这里还会按「跟随」滑杆给窄句一点轻漂（gentle），结果短句唱到时整行
+       * 从左滑到右；配上落座的轻微放大，看起来就是「放大把歌词挪了位置」。
+       * 只有真的超出屏幕、必须扫过去才允许位移，窄句一律停在原地。
+       */
+      if (over <= 0.5) return [0, 0];
+      /*
        * 跟随整句的时间走，不跟单颗字。
        * 逐字插值虽然连续，但每个字都是一段新的曲线（每段起终点不同），
        * 一秒唱五六颗字时就是五六次变速 —— 看着还是一顿顿。
@@ -2154,9 +2161,9 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
        * 窄句按「跟随」滑杆给一点轻漂。早期版本这里乘的是世界宽度，换算漏了投影比例，
        * 所以长句几乎不动、被裁在两边 —— 就是「跟随很低、字看不全」的来源。
        */
+      // 「跟随」滑杆只调扫动幅度：宽句至少要扫完溢出量，最多扫到它的 1.4 倍。
       const amp = Math.max(0, Math.min(1, settings.followAmp));
-      const gentle = lineScreen * 0.5 * amp;
-      const rangePx = Math.max(over * 2, gentle);
+      const rangePx = over * (1.7 + 0.7 * amp);
       const panPx = (t - 0.5) * rangePx;
       return [panPx / projScale, (last.sy - first.sy) * 0.24 * t];
     };
