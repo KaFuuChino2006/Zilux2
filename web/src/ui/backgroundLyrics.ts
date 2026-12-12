@@ -7,7 +7,7 @@
  */
 import { host } from '../core/bridge';
 import { onWindowActivity } from './pageLifecycle';
-import { refreshPageWallpaperSwitches } from '../wallpaper/client';
+import { pageImmersiveEnabled, refreshPageWallpaperSwitches } from '../wallpaper/client';
 import { getSettings, loadSettings, onSettingsChange } from '../core/settings';
 import { initOnline, onlineEndpoint, onOnlineChange } from '../online/client';
 import type { OnlineTrack } from '../online/types';
@@ -17,8 +17,12 @@ import {
   BG_COVER_KEY,
   BG_FILL_KEY,
   bgLyricsBlurLevel,
+  bgLyricsWallDim,
+  BG_WALL_DIM_ALPHA,
+  BG_WALL_DIM_KEY,
   bgLyricsFillMode,
   effectiveBgLyricsCoverStyle,
+  bgLyricsCoverStyle,
   lumiereEffectOn,
 } from './bgLyricsCover';
 import { currentLyricDoc, LyricsView, loadLyricDoc, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
@@ -324,9 +328,24 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
   // 这一页**不再**自己新建一层：那会把同一段视频解第二遍，用户看到的就是「两个壁纸」。
   // 需要做的只是把它挪进歌词页的 stacking context（画布效果的 screen 混合才混得到），
   // 默认效果时再挪回 body —— 两种情况下都只有一份解码。
+  // 纯壁纸档的「壁纸压暗」：窗口后面的原生/第三方动态壁纸不属于本页面，
+  // 复制图片再模糊会把动态壁纸定帧，这里只用一层黑色遮罩压细节（动画照旧）。
+  const wallDim = document.createElement('div');
+  wallDim.className = 'bg-wall-dim';
+  document.body.insertBefore(wallDim, document.body.firstChild);
+  const syncWallpaperDim = (): void => {
+    const alpha = BG_WALL_DIM_ALPHA[bgLyricsWallDim()];
+    const show = alpha > 0
+      && bgLyricsCoverStyle() !== 'cover'
+      && !pageImmersiveEnabled()
+      && !document.documentElement.classList.contains('is-bg-motion');
+    wallDim.style.opacity = show ? String(alpha) : '0';
+  };
+
   const applyMotion = (): void => {
     const on = lumiereMode() !== 'off';
     document.documentElement.classList.toggle('is-bg-motion', on);
+    syncWallpaperDim();
     const root = document.getElementById('wallpaper-root');
     if (!root) return;
     // 桌面歌词窗必须一直有底：就算「常规页面显示壁纸」被关掉，这一页也要显示，
@@ -646,6 +665,7 @@ window.addEventListener('storage', (event) => {
   applyCoverStyle(false);
   applyCoverImage(false);
   applyCoverBlur();
+  syncWallpaperDim();
   // 在线源端点比页面 ready 晚到；端点一到就把旧端口拼的封面地址换成当前端口。
   onOnlineChange(() => {
     applyCoverStyle(false);
@@ -661,14 +681,22 @@ window.addEventListener('storage', (event) => {
       applyCoverStyle(false);
       applyCoverImage(false);
       applyCoverBlur();
+      syncWallpaperDim();
     }
     if (event.key === BG_COVER_KEY) {
       applyCoverStyle(true);
       applyCoverImage(false);
+      // 「封面在左 → 纯壁纸」必须同时收回 is-bg-cover-left 与壁纸模糊，
+      // 否则 html 上的旧类会一直留着，纯壁纸档看起来还在模糊（壁纸模糊也读不到自己的变量）。
+      applyCoverBlur();
       return;
     }
     if (event.key === BG_BLUR_KEY || event.key === BG_FILL_KEY) {
       applyCoverBlur();
+      return;
+    }
+    if (event.key === BG_WALL_DIM_KEY) {
+      syncWallpaperDim();
       return;
     }
     // 样式/偏移类设置改了才重绘；其它键（播放进度、统计、封面缓存…）不碰歌词树。

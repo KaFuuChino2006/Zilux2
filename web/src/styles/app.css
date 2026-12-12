@@ -10095,6 +10095,18 @@ html.is-bg-lyrics-scene #wallpaper-root{transform:scale(1.06);transform-origin:c
 html.is-bg-lyrics-scene.is-bg-cover-left #wallpaper-root{
   filter:blur(var(--bg-cover-blur,44px)) saturate(1.06) brightness(var(--lyrics-bg-brightness,.92));
 }
+/* 「纯壁纸」档的壁纸压暗：窗口后面是系统或别的壁纸软件画的壁纸，复制图片再模糊会把
+   动态壁纸冻成定帧，所以只用一层黑色遮罩压细节；遮罩在图标层下面，不会盖住桌面图标。 */
+.bg-wall-dim{
+  position:fixed;
+  inset:0;
+  z-index:0;
+  pointer-events:none;
+  background:#000;
+  opacity:0;
+  transition:opacity var(--motion-slow) ease;
+}
+html.is-bg-lyrics-scene body > .lyrics-view{position:relative;z-index:1}
 /* 模糊铺满：右缘仍要露出同一块背景，所以壁纸也保持模糊（不再单独撤销）。 */
 
 /* 两种「封面之后」都保留封面自己的模糊带，区别只在它铺到哪（见上面的 mask）。 */

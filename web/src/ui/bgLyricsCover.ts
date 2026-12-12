@@ -108,6 +108,41 @@ export function setBgLyricsBlurLevel(level: BgLyricsBlurLevel): void {
   window.dispatchEvent(new CustomEvent<BgLyricsCoverStyle>(BG_COVER_EVENT, { detail: bgLyricsCoverStyle() }));
 }
 
+/**
+ * 「纯壁纸」档的桌面壁纸压暗档位（黑色遮罩透明度）。
+ *
+ * 背景歌词窗是贴在桌面图标层下面的透明窗口，窗口后面的原生壁纸、以及别的壁纸软件的
+ * 动态壁纸都不属于本页面画布：CSS 的 backdrop-filter 只采样页面自身，DWM 也只管本窗口。
+ * 复制一份壁纸图再模糊会把动态壁纸冻成定帧，所以这里只做压暗——遮罩叠在壁纸一侧，
+ * 动画照旧，只是把细节压下去，不抢歌词。
+ */
+export const BG_WALL_DIM_KEY = 'zilux2.bgLyricsWallDim';
+
+export const BG_WALL_DIM_ALPHA: Record<BgLyricsBlurLevel, number> = {
+  off: 0,
+  soft: 0.12,
+  medium: 0.24,
+  strong: 0.38,
+};
+
+export function bgLyricsWallDim(): BgLyricsBlurLevel {
+  try {
+    const raw = window.localStorage.getItem(BG_WALL_DIM_KEY);
+    return raw === 'soft' || raw === 'medium' || raw === 'strong' ? raw : 'off';
+  } catch {
+    return 'off';
+  }
+}
+
+export function setBgLyricsWallDim(level: BgLyricsBlurLevel): void {
+  try {
+    window.localStorage.setItem(BG_WALL_DIM_KEY, level);
+  } catch {
+    /* 存储不可用时保持默认 */
+  }
+  window.dispatchEvent(new CustomEvent<BgLyricsCoverStyle>(BG_COVER_EVENT, { detail: bgLyricsCoverStyle() }));
+}
+
 export function bgLyricsFillMode(): BgLyricsFillMode {
   try {
     return window.localStorage.getItem(BG_FILL_KEY) === 'fill' ? 'fill' : 'edge';

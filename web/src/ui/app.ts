@@ -253,9 +253,11 @@ import {
   bgLyricsBlurLevel,
   bgLyricsBrightness,
   bgLyricsFillMode,
+  bgLyricsWallDim,
   setBgLyricsBlurLevel,
   setBgLyricsBrightness,
   setBgLyricsFillMode,
+  setBgLyricsWallDim,
   type BgLyricsBlurLevel,
   type BgLyricsFillMode,
 } from './bgLyricsCover';
@@ -11965,6 +11967,8 @@ export class App {
         });
         return btn;
       });
+      // 封面模糊/封面之后只对「默认效果 + 封面在左」生效：其余情况下收起来，免得多出两格调了没反应的按钮。
+      let refreshCoverCells: () => void = () => undefined;
       const paintBgCover = (): void => {
         // 动态壁纸开着时第三段常亮；关掉后回到「纯壁纸 / 封面在左」的实际值。
         const motion = pageImmersiveEnabled();
@@ -11993,6 +11997,7 @@ export class App {
               ? '动态壁纸接管歌词页背景；再点「纯壁纸 / 封面在左」会关掉它。'
               : '';
         }
+        refreshCoverCells();
       };
       /** 锁定态下滑块停在实际生效的段位上（点了也不该跳到被禁用的那一段）。 */
       const lockedIndex = (index: number): number =>
@@ -12051,6 +12056,18 @@ export class App {
         bgLyricsFillMode,
         setBgLyricsFillMode,
       );
+      // 桌面壁纸的「壁纸模糊」做不了：背景窗贴在图标层下面，窗口后面是系统/别的壁纸软件
+      // 画的动态壁纸，复制图片再模糊会把动画冻住。这里退一步做压暗，动画照旧，细节被压掉。
+      const bgWallDimControl = makeChoiceSeg<BgLyricsBlurLevel>(
+        [
+          { id: 'off', label: '不压暗' },
+          { id: 'soft', label: '轻' },
+          { id: 'medium', label: '中' },
+          { id: 'strong', label: '重' },
+        ],
+        bgLyricsWallDim,
+        setBgLyricsWallDim,
+      );
       const quickScreenPicker = createScreenPicker();
       const backgroundLyricsSwitch = this.pillSwitch(
         getSettings().general.backgroundLyrics,
@@ -12058,6 +12075,7 @@ export class App {
           patchSettings({ general: { backgroundLyrics: next, ...(next ? { desktopLyrics: false } : {}) } });
           toast(next ? '桌面背景歌词已开启：歌词效果显示在桌面壁纸层' : '桌面背景歌词已关闭：软件内歌词恢复显示');
           quickScreenPicker.setVisible(next);
+          refreshCoverCells();
         },
       );
       quickScreenPicker.setVisible(getSettings().general.backgroundLyrics);
@@ -12067,6 +12085,12 @@ export class App {
         bgCoverControl,
         bgCoverHint,
       );
+      const bgWallDimCell = cell(
+        '壁纸压暗',
+        true,
+        bgWallDimControl,
+        h('div', { class: 'quick-hint', text: '只压暗歌词背后的桌面壁纸；不复制、不截图，动态壁纸照常播放' }),
+      );
       const bgBlurCell = cell('封面模糊', true, bgBlurControl);
       const bgFillCell = cell(
         '封面之后',
@@ -12074,6 +12098,25 @@ export class App {
         bgFillControl,
         h('div', { class: 'quick-hint', text: '模糊铺满：右侧不再露出壁纸，整屏都是封面的模糊延伸' }),
       );
+      // 生效条件：播放效果为「默认」且背景歌词样式是「封面在左」；纯壁纸/动态壁纸下没有封面可模糊。
+      refreshCoverCells = (): void => {
+        const inner = this.quickBodyInner;
+        const before = this.quickPanelOpen && inner ? inner.offsetHeight : 0;
+        const motion = pageImmersiveEnabled();
+        const style = bgLyricsCoverStyle();
+        const showWall = !motion && style === 'wallpaper' && getSettings().general.backgroundLyrics;
+        const show = !lumiereEffectOn() && !motion && style === 'cover';
+        for (const [el, visible] of [[bgWallDimCell, showWall], [bgBlurCell, show], [bgFillCell, show]] as const) {
+          el.classList.toggle('is-hidden', !visible);
+          if (visible) {
+            el.classList.remove('is-reveal');
+            void el.offsetWidth;
+            el.classList.add('is-reveal');
+          }
+        }
+        if (before && inner) this.animateQuickBodyHeight(before, inner.offsetHeight);
+      };
+      refreshCoverCells();
       // 亮度独立于「桌面背景歌词」开关：软件内歌词页的关闭效果也直接用它。
       const brightnessValue = h('span', {
         class: 'quick-value',
@@ -12117,6 +12160,7 @@ export class App {
             h('div', { class: 'quick-hint', text: '可多选；不勾选时只用主屏，拔掉的屏会自动跳过' }),
           ),
           bgStyleCell,
+          bgWallDimCell,
           bgBlurCell,
           bgFillCell,
           brightnessCell,
@@ -12433,8 +12477,11 @@ export class App {
         solidSwatches,
         h('div', { class: 'quick-hint', text: '只在「纯色」档生效；不选时跟随主题色' }),
       );
+      // 颜色区三格（歌词颜色 / 纯色颜色 / 未播放颜色）是否显示由当前播放效果决定，
+      // 具体规则在 refreshColorCells 里；这里先留钩子，等三格都建好再赋值。
+      let refreshColorCells: () => void = () => undefined;
       const paintSolidVisibility = (): void => {
-        solidCell.hidden = lyricsBackgroundMode() !== 'solid';
+        refreshColorCells();
       };
       paintSolidVisibility();
 
@@ -12852,6 +12899,8 @@ export class App {
           paintEffectMode();
           syncGrowCell();
           syncEffectSettingsCell();
+          // 字色相关的三格跟着效果走：不被这个效果读取的直接收起，免得点了没反应。
+          refreshColorCells();
           // 字体那一栏跟着当前效果走：切了效果就立刻换成它自己那份字体重画。
           paintFontField();
         });
@@ -12914,6 +12963,25 @@ export class App {
       });
       unsungSwatches.append(unsungCustomLabel);
       paintUnsung();
+      // 歌词颜色三格的显示规则（按当前播放效果）：
+      //   「歌词颜色」——DOM 默认页，以及吃 lumiereThemeForCover 的画布效果（纯字/话语/零散/拼合/文闪/重合）会读；
+      //   「纯色颜色」「未播放颜色」——只有 DOM 默认页读，画布效果自己算字色。
+      // 房间/唱片/AM/BETA 不读这些设置，直接收起，避免调了没反应。
+      const colorCell = cell('歌词颜色', true, bgControl);
+      const unsungCell = cell('未播放颜色', true, unsungSwatches);
+      const COVER_TONE_MODES = new Set<string>(['off', 'text', 'huayu', 'zhiye', 'flow', 'wenflash', 'overlap']);
+      refreshColorCells = (): void => {
+        const mode = lyricsLumiereMode();
+        const showCoverTone = COVER_TONE_MODES.has(mode);
+        const domOnly = mode === 'off';
+        const inner = this.quickBodyInner;
+        const before = this.quickPanelOpen && inner ? inner.offsetHeight : 0;
+        colorCell.classList.toggle('is-hidden', !showCoverTone);
+        solidCell.classList.toggle('is-hidden', !(domOnly && lyricsBackgroundMode() === 'solid'));
+        unsungCell.classList.toggle('is-hidden', !domOnly);
+        if (before && inner) this.animateQuickBodyHeight(before, inner.offsetHeight);
+      };
+      refreshColorCells();
       body.append(
         h(
           'div',
@@ -12928,9 +12996,9 @@ export class App {
           cell('匹配度阈值', false, thresholdStepper.root),
           cell('时间轴偏移', false, offsetStepper.root, reset),
           section('歌词外观'),
-          cell('歌词颜色', true, bgControl),
+          colorCell,
           solidCell,
-          cell('未播放颜色', true, unsungSwatches),
+          unsungCell,
           fontCell,
           translationCell,
           styleCell,
