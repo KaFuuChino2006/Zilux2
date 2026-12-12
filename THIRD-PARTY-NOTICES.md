@@ -30,6 +30,19 @@ Zilux2 自本许可变更提交起，**整体**按 **GNU Affero General Public L
 | `web/src/ui/textSettingsPanel.ts` | `src/components/visualizer/lumiere/LumiereSettingsPanel.tsx` | 滑块范围表改编 |
 | `web/src/online/lrc.ts` | `src/utils/lyrics/parserCore.ts`（`findTranslationsForSortedStartTimes`） | `pairByTime` 的贪心配对逻辑改编 |
 
+## 分轨分离模型（推理权重）
+
+Zilux2 的人声分离 / 六轨分离使用开源模型权重，模型文件本身以各自上游许可分发，不受本项目 AGPL-3.0 覆盖：
+
+| 模型文件 | 来源 | 上游许可 |
+| --- | --- | --- |
+| `htdemucs_6s_fp32.onnx`（六轨） | [StemSplitio/htdemucs-6s-onnx](https://huggingface.co/StemSplitio/htdemucs-6s-onnx)，HTDemucs 六分轨权重的 ONNX 转换 | MIT |
+| `htdemucs-dft-fp16-transparent.onnx`（人声/伴奏） | 由本项目分发，源自 [Demucs](https://github.com/facebookresearch/demucs) v4 `htdemucs` 权重 | MIT |
+
+- HTDemucs / Demucs v4 版权归 Meta AI Research（`facebookresearch/demucs`）及其贡献者所有，许可为 MIT。
+- 模型转换与推理由 [ONNX Runtime](https://github.com/microsoft/onnxruntime) 完成（MIT）。可选安装的 GPU 组件包含 NVIDIA CUDA / cuDNN 运行库，遵循 NVIDIA 各自的许可条款，仅在用户主动下载时获取，不随安装包分发。
+- 模型权重仅用于音频分轨推理，不包含训练数据集；模型输出（分离后的音轨）仅供本地播放使用。
+
 ## 其他参考项目（未复制其源代码或界面资源）
 
 - Rhine Music Windows（MIT）—— 架构与工程方法参考

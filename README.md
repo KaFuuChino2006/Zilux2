@@ -57,6 +57,12 @@
 
 <div align="center"><sub>重合 · 封面在背后慢慢虚化，歌词一层层落在上面。</sub></div>
 
+**文闪**则把歌词拆成碎片，一句一句闪过，像 MV 里剪出来的字。
+
+<img src="docs/assets/readme/lyrics-wenflash.gif" alt="文闪效果：碎片化的歌词与几何图形快速闪现" width="100%">
+
+<div align="center"><sub>文闪 · 词句被拆开、错位、重新拼回，节奏跟着鼓点走。</sub></div>
+
 另有**纯字**（墨迹落纸）、**几何**（流动的色块排版）、**PV**（文字短片）与 **AM 样式**，每个效果都有独立设置与实时预览。
 
 ---
@@ -123,6 +129,20 @@
 Zilux2 以 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源，见 [`LICENSE`](LICENSE)：可以自由使用、修改、分发；分发修改版、或通过网络提供修改版功能时，需要保留原作者版权声明、标注修改日期并提供完整对应源码。
 
 「纯字」「拼合」等效果的渲染实现移植自 [Folia](https://github.com/chthollyphile/folia-major)（AGPL-3.0），版权归原作者所有，详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
+
+### 开源模型与运行库
+
+人声分离与六轨分离使用的是开源模型权重，模型本身按其上游许可分发，不受本项目 AGPL-3.0 覆盖：
+
+| 模型 / 组件 | 用途 | 来源与许可 |
+| --- | --- | --- |
+| **HTDemucs / Demucs v4** | 分轨分离算法与权重 | [facebookresearch/demucs](https://github.com/facebookresearch/demucs) · Meta AI Research · **MIT** |
+| `htdemucs_6s_fp32.onnx` | 六轨分离（人声 / 鼓 / 贝斯 / 吉他 / 钢琴 / 其他） | [StemSplitio/htdemucs-6s-onnx](https://huggingface.co/StemSplitio/htdemucs-6s-onnx) 提供的 ONNX 转换 · **MIT** |
+| `htdemucs-dft-fp16-transparent.onnx` | 人声 / 伴奏分离 | 由本项目分发，源自 Demucs v4 `htdemucs` 权重 · **MIT** |
+| **ONNX Runtime** | 模型推理 | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) · **MIT** |
+| **NVIDIA CUDA / cuDNN** 运行库 | 可选的 GPU 推理组件 | 由用户主动下载，遵循 NVIDIA 各自的许可条款，不随安装包分发 |
+
+模型权重仅用于本地音频分轨推理，不包含训练数据集；分离结果只在你自己的机器上播放。完整清单见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
 
 项目由 AI 全程参与开发，动效与边角场景难免有疏漏，遇到问题欢迎提 [Issue](https://github.com/KaFuuChino2006/Zilux2/issues)。
 
