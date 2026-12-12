@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>樱川旧町 · 两岸花时</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#3c4a42;background:#efe6ce;overflow:hidden;user-select:none;font:13px "Microsoft YaHei",sans-serif}canvas{touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+header,nav,footer,#info,#exit{position:fixed;z-index:2}header{left:3vw;top:4vh;pointer-events:none}h1{font:700 clamp(25px,2.5vw,40px) SimSun,serif;letter-spacing:.14em;margin:6px 0}small{font:650 10px system-ui;letter-spacing:.26em}b{font:14px SimSun;color:#fff;background:#a34448;padding:5px 3px;writing-mode:vertical-lr;letter-spacing:2px;vertical-align:middle;border-radius:3px}nav,footer{display:flex;gap:5px;align-items:center;padding:5px;background:#fffdf1db;border-radius:25px;box-shadow:0 4px 24px #243d4621;backdrop-filter:blur(12px);border:1px solid #fff9}
+nav{top:4vh;right:3vw}footer{bottom:3vh;right:3vw}button,select{border:0;color:#38483f;cursor:pointer;font:inherit;border-radius:22px;padding:10px 14px;background:none}button:hover,select:hover{background:#e3decf}button.on{background:#304f49;color:#fffbea}#info{bottom:4.5vh;left:3vw;font-size:12px;letter-spacing:1px;text-shadow:0 1px 4px #fffa}#exit{left:3vw;top:16vh;background:#304f49;color:white}body.night{color:#fff6d4}body.clean :is(header,nav,footer,#info,#exit){display:none}
+@media(max-width:850px){#info,header small{display:none}nav,footer{right:50%;transform:translateX(50%);white-space:nowrap}nav{top:12vh}button,select{padding:8px}header{top:2vh;left:50%;transform:translateX(-50%);white-space:nowrap}#exit{top:21vh}}
+body.detail header{opacity:0}body.detail #info{display:none}body.detail #exit{top:4vh}
+dialog{border:1px solid #fff;border-radius:20px;box-shadow:0 16px 90px #24372d4a;padding:24px;color:#2e463e;background:#fbf8ed;width:min(430px,92vw)}
+dialog::backdrop{background:#18332b55;backdrop-filter:blur(5px)}dialog h2{font:700 23px SimSun,serif;margin:0 0 12px}
+textarea{display:block;width:100%;margin:14px 0;resize:vertical;border:1px solid #bec8be;border-radius:10px;background:#fffef9;color:#304f49;font:16px/1.7 'Microsoft YaHei',sans-serif;padding:13px}
+dialog section{display:flex;justify-content:flex-end;gap:6px}
+@media(max-width:610px){footer{width:max-content;max-width:99vw;gap:0}footer button,footer select{padding:8px 5px;font-size:12px}footer select{max-width:22vw}body.detail #exit{top:3vh}}
+</style>
+<body><header><small>SAKURAGAWA &nbsp; / &nbsp; 01</small><h1>樱川旧町 <b>花时</b></h1></header>
+<nav><button id="day" class="on">晴昼</button><button id="dusk">薄暮</button><button id="night">入夜</button><button id="snow">花雨</button></nav>
+<div id="info">拖动旋转　·　滚轮缩放　·　右键平移　·　点击建筑看内景</div>
+<button hidden id="exit">← 返回街区</button>
+<footer><select id="spots" aria-label="镜头"><option>全镇</option><option>樱树书屋</option><option>光影剧场</option><option>绿荫茶室</option><option>朱红桥</option><option>河边花店</option><option>旧车站</option><option>河畔浅滩</option><option>南岸街道</option><option>川风旅馆</option><option>钟楼唱片店</option><option>钢琴广场</option><option>花藤近景</option><option>盆栽近景</option></select>
+<select id="signs" aria-label="歌词试放位置"><option>屋顶歌词</option><option>河岸歌词</option><option>书屋歌词</option><option>原始店招</option></select>
+<button id="edit">试词</button><button id="play">巡游</button><button id="home" title="复位 · Esc">复位</button><button id="clean" title="按 H 或双击恢复">纯净</button></footer>
+<dialog id="editor"><h2>招牌试词</h2>每行一句，每 5 秒换行。只在当前页面预览。<textarea rows="5" aria-label="歌词文本" id="text"></textarea><section><button id="original">示例</button><button id="close">取消</button><button class="on" id="apply">看效果</button></section></dialog>
+<script src="three.min.js"></script><script src="canal.js"></script><script src="banks.js"></script><script src="district.js"></script><script src="vines.js"></script><script src="town.js"></script></body></html>
+

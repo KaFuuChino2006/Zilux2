@@ -814,6 +814,8 @@ window.addEventListener('storage', (event) => {
       const h = Math.min(1 - y, rect.height / height + padY * 2);
       if (w > 0 && h > 0) rects.push({ x, y, w, h });
     }
+    // 樱花小镇在桌面背景上只负责播放：不接鼠标、不报热区。
+    // 窗口始终贴在 SHELLDLL_DefView 下方，桌面图标全程可见，也不再为它上浮或接管指针。
     try {
       (window as Window & { chrome?: { webview?: { postMessage: (message: unknown) => void } } })
         .chrome?.webview?.postMessage({ v: 1, type: 'hitRects', rects });

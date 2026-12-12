@@ -13,6 +13,7 @@
 import { postMessage } from './bridge';
 import { registerAppAudioContext } from './audioOutput';
 import { bindAirplayMediaFlush, unbindAirplayMediaFlush } from '../airplay';
+import { createTempo, feedTempo, tempoBeat } from './tempo';
 
 /** 页面取流的固定目标采样率；宿主按同样格式重采样到 44.1k。 */
 const TARGET_RATE = 48000;
@@ -150,6 +151,14 @@ let tapSeq = 0;
 let silentGain: GainNode | null = null;
 let analyser: AnalyserNode | null = null;
 let analyserSink: GainNode | null = null;
+/**
+ * 低频脉冲用的第二个 analyser：只服务「灯光跟着鼓点闪」这类效果。
+ * 主 analyser 是 8 段宽带平均 + 0.76 平滑，读出来几乎是常量，闪不起来；
+ * 这一路 fftSize 小、平滑低，专看 40~260Hz 的鼓点。
+ */
+let pulseAnalyser: AnalyserNode | null = null;
+let pulseSink: GainNode | null = null;
+let pulseBuffer: Uint8Array<ArrayBuffer> | null = null;
 /** 输出侧静音探针：接在总闸之后，量的是「真正送出去的波形」（含所有增益/静音闸）。 */
 let outputAnalyser: AnalyserNode | null = null;
 let outputSink: GainNode | null = null;
@@ -188,6 +197,14 @@ let loudnessGain: GainNode | null = null;
 let nightCompressor: DynamicsCompressorNode | null = null;
 /** 母线真峰值限幅：threshold −1.5 dBFS、ratio 20、attack 1 ms、release 100 ms。 */
 let masterLimiter: DynamicsCompressorNode | null = null;
+let transitionOutput: GainNode | null = null;
+
+// 压缩器会自动补偿电平，阈值并非峰值上限。只在六轨叠加期间留出额外的本地输出余量。
+export function setSixTrackHeadroom(active: boolean): void {
+  if (!transitionOutput) return;
+  rampGain(transitionOutput.gain, active ? 10 ** (-0.7 / 20) : 1, active ? 60 : 450,
+    transitionOutput.context.currentTime);
+}
 /**
  * 投送取流专用的旁路限幅与汇点：EQ 最多 +12 dB，直接取 nightCompressor 的样点会超过 0 dBFS，
  * 转 int16 时被硬削 → 接收端听到的就是「爆音」。这里与母线同参限幅，且刻意放在本地音量与
@@ -568,11 +585,11 @@ function rampGain(param: AudioParam, target: number, rampMs: number, now: number
  * 真实人声分离接管时把元素支路静音（mixGain→0），分离结束后再交还（→1）。
  * 静音期间元素仍在走播放时间轴，时间不会漂移。
  */
-export function setDeckMixGain(element: HTMLAudioElement, value: number, rampMs = 0): void {
+export function setDeckMixGain(element: HTMLAudioElement, value: number, rampMs = 0, startAt = 0): void {
   const node = deckNodes.get(element);
   if (!node) return;
   const target = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
-  rampGain(node.mixGain.gain, target, rampMs, node.gain.context.currentTime);
+  rampGain(node.mixGain.gain, target, rampMs, Math.max(startAt, node.gain.context.currentTime));
 }
 
 /** 设置分离音轨支路增益（0~1），用于淡入淡出两轨的交接。 */
@@ -596,11 +613,11 @@ export function scheduleElementEntry(element: HTMLAudioElement, start: number, e
  * 幂等：重复调用复用同一个节点，只改时间。
  */
 
-export function setDeckStemGain(element: HTMLAudioElement, value: number, rampMs = 0): void {
+export function setDeckStemGain(element: HTMLAudioElement, value: number, rampMs = 0, startAt = 0): void {
   const node = deckNodes.get(element);
   if (!node) return;
   const target = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
-  rampGain(node.stemGain.gain, target, rampMs, node.gain.context.currentTime);
+  rampGain(node.stemGain.gain, target, rampMs, Math.max(startAt, node.gain.context.currentTime));
 }
 
 /**
@@ -828,7 +845,11 @@ export function readDeckTrimState(): {
   try {
     const holder = param as AudioParam & { cancelAndHoldAtTime?: (when: number) => AudioParam };
     if (typeof holder.cancelAndHoldAtTime === 'function') holder.cancelAndHoldAtTime(now);
-    else param.cancelScheduledValues(now);
+    else {
+      const current = param.value;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(current, now);
+    }
   } catch {
     /* 忽略：个别内核在时间点早于当前时刻时会抛错 */
   }
@@ -878,6 +899,52 @@ export function audioSpectrum(): { bands: number[]; level: number } | null {
     sum += value;
   }
   return { bands, level: Math.round((sum / BAND_BINS) * 1000) / 1000 };
+}
+
+/**
+ * 低频脉冲：给「灯光随鼓点闪」用的窄带能量。
+ * low 取 43~260Hz（底鼓 / 贝斯），mid 取 300~1000Hz（军鼓 / 人声厚度）。
+ * 主频谱那 8 段是宽带平均，能量几乎不变，做不出闪光；这里换一路小 FFT、低平滑的探针。
+ */
+const tempoState = createTempo();
+let tempoLast = 0;
+
+/**
+ * 跟随节拍闪烁：把低频能量喂进 BPM 估计器，返回这一帧该闪多亮。
+ * beat 已经乘过响度——安静段落几乎不闪，副歌才明显。
+ */
+export function playbackTempo(): { bpm: number; beat: number; loud: number } | null {
+  const pulse = playbackPulse();
+  if (!pulse) return null;
+  const now = performance.now() / 1000;
+  const dt = tempoLast > 0 ? now - tempoLast : 1 / 60;
+  tempoLast = now;
+  feedTempo(tempoState, now, pulse.low);
+  const step = tempoBeat(tempoState, now, dt);
+  return { bpm: step.bpm, beat: step.beat, loud: step.loud };
+}
+
+export function playbackPulse(): { low: number; mid: number; level: number } | null {
+  const node = pulseAnalyser;
+  if (!node) return null;
+  const size = node.frequencyBinCount;
+  if (!pulseBuffer || pulseBuffer.length !== size) pulseBuffer = new Uint8Array(new ArrayBuffer(size));
+  node.getByteFrequencyData(pulseBuffer);
+  let low = 0;
+  let lowN = 0;
+  let mid = 0;
+  let midN = 0;
+  for (let i = 1; i < Math.min(size, 30); i += 1) {
+    const value = pulseBuffer[i];
+    if (i <= 6) { low += value; lowN += 1; } else { mid += value; midN += 1; }
+  }
+  const lowAvg = lowN > 0 ? low / lowN / 255 : 0;
+  const midAvg = midN > 0 ? mid / midN / 255 : 0;
+  return {
+    low: Math.round(lowAvg * 1000) / 1000,
+    mid: Math.round(midAvg * 1000) / 1000,
+    level: Math.round((lowAvg * 0.78 + midAvg * 0.22) * 1000) / 1000,
+  };
 }
 
 export function audioTapClock(): number | null {
@@ -964,7 +1031,7 @@ export function scheduleDeckGain(
  * 撤掉 deck 上所有已排的自动化（增益 / 低通 / 高通 / 低频架），并把滤波与倾斜复位成直通。
  * 取消、收尾、硬切都走这里，避免停在同一首曲子的中途时还带着上一段过渡的扫频。
  */
-export function releaseDeckFx(element: HTMLAudioElement, gain?: number): void {
+export function releaseDeckFx(element: HTMLAudioElement, gain?: number, settleSec = 0): void {
   const node = deckNodes.get(element);
   if (!node) return;
   const now = context?.currentTime ?? 0;
@@ -972,12 +1039,16 @@ export function releaseDeckFx(element: HTMLAudioElement, gain?: number): void {
   try {
     freezeParam(node.gain.gain, now);
     if (gain !== undefined) node.gain.gain.setValueAtTime(amp(gain), now);
-    freezeParam(node.lowpass.frequency, now);
-    node.lowpass.frequency.setValueAtTime(FILTER_FREQ_MAX, now);
-    freezeParam(node.highpass.frequency, now);
-    node.highpass.frequency.setValueAtTime(FILTER_FREQ_MIN, now);
-    freezeParam(node.bass.gain, now);
-    node.bass.gain.setValueAtTime(0, now);
+    // 正常曲线会提前还原。提前 ended 或取消时，从音频线程当前值平滑放开仍在响的那侧。
+    const settle = (param: AudioParam, value: number, frequency = false): void => {
+      freezeParam(param, now);
+      if (settleSec <= 0) param.setValueAtTime(value, now);
+      else if (frequency && param.value > 0) param.exponentialRampToValueAtTime(value, now + settleSec);
+      else param.linearRampToValueAtTime(value, now + settleSec);
+    };
+    settle(node.lowpass.frequency, FILTER_FREQ_MAX, true);
+    settle(node.highpass.frequency, FILTER_FREQ_MIN, true);
+    settle(node.bass.gain, 0);
     node.low.gain.value = 0;
     node.high.gain.value = 0;
     node.presence.gain.value = 0;
@@ -1133,10 +1204,21 @@ export function playbackAnalyser(): AnalyserNode | null {
       analyserSource.connect(analyser);
       analyser.connect(analyserSink);
       analyserSink.connect(ctx.destination);
+      // 并一路低频探针：零增益，听感无影响。
+      pulseAnalyser = ctx.createAnalyser();
+      pulseAnalyser.fftSize = 512;
+      pulseAnalyser.smoothingTimeConstant = 0.2;
+      pulseSink = ctx.createGain();
+      pulseSink.gain.value = 0;
+      analyserSource.connect(pulseAnalyser);
+      pulseAnalyser.connect(pulseSink);
+      pulseSink.connect(ctx.destination);
     } catch (err) {
       console.warn('[audioTap] analyser unavailable', err);
       analyser = null;
       analyserSink = null;
+      pulseAnalyser = null;
+      pulseSink = null;
       return null;
     }
   }
@@ -1445,7 +1527,9 @@ function buildLocalGraph(ctx: AudioContext): boolean {
     masterLimiter.attack.value = 0.001;
     masterLimiter.release.value = 0.1;
     masterGate.connect(masterLimiter);
-    masterLimiter.connect(ctx.destination);
+    transitionOutput = ctx.createGain();
+    masterLimiter.connect(transitionOutput);
+    transitionOutput.connect(ctx.destination);
     // 输出侧静音探针：限幅之后分一路进零增益的 analyser，
     // 用它判断「播放器在放、但送出去的波形是静音」，而不是只看元素状态。
     try {
@@ -1454,7 +1538,7 @@ function buildLocalGraph(ctx: AudioContext): boolean {
       outputAnalyser.smoothingTimeConstant = 0.3;
       outputSink = ctx.createGain();
       outputSink.gain.value = 0;
-      masterLimiter.connect(outputAnalyser);
+      transitionOutput.connect(outputAnalyser);
       outputAnalyser.connect(outputSink);
       outputSink.connect(ctx.destination);
     } catch (err) {

@@ -263,6 +263,8 @@ import {
 } from './bgLyricsCover';
 import { openAmSettingsSheet } from './amSettingsPanel';
 import { currentLyricDisplay, currentLyricSource, lyricGrowMode, lyricMatchMinScore, lyricOffsetOf, LYRIC_UNSUNG_PRESETS, lyricsBackgroundMode, lyricSolidColor, lyricTranslationEnabled, setLyricSolidColor, setLyricTranslationEnabled, lyricsLumiereMode, lyricUnsungColor, LyricsView, primeLyrics, setLyricGrowMode, setLyricsBackgroundMode, setLyricsLumiereMode, setLyricMatchMinScore, setLyricOffset, setLyricUnsungColor, updateCurrentLyricLine, lyricMatchText } from './lyrics';
+import { sakuraOptions, sakuraOption, setSakuraOption, type SakuraOption } from './sakura';
+import { openSakuraSettingsSheet } from './sakuraSettingsPanel';
 import { LUMIERE_MODES } from './lumiere';
 import { onLyricMatch } from './lyrics';
 import { OnlineError, onOnlineChange } from '../online/client';
@@ -12787,6 +12789,7 @@ export class App {
         zhiye: {action:'零散设置…',hint:'运镜（跟随幅度/换句时长/贝塞尔曲线）、散字（密度/寿命/漂移/自转）、排版（字号/景深）'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
         textbeta: {action:'动画设置…',hint:'文字动效工作台：入场/出场两组动效各自挑、每套自己的参数、曲线与弹簧；改动即时生效并自动保存，关闭即保留'},
+        sakura: {action:'运镜设置…',hint:'运镜缓动曲线（拖控制点）、缓动时长；版位、景别、时光、帧率与微晃在上面的快捷面板里'},
       };
       const effectSettingsBtn = h('button', {
         class: 'quick-value quick-text-settings-btn',
@@ -12811,7 +12814,12 @@ export class App {
               ? openTextSettingsSheet
               : mode === 'room'
                 ? openRoomSettingsSheet
-                : openVinylSettingsSheet;
+                // 樱川放映局：版位/景别/时光/帧率/微晃在快捷面板里，曲线与时长在它自己的设置面板里。
+                : mode === 'sakura'
+                  ? openSakuraSettingsSheet
+                  : mode === 'vinyl'
+                    ? openVinylSettingsSheet
+                    : null;
         // 动画工作台会铺满整窗，必须先收起快捷面板；其余效果是居中弹层，
         // 让快捷面板留在下面，关掉弹层就回到刚才那一页，不用再点一次快捷设置。
         if (mode === 'textbeta') {
@@ -12819,7 +12827,7 @@ export class App {
           // 工作台铺满整窗，进入前必须让位；关掉后回到刚才的快捷页签，
           // 不再把用户丢回歌词页重新点一遍快捷设置。
           window.setTimeout(() => openAnimationSettings(() => this.openQuick()), 140);
-        } else {
+        } else if (open) {
           open();
         }
       });
@@ -12906,8 +12914,44 @@ export class App {
         });
         return btn;
       });
+      const sakuraThumbs: Array<() => void> = [];
+      const sakuraCells = (Object.keys(sakuraOptions) as SakuraOption[]).map(key => {
+        const [title, ...choices] = sakuraOptions[key];
+        const buttons = choices.map((text, index) => {
+          const button = h('button', { class: 'quick-seg-btn', type: 'button', text });
+          button.addEventListener('pointerdown', event => event.stopPropagation());
+          button.addEventListener('click', () => {
+            setSakuraOption(key, index);
+            paint();
+          });
+          return button;
+        });
+        // 和「播放效果」那一排一样带滑动块：以前只有底色翻转，点下去是硬跳，没有过渡。
+        const thumb = h('div', { class: 'quick-seg-thumb' });
+        const paint = (): void => {
+          buttons.forEach((button, i) => {
+            const selected = sakuraOption(key) === i;
+            button.classList.toggle('is-on', selected);
+            button.setAttribute('aria-pressed', String(selected));
+          });
+          const active = buttons[sakuraOption(key)] ?? buttons[0];
+          if (!active) return;
+          thumb.style.width = `${active.offsetWidth}px`;
+          thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+        };
+        paint();
+        sakuraThumbs.push(() => paint());
+        const row = cell(title, true, h('div', { class: 'quick-seg-slider quick-sakura' }, thumb, ...buttons));
+        if (key === 'view') row.append(h('span', {
+          class: 'quick-cell-hint', text: '拖动旋转，中键拖动平移，滚轮缩放，双击复位。',
+        }));
+        return row;
+      });
       const paintEffectMode = (): void => {
         const current = lyricsLumiereMode();
+        sakuraCells.forEach(el => el.classList.toggle('is-hidden', current !== 'sakura'));
+        // 面板刚显示时行宽才是最终值，滑动块要等这一帧之后再量一次。
+        if (current === 'sakura') window.requestAnimationFrame(() => sakuraThumbs.forEach(paint => paint()));
         const index = Math.max(0, LUMIERE_MODES.findIndex((item) => item.id === current));
         effectBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
         const active = effectBtns[index];
@@ -12989,7 +13033,9 @@ export class App {
           // 播放效果是整页歌词的入口：放在最上面，切完再往下调内容与外观。
           section('歌词播放效果'),
           cell('播放效果', true, effectControl),
+          // 各效果自己的调节入口紧跟在效果栏下面：先选效果，第一件事就是能进它的设置。
           effectSettingsCell,
+          ...sakuraCells,
           section('歌词内容'),
           cell('歌词来源', true, sourceValue),
           cell('跨平台匹配', true, matchValue),

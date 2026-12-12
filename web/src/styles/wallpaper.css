@@ -1342,6 +1342,7 @@ html.is-wallpaper-layer .app.is-lyrics-open.is-wallpaper-immersive {
 
 /* 重合：每一句都是一张纸，纸底要盖得住壁纸（screen 会把纸和字一起滤成半透明，
    在花壁纸上就读不出字了）。所以这里退回普通混合，壁纸只在纸缝与页边露出来。 */
+.app.is-wallpaper-immersive .lyrics-view.is-sakura .lyrics-stage,
 .app.is-wallpaper-immersive .lyrics-view.is-overlap .lyrics-stage {
   mix-blend-mode: normal;
 }
@@ -2004,6 +2005,7 @@ html.is-bg-lyrics-scene.is-bg-motion .lyrics-view .lyrics-stage canvas {
 /* 文闪「背景来源＝封面」自带一层封面底（.flow-cover-backdrop）。这一档如果继续 screen 混合，
    封面就会和壁纸相加——用户看到的就是「透过封面还能看到壁纸」。转回 normal，
    让封面成为真正的底，字正常叠在上面。类由 overlapScene.paintBackdrop() 挂。 */
+html.is-bg-lyrics-scene.is-bg-motion .lyrics-view.is-sakura .lyrics-stage,
 html.is-bg-lyrics-scene.is-bg-motion .lyrics-view.is-wenflash-cover .lyrics-stage {
   mix-blend-mode: normal;
 }

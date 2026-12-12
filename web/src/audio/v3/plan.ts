@@ -104,6 +104,8 @@ export interface CompiledPlan {
   signature: string[];
   aVocalEndSec?: number;
   bVocalStartSec?: number;
+  /** 日常过渡的音色归位时间，之后留给混响尾音自然衰减。 */
+  dryAtSec?: number;
 }
 
 /** 计划时间 → AudioContext 时间。负值按 0 处理。 */
@@ -909,6 +911,93 @@ function writeVocalCurve(
   target.points = [...merged.values()].sort((x, y) => x.t - y.t);
 }
 
+// 日常自动混音：保留手法选定的交接位置，成对处理增益，避免 A 已退净而 B 还在铺底。
+function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], duration: number): void {
+  const mix = plan.exchange;
+  if (!mix || duration < 0.6 || plan.tailHandoffStartSec !== undefined) return;
+  const { aVocalEndSec: end, bVocalStartSec: start, lab } = plan;
+  // 首句早于最短换手窗口时，不能等到窗口末尾才打开 B 人声。
+  if (plan.handoff && start !== undefined && start > 0 && start < duration - 0.01 && plan.exchange?.earlyLyric) {
+    const pivot = start * 0.65;
+    writeVocalCurve(lanes, 'a', [
+      { t: 0, v: 1, curve: 'linear' },
+      { t: pivot, v: 0, curve: 'linear' },
+    ]);
+    writeVocalCurve(lanes, 'b', [
+      { t: 0, v: 0, curve: 'linear' },
+      { t: pivot, v: 0, curve: 'linear' },
+      { t: start, v: 1, curve: 'linear' },
+    ]);
+  }
+  // 有人声空隙时用空隙开关麦克风，保住 A 的尾字和 B 的起音。歌词锁定仍由原时间线控制。
+  if (!plan.handoff && !plan.vocalHandoffLocked && end !== undefined && start !== undefined
+    && Number.isFinite(start) && start <= duration && (end === 0 || start - end >= 0.12)) {
+    const fade = Math.min(0.1, (start - end) * 0.45);
+    writeVocalCurve(lanes, 'a', [
+      { t: 0, v: end > 0 ? 1 : 0, curve: 'linear' },
+      { t: end, v: end > 0 ? 1 : 0, curve: 'linear' },
+      { t: end + fade, v: 0, curve: 'linear' },
+    ]);
+    writeVocalCurve(lanes, 'b', [
+      { t: 0, v: 0, curve: 'linear' },
+      { t: start - fade, v: 0, curve: 'linear' },
+      { t: start, v: 1, curve: 'linear' },
+    ]);
+  }
+  if (lab && [lab.aHoldPct, lab.aGonePct, lab.bEntryLevel, lab.bFullPct, lab.curve].some(v => v !== undefined)) return;
+  const beat = clamp(mix.beatSec, 0.25, 1.5);
+  for (const stem of LONG_EXCHANGE_STEMS) {
+    const a = lanes.find(l => l.key === 'a:' + stem + ':gain');
+    const b = lanes.find(l => l.key === 'b:' + stem + ':gain');
+    if (!a || !b) continue;
+    const bass = stem === 'bass';
+    const drums = stem === 'drums';
+    const compact = bass || (drums ? mix.looseBeat : mix.clash);
+    if (!compact) {
+      // 保留节拍、和声相容时原本的渐入比例和手法差异。补足中段的功率空洞。
+      const times = new Set([...a.points, ...b.points].map(p => p.t));
+      for (let i = 0; i <= 64; i++) times.add(roundTime(duration * i / 64));
+      const left: CompiledPoint[] = [], right: CompiledPoint[] = [];
+      for (const t of [...times].sort((x, y) => x - y)) {
+        const av = interpolatePoints(a.points, t), bv = interpolatePoints(b.points, t);
+        const angle = av + bv > 0 ? Math.atan2(bv, av) : Math.PI * t / (2 * duration);
+        left.push({ t, v: roundGain(Math.cos(angle)), curve: 'linear' });
+        right.push({ t, v: roundGain(Math.sin(angle)), curve: 'linear' });
+      }
+      a.points = left;
+      b.points = right;
+      continue;
+    }
+    let lo = 0, hi = duration;
+    for (let i = 0; i < 16; i++) {
+      const t = (lo + hi) / 2;
+      if (interpolatePoints(a.points, t) > interpolatePoints(b.points, t)) lo = t;
+      else hi = t;
+    }
+    // 错拍鼓在下一首鼓点前完成短换。低音收窄重叠，降低同相叠加时的峰值。
+    let center = (lo + hi) / 2;
+    const width = Math.min(duration * 0.65, drums ? clamp(beat * 0.4, 0.12, 0.26)
+      : bass ? clamp(beat, 0.28, 0.65) : clamp(beat * 1.5, 0.4, 1.1));
+    if (drums && mix.bBeatSec && mix.bOriginSec !== undefined) {
+      const step = mix.bBeatSec;
+      const origin = mix.bOriginSec - width / 2;
+      const snapped = origin + Math.round((center - origin) / step) * step;
+      if (snapped >= width / 2 && snapped <= duration - width / 2) center = snapped;
+    } else if (!bass && !drums) {
+      center += (stem === 'guitar' ? -1 : stem === 'piano' ? 1 : 0) * Math.min(beat * 0.5, duration * 0.12);
+    }
+    const from = clamp(center - width / 2, 0, duration - width);
+    a.points = [];
+    b.points = [];
+    for (let i = 0; i <= 16; i++) {
+      const t = roundTime(from + width * i / 16);
+      const angle = Math.PI * i / 32;
+      a.points.push({ t, v: roundGain(Math.cos(angle) ** (bass ? 1.35 : 1)), curve: 'linear' });
+      b.points.push({ t, v: roundGain(Math.sin(angle) ** (bass ? 1.35 : 1)), curve: 'linear' });
+    }
+  }
+}
+
 /**
  * 人声换手保护：找到 A 主唱真正收声的时间，把 B 主唱压到那之后 80 ms 再进；
  * 若 A 一直唱到窗口末，则提前 0.65 s 让 A 收声、B 在最后 0.55 s 接上。
@@ -1440,6 +1529,32 @@ function applyAdaptiveAir(automations: CompiledAutomation[], durationSec: number
   }
 }
 
+// 六轨自动过渡要在交还元素之前恢复音色。只检查最后一个点会漏掉 hold 后的瞬间复位。
+function settleDailyTone(lanes: CompiledAutomation[], duration: number): number {
+  const dryAt = roundTime(duration - Math.min(0.55, duration * 0.09));
+  for (const lane of lanes) {
+    const param = lane.param;
+    const wet = param === 'reverb' || param === 'echo';
+    if (lane.deck !== 'b' && !wet) continue;
+    if (param === 'gain' || param === 'rate' || !lane.points.length) continue;
+    // 房间与延迟还要消化已送入的声音，早于滤波和声场宽度收束。
+    const end = wet ? roundTime(dryAt - Math.min(0.45, duration * 0.07)) : dryAt;
+    const start = roundTime(end - Math.min(2.2, duration * 0.19));
+    const value = interpolatePoints(lane.points, start);
+    const target = V3_PARAM_DEFAULT[param];
+    const freq = param === 'hp' || param === 'lp';
+    lane.points = lane.points.filter(p => p.t < start);
+    for (let i = 0; i <= 8; i++) {
+      const t = i / 8;
+      const k = t * t * (3 - 2 * t);
+      const v = freq && value > 0 ? value * (target / value) ** k : value + (target - value) * k;
+      lane.points.push({ t: roundTime(start + t * (end - start)), v: roundValue(v), curve: 'linear' });
+    }
+    lane.points.push({ t: roundTime(duration), v: target, curve: 'hold' });
+  }
+  return dryAt;
+}
+
 /**
  * 编译计划：合并同键自动化、夹值、排序事件、裁到 durationSec。
  * 输入不会被修改；重复调用结果稳定。
@@ -1535,12 +1650,16 @@ export function compilePlan(plan: V3RecipePlan): CompiledPlan {
   // 人声串行只接管带逐轨 timing 的计划；没有 timing 的长计划保留原来的
   // A 唱满、B 首句接近的边界逻辑，避免为了等 A 把人声拖到整段末尾。
   protectCurrentVocal(normalized, automations, events, durationSec, serialExchange && Boolean(normalized.stemTiming));
+  balanceExchange(normalized, automations, durationSec);
   applyTailUnfade(automations, normalized.aUnfade, durationSec);
   applyLabLanes(automations, normalized.lab, durationSec, Boolean(normalized.vocalHandoffLocked));
+  const dryAtSec = (normalized.exchange || normalized.id.startsWith('blend-')) && durationSec >= 0.6
+    ? settleDailyTone(automations, durationSec) : undefined;
   enforceTailCleanup(automations, events, durationSec, normalized.bVocalStartSec);
 
   return {
     id: normalized.id,
+    ...(dryAtSec !== undefined ? { dryAtSec } : {}),
     family: normalized.family,
     bars: normalized.bars,
     durationSec,

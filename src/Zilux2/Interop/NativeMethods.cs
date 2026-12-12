@@ -291,6 +291,31 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int maxCount);
 
+    // 桌面背景歌词整屏拖动：窗口贴在图标层下方（图标一直可见），点击先被 SHELLDLL_DefView 截走，
+    // 所以用低级鼠标钩子旁观整屏的按下/移动/滚轮，再把坐标转给页面里的场景。
+    // WH_MOUSE_LL / MsllHookStruct / LowLevelMouseProc / SetWindowsHookEx 等已在上面（侧键钩子）声明过。
+    public const int WmLButtonDown = 0x0201;
+    public const int WmLButtonUp = 0x0202;
+    public const int WmMouseMove = 0x0200;
+    public const int WmMouseWheel = 0x020A;
+    public const int LvmFirst = 0x1000;
+    public const int LvmHitTest = LvmFirst + 18;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LvHitTestInfo
+    {
+        public Point pt;
+        public uint flags;
+        public int iItem;
+        public int iSubItem;
+    }
+
+    public delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr lParam);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessageTimeout(
         IntPtr hWnd,

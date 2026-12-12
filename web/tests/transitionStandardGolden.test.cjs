@@ -83,3 +83,20 @@ test('smoothProgress / nearestTempoRatio 黄金值', () => {
   assert.equal(math.nearestTempoRatio(0), 1);
   assert.equal(math.nearestTempoRatio(NaN), 1);
 });
+
+test('滤波按实际过渡时长收尾，不能把短窗口凑成四小节', () => {
+  assert.equal(math.bandSwapTiming(1200, undefined, 1, 500), null);
+  assert.equal(math.bandSwapTiming(5000, 1450, 1, 500), null);
+  assert.equal(math.bandSwapTiming(2000, undefined, 1, 500).dryAtMs, 1800);
+  for (const ms of [1600, 3000, 5900, 8200, 16100]) {
+    for (const speed of [0.75, 1, 1.25]) {
+      for (const overlap of [1, math.MATCHED_OVERLAP_END]) {
+        const wallMs = ms / speed;
+        const t = math.bandSwapTiming(ms, wallMs, overlap, 500 / speed);
+        if (!t) continue;
+        assert.ok(t.bassInMs > 0 && t.bassInMs < t.dryAtMs);
+        assert.ok(t.dryAtMs < t.end && t.end <= Math.min(ms, wallMs) * overlap);
+      }
+    }
+  }
+});

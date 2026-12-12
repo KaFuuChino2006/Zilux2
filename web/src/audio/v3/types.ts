@@ -132,7 +132,9 @@ export interface V3RecipePlan {
   aUnfade?: Array<{ ms: number; liftDb: number }>;
   /** 母带强渐隐段起点（相对过渡起点秒）。有值时 A 保持满到窗口末，再快速让位，避免提前削歌。 */
   tailHandoffStartSec?: number;
-  /** B 在过渡前段的自动移调（半音，0=原调）；由 selection.context.keyShift 反推。 */
+  /** 日常混音的逐轨交接条件。调性差只限制重叠，不改变音高。 */
+  exchange?: { looseBeat: boolean; clash: boolean; beatSec: number; bBeatSec?: number; bOriginSec?: number; earlyLyric?: boolean };
+  /** 显式效果的移调值，自动混音始终为 0。 */
   pitchShift?: number;
   /** 自适应原型分类结果：只修正逐轨时间/湿度，不改变 recipe 身份。 */
   adaptive?: import('./adaptive').AdaptiveParams;

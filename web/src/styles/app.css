@@ -153,7 +153,9 @@ img{display:block}
 .volume-fill{height:100%;background:rgb(var(--overlay-rgb) / .55)}
 .lyrics-view{position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:var(--bg-soft);overflow:hidden}
 .lyrics-bg{position:absolute;inset:-8%;background-size:cover;background-position:center;filter:blur(64px) saturate(1.3) brightness(var(--lyrics-bg-brightness, .92));transform:scale(1.08);opacity:.85}
-.lyrics-scrim{position:absolute;inset:0;background:radial-gradient(80% 60% at 50% 42%,rgb(var(--ink-rgb) / .18),rgb(var(--ink-rgb) / .88) 78%),linear-gradient(180deg,rgb(var(--ink-rgb) / .72),rgb(var(--ink-rgb) / .4) 30%,rgb(var(--ink-rgb) / .86))}
+/* 纯装饰压暗层：不吃指针事件，否则会盖在 .lyrics-stage 上，
+   把樱花小镇画布的拖动/滚轮一起吞掉（桌面背景窗里表现为「拖不动」）。 */
+.lyrics-scrim{position:absolute;inset:0;pointer-events:none;background:radial-gradient(80% 60% at 50% 42%,rgb(var(--ink-rgb) / .18),rgb(var(--ink-rgb) / .88) 78%),linear-gradient(180deg,rgb(var(--ink-rgb) / .72),rgb(var(--ink-rgb) / .4) 30%,rgb(var(--ink-rgb) / .86))}
 .lyrics-head{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:22px 28px}
 .lyrics-song{display:flex;align-items:center;gap:14px;min-width:0}
 .lyrics-cover{width:56px;height:56px;border-radius:14px;overflow:hidden;box-shadow:0 12px 32px #00000080}
@@ -3856,6 +3858,12 @@ body,
   opacity: 1;
 }
 
+/* 樱花小镇是画布场景：拖动旋转、中键平移、滚轮缩放都由 iframe 自己接，
+   stage 默认的 pointer-events:none 会让整块画布永远收不到指针（桌面背景里拖不动）。 */
+.lyrics-stage.is-sakura.is-on {
+  pointer-events: auto;
+}
+
 /* folia 运行时把 Pixi 的 canvas 直接挂进 host，尺寸由运行时自己设成 100% */
 .lyrics-stage canvas {
   display: block;
@@ -3994,6 +4002,16 @@ body,
 }
 
 /* 快捷设置里的播放效果档位：5 个按钮（关闭/纯字/房间/唱片/几何）挤进一行 */
+.quick-sakura .quick-seg-btn.is-on { background: var(--surface-strong); }
+.lyrics-view:not(.is-background-lyrics) .lyrics-stage.is-sakura.is-painted {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.lyrics-stage.is-sakura:active { cursor: grabbing; }
+.lyrics-stage.is-sakura iframe { display: block; width: 100%; height: 100%; border: 0; pointer-events: none; }
+.lyrics-view.is-sakura:has(.lyrics-stage.is-painted.is-sakura) .lyrics-scrim { opacity: 0; }
+
 .quick-effect-seg .quick-seg-btn {
   font-size: 11.5px;
   padding: 0 2px;

@@ -573,11 +573,6 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   const buildWorld = (input: LumiereSongInput | null): void => {
     lineEntries = [];
     anchors = [];
-    camLimX = null;
-    camLimY = null;
-    camLimZ = null;
-    camLimYaw = null;
-    camLimAt = 0;
     seatedLines.clear();
     fillers = [];
     const lines = input?.lines ?? [];
@@ -985,22 +980,17 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   let lastDrawAt = 0;
 
   let camX = 0;
+  /* 换段时把当前机位记成新起点：短句连发就变成错帧叠化，而不是走完—停—再走。 */
+  let camSegState = -1;
+  let camStartLyric = 0;
+  let camFrom = { x: 0, y: 0, z: 0, yaw: 0, roll: 0 };
+  /* 未缩放的 roll：camFrom 必须存原始角度，否则换段时会被「跟转」系数二次缩放，闪一下。 */
+  let camRollRaw = 0;
   let camY = 0;
   let camZ = 0;
   /** 镜头左右转的角度（弧度），世界绕镜头竖轴反着转。 */
   let camYaw = 0;
   /** 镜头滚转（弧度）：整张画布绕视线转，句子和散字一起歪。 */
-  /*
-   * 镜头限速：相机目标是每句锚点（可能横跨大半张纸），错帧 + 贝塞尔叠起来，
-   * 中段瞬时速度能到 5000 单位/秒 —— 一次换句就是「唰」地甩过去，看着很生硬。
-   * 这里给相机加一个速度上限（1600 单位/秒），追不上就慢一点追，
-   * 落点不变，只是把甩镜变成推镜。
-   */
-  let camLimX: number | null = null;
-  let camLimY: number | null = null;
-  let camLimZ: number | null = null;
-  let camLimYaw: number | null = null;
-  let camLimAt = 0;
   let camRoll = 0;
   /** 当前墨色（深色纸上会换成浅墨）。 */
   let inkNow = INK;
@@ -1471,6 +1461,10 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   /** 唱一句时镜头沿句子从左往右的跟随偏移（缓速，不抢字） */
   let followOffX = 0;
   let followOffY = 0;
+  let followStamp = 0;
+  /* 跟随的弹簧速度：换句时不清零，镜头带着上一句的余速接进下一句（文闪同款）。 */
+  let followVX = 0;
+  let followVY = 0;
 
   /* ── 姿态 ─────────────────────────────────────────────────────── */
 
@@ -1596,17 +1590,34 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       const raw = Math.min(1, (ms - releaseStart) / releaseDur);
       // 慢起慢收：两头都轻，中间才移动，读起来是「散开」而不是「弹飞」。
       const t = raw * raw * (3 - 2 * raw);
+      /*
+       * 退场的起点取「这一句在 releaseStart 那一刻实际的样子」，而不是座位坐标。
+       * 快歌里下一句可能在上一句还没落座完就顶上来（fly 没走完就 release），
+       * 以前会先「啪」地吸回座位再飞走 —— 那就是退场抽搐的那一帧。
+       */
+      const flyStartAt = entry.startMs - entry.flyLead;
+      const flySpan = entry.startMs - flyStartAt + FLY_DUR;
+      const flyRaw = Math.min(1, Math.max(0, (releaseStart - flyStartAt) / flySpan));
+      const eLand = 1 - Math.pow(1 - flyRaw, 4);
+      const growBase = 1 - Math.pow(1 - flyRaw, 3);
+      const grow = growBase + (flyRaw > 0.55 ? Math.sin(((flyRaw - 0.55) / 0.45) * Math.PI) * 0.045 : 0);
+      const landed = ms >= entry.startMs + FLY_DUR;
+      const fromX = landed ? entry.sx : hx + (entry.sx - hx) * eLand;
+      const fromY = landed ? entry.sy : hy + (entry.sy - hy) * eLand;
+      const fromSize = landed ? entry.sSize : entry.hSize + (entry.sSize * (1 + WET_SWELL - PRESS_SQUEEZE) - entry.hSize) * grow;
+      const fromRot = landed ? entry.sRot : entry.hRot + (entry.sRot - entry.hRot) * Math.pow(eLand, 0.85);
+      const fromAlpha = landed ? 0.92 : entry.hAlpha + (0.97 - entry.hAlpha) * growBase;
       // 中途轻轻抬一下再落回纸面，像墨从纸上浮起来。
-      const lift = Math.sin(raw * Math.PI) * entry.sSize * 0.06;
-      out.x = entry.sx + (hx - entry.sx) * t;
-      out.y = entry.sy + (hy - entry.sy) * t - lift;
-      out.size = entry.sSize + (entry.hSize - entry.sSize) * t;
+      const lift = Math.sin(raw * Math.PI) * fromSize * 0.06;
+      out.x = fromX + (hx - fromX) * t;
+      out.y = fromY + (hy - fromY) * t - lift;
+      out.size = fromSize + (entry.hSize - fromSize) * t;
       // 散开的路上顺势让一点偏航：字从纸上浮起来会比平贴时更「立」一点。
-      out.rot = entry.sRot + (entry.hRot - entry.sRot) * t;
+      out.rot = fromRot + (entry.hRot - fromRot) * t;
       out.rotX = 0;
       out.rotY = 0;
       // 自散一路淡到 0；被下一句顶掉时仍落回纸面的字色。
-      out.alpha = (0.9 + (entry.hAlpha - 0.9) * t) * (entry.idleDissolve ? 1 - t : 1);
+      out.alpha = (fromAlpha + (entry.hAlpha - fromAlpha) * t) * (entry.idleDissolve ? 1 - t : 1);
       out.seated = 1 - t;
       out.active = true;
       return out;
@@ -2076,71 +2087,63 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       const gap = i > 0 ? Math.max(240, lines[i].timeMs - lines[i - 1].timeMs) : 60000;
       return Math.max(0, Math.min(settings.cameraLead, gap * 0.55));
     };
-    const durOf = (i: number): number => {
-      const gap = i > 0 ? Math.max(240, lines[i].timeMs - lines[i - 1].timeMs) : 60000;
-      const from = anchors[i - 1];
-      const to = anchors[i];
-      const dist = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z)
-        + Math.abs(to.yaw - from.yaw) * 900;
-      const base = settings.cameraMoveMs * Math.min(1.35, Math.max(0.6, dist / 1100));
-      // 段长不超过两句间隔的 0.9：任意时刻最多只有相邻两段在跑，叠化不会串到第三段。
-      return Math.max(160, Math.min(base, gap * 0.9));
+    /** 这一句最后一个字的结束时间：镜头最早只能在这之后起步，绝不插进上一句的尾音。 */
+    const lineEndOf = (i: number): number => {
+      const entries = lineEntries[i];
+      const last = entries?.[entries.length - 1];
+      return Math.max(lines[i].timeMs, last?.endMs ?? lines[i].timeMs);
     };
-    const segAt = (seg: number, time: number): { x: number; y: number; z: number; yaw: number; roll: number } => {
-      if (seg <= 0) {
-        const a = anchors[0];
-        return { x: a.x, y: a.y, z: a.z, yaw: a.yaw, roll: a.roll };
-      }
-      const from = anchors[seg - 1];
-      const to = anchors[seg];
-      const t = Math.min(1, Math.max(0, (time - (lines[seg].timeMs - leadOf(seg))) / durOf(seg)));
-      const e = reduced ? 1 : easeCamera(t);
-      return {
-        x: from.x + (to.x - from.x) * e,
-        y: from.y + (to.y - from.y) * e,
-        z: from.z + (to.z - from.z) * e,
-        yaw: from.yaw + (to.yaw - from.yaw) * e,
-        roll: from.roll + (to.roll - from.roll) * e,
-      };
-    };
+    /*
+     * 「换句时长」就是这段镜头真实走的秒数，一比一，不再按机位距离缩放：
+     * 以前乘了 0.7–2.6 的系数，设 1000ms 实际可能只有 700ms，看起来就是「没跟随我的设置」。
+     * 距离远时速度快一点是应该的——那是摇镜的物理结果，不该偷偷改时长。
+     */
+    const durOf = (_i: number): number => Math.max(120, settings.cameraMoveMs);
 
+    /** 这一段的起步时刻：句前空档有就提前起步，但永远不早于上一句最后一个字唱完。 */
+    const startOf = (i: number): number => {
+      if (i <= 0) return Number.NEGATIVE_INFINITY;
+      return Math.max(lines[i].timeMs - durOf(i), lineEndOf(i - 1));
+    };
     if (anchors.length > 0) {
       // 当前跑到第几段：最后一个「已经进入错帧窗口」的句子。
       camSeg = 0;
       // 上限不能是 index：错帧窗口在本句开唱之前就开了，那一刻 index 还停在上一句。
       // 之前限制 i <= target，窗口整段被跳过，开唱那一帧 w 直接等于 1，镜头就「闪」过去了。
       for (let i = 1; i < anchors.length; i += 1) {
-        if (lyricMs + 0.5 >= lines[i].timeMs - leadOf(i)) camSeg = i;
+        if (lyricMs + 0.5 >= startOf(i)) camSeg = i;
         else break;
       }
       const lead = camSeg > 0 ? Math.max(1, leadOf(camSeg)) : 1;
       const raw = camSeg > 0 ? Math.min(1, Math.max(0, (lyricMs - (lines[camSeg].timeMs - lead)) / lead)) : 1;
       // 错帧权重：新段落从 0 平滑升到 1（开唱那一刻刚好接管）；旧段落同一窗口里继续走向自己的锚点。
       camW = camSeg > 0 ? raw * raw * (3 - 2 * raw) : 1;
-      const a = segAt(camSeg - 1, lyricMs);
-      const b = segAt(camSeg, lyricMs);
-      const wantX = a.x + (b.x - a.x) * camW;
-      const wantY = a.y + (b.y - a.y) * camW;
-      const wantZ = a.z + (b.z - a.z) * camW;
-      const wantYaw = a.yaw + (b.yaw - a.yaw) * camW;
-      const dtCam = camLimAt ? Math.max(4, Math.min(64, now - camLimAt)) : 16;
-      camLimAt = now;
-      const maxStep = 1.6 * dtCam;
-      const chase = (cur: number | null, want: number): number => {
-        if (cur === null || !Number.isFinite(cur)) return want;
-        const delta = want - cur;
-        return cur + Math.max(-maxStep, Math.min(maxStep, delta));
-      };
-      camLimX = chase(camLimX, wantX);
-      camLimY = chase(camLimY, wantY);
-      camLimZ = chase(camLimZ, wantZ);
-      camLimYaw = chase(camLimYaw, wantYaw);
-      camX = camLimX;
-      camY = camLimY;
-      camZ = camLimZ;
-      camYaw = camLimYaw;
+      /*
+       * 相机只吃**一条**缓动曲线：segAt 内部用设置里的贝塞尔（curveX1…curveY2）
+       * 从上一句锚点走到这一句锚点，走到头速度自然归零。
+       * 以前这里又乘了一道 camW（错帧权重，本身也是 smoothstep），两道缓动叠起来
+       * 中段速度翻倍、末段却提前停住 —— 就是「换句直接停下、没用我的缓速曲线」。
+       * camW 现在只留给跟随偏移的交叉淡化，不再参与相机位置。
+       */
+      if (camSegState !== camSeg) {
+        camFrom = camSegState < 0
+          ? { x: anchors[0].x, y: anchors[0].y, z: anchors[0].z, yaw: anchors[0].yaw, roll: anchors[0].roll }
+          : { x: camX, y: camY, z: camZ, yaw: camYaw, roll: camRollRaw };
+        camSegState = camSeg;
+        camStartLyric = lyricMs;
+      }
+      const to = anchors[camSeg];
+      const durCam = durOf(camSeg);
+      const ct = Math.min(1, Math.max(0, (lyricMs - camStartLyric) / durCam));
+      const ce = reduced ? 1 : easeCamera(ct);
+      camX = camFrom.x + (to.x - camFrom.x) * ce;
+      camY = camFrom.y + (to.y - camFrom.y) * ce;
+      camZ = camFrom.z + (to.z - camFrom.z) * ce;
+      camYaw = camFrom.yaw + (to.yaw - camFrom.yaw) * ce;
       // roll 也走错帧：镜头跟着句子的滚转角，比例由「镜头跟转」控制。
-      camRoll = (a.roll + (b.roll - a.roll) * camW) * Math.max(0, Math.min(1, settings.rollFollow));
+      // 曲线插值的是原始角度，最后才乘系数；若把乘过系数的值当起点会每段缩一次，看起来就是「卡一下、转一下」。
+      camRollRaw = camFrom.roll + (to.roll - camFrom.roll) * ce;
+      camRoll = camRollRaw * Math.max(0, Math.min(1, settings.rollFollow));
     }
 
     /*
@@ -2154,61 +2157,37 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       if (i < 0 || i >= anchors.length) return [0, 0];
       const entries = lineEntries[i];
       const anchor = anchors[i];
-      const lineWidth = lineWidths[i] ?? 0;
-      if (!entries || !entries.length || lineWidth <= 0) return [0, 0];
+      if (!entries || !entries.length) return [0, 0];
       /*
-       * 跟随量一律先在**屏幕像素**里算，最后再除以投影比例换回世界单位。
-       * 以前直接用世界宽度当上限，而画面实际比例是 effZoom（滚轮可以到 0.45–4），
-       * 两者差一个量级时「跟随」就等于没有 —— 长句只能看到中间一段，两头被裁掉。
-       */
-      const projScale = Math.max(0.08, effZoom * (FOCAL / Math.max(180, FOCAL + anchor.z)));
-      const lineScreen = lineWidth * projScale;
-      const margin = Math.min(52, width * 0.06);
-      const half = Math.max(80, width * 0.5 - margin);
-      // 句比屏幕宽出多少：这就是「必须横着扫过去」的行程，一句从句首看到句尾。
-      const over = Math.max(0, lineScreen * 0.5 - half);
-      /*
-       * 窄句也要有跟随，只是不再「先左后右」整行扫动。
-       * 早期版本对窄句给的是 (t-0.5)*行程：开唱那一帧整行先被推到左边，
-       * 唱到中间才回到原位再滑到右边，看起来就是「唱到这句时歌词被挪了位置」。
-       * 现在窄句从 0 起步、只往一个方向慢慢飘一小段（不超过线宽的 0.28×跟随），
-       * 换句时用 camW 交叉淡化，位置不会跳。
-       */
-      if (over <= 0.5) {
-        const firstN = entries[0];
-        const lastN = entries[entries.length - 1];
-        if (!firstN || !lastN) return [0, 0];
-        const startN = firstN.startMs;
-        const endN = Math.max(startN + 1, lastN.endMs > startN ? lastN.endMs : lastN.startMs);
-        const rawN = Math.min(1, Math.max(0, (time - startN) / (endN - startN)));
-        const tN = reduced ? rawN : rawN * rawN * (3 - 2 * rawN);
-        const ampN = Math.max(0, Math.min(1, settings.followAmp));
-        return [(-tN * lineScreen * 0.28 * ampN) / projScale, (lastN.sy - firstN.sy) * 0.24 * tN];
-      }
-      /*
-       * 跟随整句的时间走，不跟单颗字。
-       * 逐字插值虽然连续，但每个字都是一段新的曲线（每段起终点不同），
-       * 一秒唱五六颗字时就是五六次变速 —— 看着还是一顿顿。
-       * 这里只算一次：从这句第一颗字开唱，到最后一口唱完，平滑推到句尾，
-       * 一条曲线走完整句，中间没有分段。
+       * 整句跟随：镜头在这句的长度里，从第一个字匀速滑到最后一个字，
+       * 用整句进度（不是逐字跳）算焦点。逐字定位会让每颗字各走一小段、
+       * 速度一节一节变，看起来就是「一顿一顿」；整句一条曲线才像摄像机在扫。
        */
       const first = entries[0];
       const last = entries[entries.length - 1];
-      if (!first || !last) return [0, 0];
       const start = first.startMs;
-      const end = Math.max(start + 1, last.endMs > start ? last.endMs : last.startMs);
+      const end = Math.max(start + 1, last.endMs);
       const raw = Math.min(1, Math.max(0, (time - start) / (end - start)));
+      // 缓入缓出：句首句尾都不「啪」地起停，中间快、两头慢。
       const t = reduced ? raw : raw * raw * (3 - 2 * raw);
-      /*
-       * 行程：宽句按「溢出量的两倍」走完 -over → +over（开唱看句首、唱完看句尾，两端都不裁）；
-       * 窄句按「跟随」滑杆给一点轻漂。早期版本这里乘的是世界宽度，换算漏了投影比例，
-       * 所以长句几乎不动、被裁在两边 —— 就是「跟随很低、字看不全」的来源。
-       */
-      // 宽句：开唱看句首、唱完看句尾，两端都不裁；跟随滑杆调的是扫动余量。
+      const cx = first.sx + (last.sx - first.sx) * t;
+      const cy = first.sy + (last.sy - first.sy) * t;
+      // 投影：焦点落到屏幕中心时，viewX 应当等于焦点的世界 x（歪头补 dz·tan(yaw)）
+      const dz = anchor.z - camZ;
+      const scale = Math.max(0.08, effZoom * (FOCAL / Math.max(140, FOCAL + dz)));
+      const yawShift = dz * Math.tan(camYaw);
+      const targetX = cx - yawShift - camX;
+      const targetY = cy - camY;
+      /* 滑杆是开关兼强度：0 关；往上很快到 1，句子的中心就压在画面中间（默认 0.34 已居中）。 */
       const amp = Math.max(0, Math.min(1, settings.followAmp));
-      const panPx = (1 - 2 * t) * over * (0.9 + 0.6 * amp);
-      return [panPx / projScale, (last.sy - first.sy) * 0.24 * t];
+      const gain = amp <= 0.02 ? 0 : Math.min(1, 0.6 + 1.2 * amp);
+      const maxX = (width * 0.42) / scale;
+      const maxY = (height * 0.2) / scale;
+      const fx = Math.max(-maxX, Math.min(maxX, targetX)) * gain;
+      const fy = Math.max(-maxY, Math.min(maxY, targetY)) * gain;
+      return [fx, fy];
     };
+
 
     /**
      * 空镜漂移：两条不可通约的低频正弦叠在一起，走得很慢、永远不重复，
@@ -2233,17 +2212,75 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       const start = entries[0].startMs;
       const end = Math.max(start + 1, entries[entries.length - 1].endMs);
       const raw = Math.min(1, Math.max(0, (time - start) / (end - start)));
-      const k = Math.min(1, Math.max(0, (raw - 0.7) / 0.3));
-      return reduced ? k : k * k * (3 - 2 * k);
+      /*
+       * 漂移权重做成「两端都是 0 的钟形」：
+       * 以前是「前 70% 压住、后 30% 放到 1」，于是这句结尾权重=1、下一句开头权重=0，
+       * 换句那一帧漂移偏移被瞬间抽走，画面就是「顿一下」。
+       * 现在入场 25%、退场 25% 各淡一次，换句处偏移本来就是 0，接得上。
+       */
+      const rise = Math.min(1, raw / 0.25);
+      const fall = Math.min(1, (1 - raw) / 0.25);
+      const bell = (v: number) => v * v * (3 - 2 * v);
+      return bell(rise) * bell(fall);
     };
 
     if (anchors.length > 0) {
       // 错帧权重已经在上面算好（w），跟随偏移和镜头共用同一个 w：
       // 上一句的跟随还在走完，下一句的跟随从 0 慢慢接进来，换句处没有台阶。
-      const fa = followAt(camSeg - 1, lyricMs);
-      const fb = followAt(camSeg, lyricMs);
-      followOffX = fa[0] + (fb[0] - fa[0]) * camW;
-      followOffY = fa[1] + (fb[1] - fa[1]) * camW;
+      // 跟随只认「正在唱的这句」（index），不提前吃下一句的焦点：
+      // 否则上一句最后几个字还在唱，画面已经被下一句的首字拽走。
+      const fa = followAt(index, lyricMs);
+      const wantX = fa[0];
+      const wantY = fa[1];
+      /*
+       * 跟随用「临届阻尼弹簧」追目标（和文闪的镜头同一套 smoothDamp）：
+       * 沿句子的进度给出速度曲线——句首句尾慢、中段快，弹簧的 soft 时间按曲线反比缩放。
+       * 换句时目标换了，但速度不清零，上一句的余速直接把镜头带进下一句，
+       * 不会出现「走完—停住—重新起势」，密集换句也就不会一段一段地顿。
+       */
+      const fdt = Math.min(0.1, Math.max(0.004, followStamp ? (now - followStamp) / 1000 : 0.016));
+      followStamp = now;
+      const ents = lineEntries[camSeg] ?? [];
+      const firstMs = ents[0]?.startMs ?? 0;
+      const lastMs = Math.max(firstMs + 1, ents[ents.length - 1]?.endMs ?? firstMs + 1);
+      const p = Math.min(1, Math.max(0, (lyricMs - firstMs) / (lastMs - firstMs)));
+      const slope = (() => {
+        const [x1, y1, x2, y2] = [settings.curveX1, settings.curveY1, settings.curveX2, settings.curveY2];
+        const cubic = (u: number, a: number, b: number) => u * (3 * (1 - u) * ((1 - u) * a + u * b) + u * u);
+        let lo = 0;
+        let hi = 1;
+        for (let k = 0; k < 16; k += 1) {
+          const mid = (lo + hi) / 2;
+          if (cubic(mid, x1, x2) < p) lo = mid;
+          else hi = mid;
+        }
+        const u = (lo + hi) / 2;
+        const dx = 3 * (1 - u) * (1 - u) * x1 + 6 * (1 - u) * u * (x2 - x1) + 3 * u * u * (1 - x2);
+        const dy = 3 * (1 - u) * (1 - u) * y1 + 6 * (1 - u) * u * (y2 - y1) + 3 * u * u * (1 - y2);
+        return dx <= 1e-4 ? 1 : Math.max(0.35, Math.min(2, dy / dx));
+      })();
+      const soft = Math.max(0.10, Math.min(0.6, (settings.cameraMoveMs / 1000) * 0.34 / slope));
+      if (reduced) {
+        followOffX = wantX;
+        followOffY = wantY;
+        followVX = 0;
+        followVY = 0;
+      } else {
+        const step = (current: number, target: number, velocity: number) => {
+          const omega = 2 / Math.max(0.0001, soft);
+          const x = omega * fdt;
+          const decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+          const change = current - target;
+          const temp = (velocity + omega * change) * fdt;
+          return { value: target + (change + temp) * decay, velocity: (velocity - omega * temp) * decay };
+        };
+        const sx = step(followOffX, wantX, followVX);
+        followOffX = sx.value;
+        followVX = sx.velocity;
+        const sy = step(followOffY, wantY, followVY);
+        followOffY = sy.value;
+        followVY = sy.velocity;
+      }
     } else {
       followOffX = 0;
       followOffY = 0;
@@ -2278,7 +2315,9 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     const since = Math.max(0, lyricMs - arrivedAt);
     // 以前换句那一帧 zoom 从 1 直接变成 1.03，整页在那一帧放大 3%，就是「卡一下」。
     // 现在从 0 起势、260ms 到顶再衰减，换句前后都是连续的。
-    const pulse = Math.min(1, since / 260);
+    // 入场放大用平滑起势（linear 的 pulse 在 0 处斜率突变，换句瞬间像被「顶」一下）
+    const pulseRaw = Math.min(1, since / 260);
+    const pulse = pulseRaw * pulseRaw * (3 - 2 * pulseRaw);
     let zoom = 1 + (reduced ? 0 : 0.028 * pulse * Math.exp(-Math.max(0, since - 260) / 820));
     /*
      * 呼吸：不做节拍检测（那会把画面做成频谱灯），而是跟着「句子」——
@@ -2342,13 +2381,14 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
      */
     if (settings.camSway > 0.001 && !reduced) {
       const swayScale = Math.max(0.12, effZoom * (FOCAL / Math.max(180, FOCAL + camZ)));
-      const ampPx = settings.camSway * 26;
-      const pace = 0.22 + settings.camSwaySpeed * 1.15;
+      // 26px 在 1600 宽的画面里只有 0.4%，和换句位移一比就看不出来了；给到 64px 才是「手持」。
+      const ampPx = settings.camSway * 64;
+      const pace = 0.18 + settings.camSwaySpeed * 1.4;
       const st = (lyricMs / 1000) * pace;
-      viewX += ((Math.sin(st * 1.13 + 1.7) * 0.55 + Math.sin(st * 2.31 + 4.1) * 0.3 + Math.sin(st * 3.77 + 0.6) * 0.15) * ampPx) / swayScale;
-      viewY += ((Math.sin(st * 0.97 + 3.3) * 0.5 + Math.sin(st * 2.07 + 1.2) * 0.32 + Math.sin(st * 3.31 + 5.4) * 0.18) * ampPx * 0.72) / swayScale;
-      // 一点点滚转：镜头绕着视线方向轻歪，是「手持」最容易被眼睛认出的一项。
-      camRoll += Math.sin(st * 0.83 + 2.2) * 0.006 * settings.camSway;
+      viewX += ((Math.sin(st * 0.61 + 1.7) * 0.4 + Math.sin(st * 1.13 + 0.9) * 0.34 + Math.sin(st * 2.31 + 4.1) * 0.18 + Math.sin(st * 3.77 + 0.6) * 0.08) * ampPx) / swayScale;
+      viewY += ((Math.sin(st * 0.53 + 3.3) * 0.38 + Math.sin(st * 0.97 + 2.1) * 0.34 + Math.sin(st * 2.07 + 1.2) * 0.2 + Math.sin(st * 3.31 + 5.4) * 0.08) * ampPx * 0.72) / swayScale;
+      // 滚转同步放大：绕视线轻歪是「手持」最容易被眼睛认出的一项。
+      camRoll += (Math.sin(st * 0.47 + 2.2) * 0.6 + Math.sin(st * 0.83 + 1.1) * 0.4) * 0.012 * settings.camSway;
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

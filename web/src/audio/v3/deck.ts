@@ -50,8 +50,10 @@ export interface SixStemDeckOptions {
   clock?: 'element' | 'context';
   /** 没有 deck 字段的 synth 事件只在一条腿上播，默认 deck === 'a'。 */
   playSynth?: boolean;
-  /** 强制 B 分轨的播放速率；不填则跟随元素。 */
+  /** 每秒计划时间对应的文件秒数，只有 B 需要微调。 */
   tempoRate?: number;
+  /** 预取缓冲区已消化的速率，包含用户倍速。 */
+  stretchRate?: number;
   onError?: (error: unknown) => void;
 }
 
@@ -154,7 +156,8 @@ export class SixStemDeck {
   private anchorCtx = 0;
   private anchorElement = 0;
   private anchorRate = 1;
-  private readonly rateOverride: number | null;
+  private readonly tempoRate: number;
+  private readonly stretchRate: number;
 
   private tick: ReturnType<typeof setInterval> | null = null;
   private listenersAttached = false;
@@ -182,7 +185,8 @@ export class SixStemDeck {
     this.clockMode = options.clock ?? (isOfflineContext(ctx) ? 'context' : 'element');
     this.playSynth = options.playSynth ?? this.deck === 'a';
     this.onError = options.onError;
-    this.rateOverride = typeof options.tempoRate === 'number' && options.tempoRate > 0.05 ? Math.min(2, Math.max(0.05, options.tempoRate)) : null;
+    this.tempoRate = options.tempoRate ?? 1;
+    this.stretchRate = options.stretchRate ?? 1;
 
     this.mix = ctx.createGain();
     this.mix.channelCount = 2;
@@ -233,7 +237,7 @@ export class SixStemDeck {
     this.convolver = ctx.createConvolver();
     this.convolver.normalize = false;
     this.convolver.buffer = this.createImpulse();
-    // 12 条 lane 的 pre-fader send 会一起灌进同一个卷积；
+    // 各条 lane 的湿声共用同一个卷积；
     // 这里做一个很低的求和增益，避免 IR 能量把总线推爆、limiter 把干声也压没。
     this.reverbIn = ctx.createGain();
     this.reverbIn.gain.value = 0.018;
@@ -264,7 +268,7 @@ export class SixStemDeck {
     const lo = Math.min(fromSec, toSec);
     const hi = Math.max(fromSec, toSec);
     const start = Math.max(this.span.startSec, lo);
-    const end = Math.min(this.span.startSec + this.span.durationSec, hi);
+    const end = Math.min(this.span.startSec + this.span.durationSec * this.stretchRate, hi);
     if (!(end > start) || !(hi > lo)) return out;
     const buffers = SIX_STEMS.map((stem) => this.span.stems[stem]).filter((buffer): buffer is AudioBuffer => Boolean(buffer));
     if (!buffers.length) return out;
@@ -276,7 +280,7 @@ export class SixStemDeck {
         if (t < start || t >= end) continue;
         const local = t - this.span.startSec;
         for (const buffer of buffers) {
-          const index = Math.floor(local * buffer.sampleRate);
+          const index = Math.floor(local * buffer.sampleRate / this.stretchRate);
           if (index < 0 || index >= buffer.length) continue;
           const left = Math.abs(buffer.getChannelData(0)[index] ?? 0);
           const right = buffer.numberOfChannels > 1 ? Math.abs(buffer.getChannelData(1)[index] ?? 0) : left;
@@ -330,7 +334,7 @@ export class SixStemDeck {
 
   /** 计划 t=0 在 span 内的缓冲偏移（slice.offset 是相对过渡起点，这里补窗口偏移）。 */
   private get spanOffsetSec(): number {
-    return Math.max(0, this.startOffsetAbsSec - this.span.startSec);
+    return Math.max(0, this.startOffsetAbsSec - this.span.startSec) / this.stretchRate;
   }
 
   /** 自动变调：在 B 的六轨总线后插入一个实时颗粒移调器；离线/不支持时返回 false。 */
@@ -441,7 +445,7 @@ export class SixStemDeck {
       this.startOffsetAbsSec = offset;
       this.anchorCtx = whenCtx;
       this.anchorElement = offset;
-      this.anchorRate = this.clockMode === 'context' ? 1 : (this.rateOverride ?? this.elementRate());
+      this.anchorRate = this.clockMode === 'context' ? 1 : this.elementRate();
       this.playing = true;
       this.pausedByClock = false;
       this.attachElementListeners();
@@ -462,8 +466,8 @@ export class SixStemDeck {
   private startBeds(whenCtx: number, planStartAt: number): void {
     this.stopBeds(0);
     const when = Math.max(this.ctx.currentTime, finite(whenCtx, this.ctx.currentTime));
-    const rate = this.clockMode === 'context' ? 1 : Math.max(0.05, this.anchorRate);
-    const baseOffset = this.spanOffsetSec + Math.max(0, finite(planStartAt, 0)) * rate;
+    const rate = this.clockMode === 'context' ? 1 : this.anchorRate / this.stretchRate;
+    const baseOffset = this.spanOffsetSec + Math.max(0, finite(planStartAt, 0)) * this.tempoRate / this.stretchRate;
     for (const stem of ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano'] as SixStem[]) {
       const lane = this.lane(stem);
       const buffer = this.span.stems[stem];
@@ -626,6 +630,9 @@ export class SixStemDeck {
 
   /** 过渡结束后 B 常驻：不清节点、不自动停，后续可继续 applyPlan。 */
   keepAlive(): void {
+    // 120ms 回交期间保持已排好的尾音；随后元素的回速、seek 不应重启已静音的六条轨。
+    this.stopTick();
+    this.detachElementListeners();
     this.keepAliveFlag = true;
     this.pausedByClock = false;
   }
@@ -696,10 +703,11 @@ export class SixStemDeck {
 
     hp.type = 'highpass';
     hp.frequency.value = 20;
-    hp.Q.value = 0.707;
+    // Web Audio 的高/低通 Q 以 dB 计。Butterworth 的线性 1/√2 对应 -3.01 dB。
+    hp.Q.value = 20 * Math.log10(Math.SQRT1_2);
     lp.type = 'lowpass';
     lp.frequency.value = 20_000;
-    lp.Q.value = 0.707;
+    lp.Q.value = hp.Q.value;
     pan.pan.value = 0;
     echoSend.gain.value = 0;
     reverbSend.gain.value = 0;
@@ -713,9 +721,9 @@ export class SixStemDeck {
     out.connect(this.mix);
     out.connect(echoSend);
     echoSend.connect(this.delay);
-    // 混响用 pre-fader send：从 lane 输入直接取，不经过 gain。
-    // 否则 A 在 aExit 已经淡到 0，reverb send 再大也送不出去，听感就是“A 没混响”。
-    input.connect(reverbSend);
+    // 持续分轨直接接 gain，旧的 input 发送只收到切片。按实际可听音量送混响，
+    // 使已淡出的尾音自然衰减，同时不让尚未进入的人声从湿声泄漏。
+    out.connect(reverbSend);
     reverbSend.connect(this.reverbIn);
 
     return { input, gain, lift, hp, lp, pan, out, echoSend, reverbSend };
@@ -787,7 +795,7 @@ export class SixStemDeck {
     const now = this.ctx.currentTime;
     const base = this.deck === 'a' ? 1 : 0;
     const target = this.deck === 'a' ? 0 : 1;
-    const end = Math.max(startCtxTime + 0.05, startCtxTime + Math.max(0.2, plan.durationSec));
+    const end = Math.max(startCtxTime + 0.05, this.ctxTimeForPlan(Math.max(0.2, plan.durationSec)));
     for (const [stem, lane] of this.lanes) {
       const explicit = plan.automations.some(
         (a) => a.deck === this.deck && a.param === 'gain' && (a.stem === stem || a.stem === '*'),
@@ -797,6 +805,34 @@ export class SixStemDeck {
       param.cancelScheduledValues(now);
       param.setValueAtTime(base, Math.max(now, startCtxTime));
       param.linearRampToValueAtTime(target, end);
+    }
+  }
+
+  // 六轨下游还有元素共用的滤波器。最后一段令分轨自身的滤波器真正直通，
+  // 不让额外的一层 20 Hz / 20 kHz 滤波与带尾音的效果总线一起被瞬间移除。
+  private settleReturns(plan: CompiledPlan, from: number): void {
+    if (plan.dryAtSec === undefined) return;
+    const dry = plan.dryAtSec;
+    const end = dry + (plan.durationSec - dry) * 0.8;
+    const wetStart = dry - Math.min(0.65, plan.durationSec * 0.12);
+    for (const [param, level] of [[this.reverbWet.gain, 0.6], [this.delayWet.gain, 1]] as const) {
+      this.scheduleParam(param, [
+        { t: wetStart, v: level, curve: 'linear' },
+        { t: end, v: 0, curve: 'linear' },
+      ], from, v => v);
+    }
+    if (this.deck !== 'b') return;
+    const now = this.ctx.currentTime;
+    for (const lane of this.lanes.values()) {
+      for (const [param, target] of [[lane.hp.frequency, 0], [lane.lp.frequency, this.ctx.sampleRate / 2]] as const) {
+        // 此处已由计划明确写入 20Hz/20kHz。不在同一采样点 cancelAndHold，
+        // 否则 Chromium 会在紧接的频率斜坡起点产生瞬态。
+        const at = Math.max(now, this.ctxTimeForPlan(dry));
+        const neutral = param === lane.hp.frequency ? 20 : Math.min(20_000, this.ctx.sampleRate / 2);
+        param.cancelScheduledValues(at + 0.001);
+        param.setValueAtTime(neutral, at);
+        param.linearRampToValueAtTime(target, Math.max(now + 0.01, this.ctxTimeForPlan(end)));
+      }
     }
   }
 
@@ -825,6 +861,7 @@ export class SixStemDeck {
         this.fail(error, `automation ${automation.key}`);
       }
     }
+    this.settleReturns(plan, fromPlanTime);
   }
 
   private paramFor(lane: Lane, param: CompiledAutomation['param']): AudioParam | null {
@@ -925,30 +962,30 @@ export class SixStemDeck {
     // 手法里的 rate 是「相对原速」的音乐效果；元素在变速对齐时还要再乘一次全局速率，
     // 否则六轨切片会比床快/慢 tempoRate 倍，过渡结束回元素时会有可听的速率跳变。
     const clockRate = this.clockMode === 'element' ? Math.max(0.05, this.anchorRate) : 1;
-    const rate = Math.max(0.05, Math.min(2, musicalRate * clockRate));
+    const rate = Math.max(0.05, Math.min(2, musicalRate * clockRate / this.stretchRate));
     const spanOffset = this.spanOffsetSec;
     // slice.offset 是相对过渡起点（计划 t=0）的秒数；spanOffset 把它换算到
     // 当前窗口内的缓冲位置。
-    const sourceOffset = spanOffset + Math.max(0, slice.offset);
+    const sourceOffset = spanOffset + Math.max(0, slice.offset) / this.stretchRate;
 
     let bufferOffset: number;
     let available: number;
     if (slice.reverse) {
       const total = buffer.duration;
-      const segment = Math.min(slice.duration, total - sourceOffset);
+      const segment = Math.min(slice.duration / this.stretchRate, total - sourceOffset);
       if (segment <= 0.005) return;
       bufferOffset = total - (sourceOffset + segment);
       available = segment;
     } else {
       if (sourceOffset >= buffer.duration) return;
       bufferOffset = sourceOffset;
-      available = Math.min(slice.duration, buffer.duration - sourceOffset);
+      available = Math.min(slice.duration / this.stretchRate, buffer.duration - sourceOffset);
     }
     if (available <= 0.005) return;
 
     const planNow = Math.max(0, this.currentPlanTime());
     const playFrom = Math.max(slice.at, planNow, fromPlanTime);
-    let skip = Math.max(0, playFrom - slice.at) * rate;
+    let skip = Math.max(0, playFrom - slice.at) * this.tempoRate * rate / clockRate;
     if (skip >= available - 0.005) return;
     const remaining = available - skip;
     skip = Math.min(skip, Math.max(0, buffer.duration - bufferOffset));
@@ -1200,12 +1237,12 @@ export class SixStemDeck {
   private ctxTimeForPlan(t: number): number {
     if (this.clockMode === 'context') return this.startCtxTime + Math.max(0, t);
     const rate = Math.max(0.05, this.anchorRate);
-    return this.anchorCtx + (this.startOffsetAbsSec + Math.max(0, t) - this.anchorElement) / rate;
+    return this.anchorCtx + (this.startOffsetAbsSec + Math.max(0, t) * this.tempoRate - this.anchorElement) / rate;
   }
 
   private currentPlanTime(): number {
     if (this.clockMode === 'context') return this.ctx.currentTime - this.startCtxTime;
-    return this.element.currentTime - this.startOffsetAbsSec;
+    return (this.element.currentTime - this.startOffsetAbsSec) / this.tempoRate;
   }
 
   private elementRate(): number {
@@ -1238,7 +1275,7 @@ export class SixStemDeck {
       const actual = this.element.currentTime;
       if (Math.abs(actual - expected) > DRIFT_LIMIT_SEC) {
         this.reschedule('drift');
-      } else if (this.rateOverride === null && Math.abs(this.elementRate() - this.anchorRate) > RATE_EPS) {
+      } else if (Math.abs(this.elementRate() - this.anchorRate) > RATE_EPS) {
         this.reschedule('rate');
       }
     } catch (error) {

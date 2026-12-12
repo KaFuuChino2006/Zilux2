@@ -43,6 +43,15 @@ Zilux2 的人声分离 / 六轨分离使用开源模型权重，模型文件本�
 - 模型转换与推理由 [ONNX Runtime](https://github.com/microsoft/onnxruntime) 完成（MIT）。可选安装的 GPU 组件包含 NVIDIA CUDA / cuDNN 运行库，遵循 NVIDIA 各自的许可条款，仅在用户主动下载时获取，不随安装包分发。
 - 模型权重仅用于音频分轨推理，不包含训练数据集；模型输出（分离后的音轨）仅供本地播放使用。
 
+## SakuraTown/ —— 「樱川放映局」3D 小镇场景
+
+`web/src/ui/sakuraScene.ts` 在构建时把 `SakuraTown/` 里的三个脚本与场景脚本以 `?raw` 内联成一个 HTML 字符串，交给 `web/src/ui/sakura.ts` 通过 iframe `srcdoc` 运行；内联后的整段 HTML 会进入 `web/dist` 的 `sakuraScene-*.js` 分块，随应用一起分发。
+
+- `SakuraTown/three.min.js`：three.js r15x（构建版）。版权归 three.js authors 所有，**MIT**，许可全文见 `SakuraTown/LICENSE`；`web/src/ui/sakuraScene.ts` 会把该许可原文作为注释一并内联，运行时生成的 `srcdoc` 里可读到。
+- `SakuraTown/` 下的场景脚本（`town.js`、`district.js`、`canal.js`、`banks.js`、`vines.js`）、`SakuraTown/index.html` 与贴图素材由项目所有者提供，文件本身不含第三方版权头。**对外分发前需要所有者确认这批素材的来源与许可，并在此处补齐来源与许可字段。**
+- 该效果只在用户选择「播放效果 → 樱川放映局」时触发动态 `import()`；未选择时不会加载该分块。
+- `SakuraTown/` 里未被构建引用的文件（`hanami.html`、`hanami-standalone.html`、`SakuraTown.zip`、`preview.jpg` 及若干 `.jpg` 贴图）不参与打包，提交前可移出仓库。
+
 ## 其他参考项目（未复制其源代码或界面资源）
 
 - Rhine Music Windows（MIT）—— 架构与工程方法参考

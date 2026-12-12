@@ -237,3 +237,43 @@ test('A 侧尾段补回不乘 envelope：250 ms 就到 +6 dB，不先降后升',
     previous = ramp[1];
   }
 });
+
+test('B 低频校准提前还原，临近交接不再下压低频', () => {
+  const deck = fakeDeck();
+  deck.lowTrim.context = ctx;
+  G.setLowTrimDb(deck, -8, 4);
+  const events = deck.lowTrim.gain.calls;
+  assert.ok(events.some(([k,v]) => k === 'lin' && v < 0.4));
+  assert.deepEqual(events.at(-1), ['exp', 1, 3.75]);
+  events.length = 0;
+  G.setLowTrimDb(deck, -8, 0.2);
+  assert.equal(events.length, 0);
+});
+
+test('长混响峰值留在窗口内，交接前停止发送，提前结束也撤销湿声自动化', () => {
+  const deck = fakeDeck();
+  G.scheduleAutomixV2Hall(deck, 1, 8, { fromP: 0.7, attackP: 0.42, releaseP: 0.68 });
+  const last = deck.hallSend.gain.calls.at(-1);
+  assert.equal(last[1], 0);
+  assert.ok(last[2] < 9);
+  G.releaseAutomixV2Tail(deck);
+  for (const name of ['hallSend','hallGain','echoSend','reverbSend','reverbGain','echoOut']) {
+    const calls = deck[name].gain.calls;
+    assert.equal(calls.at(-2)[0], 'hold');
+    assert.equal(calls.at(-1)[0], 'target');
+    assert.equal(calls.at(-1)[1], 0);
+  }
+});
+
+test('B 滤波和咬字压低在切回元素前已归位，不改三条音乐增益', () => {
+  const deck = fakeDeck();
+  deck.sweepLp.context = ctx;
+  for (const key of ['bTrim','bStyleHigh','bStylePresence','bStyleLow']) deck[key] = { gain: param(0) };
+  G.settleIncomingMix(deck, 3, 8);
+  for (const [node, target] of [[deck.sweepLp.frequency,24000],[deck.aDarken.frequency,24000],
+    [deck.sweepHp.frequency,0],[deck.bTrim.gain,1],[deck.duck.gain,0],[deck.bStyleHigh.gain,0],
+    [deck.reverbSend.gain,0],[deck.reverbGain.gain,0]]) {
+    assert.deepEqual(node.calls, [['hold',9],['lin',target,10.68]]);
+  }
+  for (const band of [deck.lowGain,deck.midGain,deck.highGain]) assert.equal(band.gain.calls.length, 0);
+});

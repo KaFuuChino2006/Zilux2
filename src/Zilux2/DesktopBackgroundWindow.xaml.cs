@@ -85,6 +85,8 @@ public sealed partial class DesktopBackgroundWindow : Window
     private IntPtr _desktopInsertAfter = IntPtr.Zero;
     // 页面回报的 AM 按钮矩形（0..1 归一化，按窗口客户区算），鼠标落在任意一个里才放开命中。
     private readonly System.Collections.Generic.List<Rect> _hitRects = new();
+    // 樱花舞台时的整屏拖动：窗口留在图标层下方（图标一直可见），
+    // 用低级鼠标钩子旁观按下/移动/滚轮，再按 0..1 归一化坐标转给页面。
 
     /// <summary>WebView2 初始化失败（窗口随之关闭）；宿主据此回滚 backgroundLyrics 开关（B09）。</summary>
     internal event Action? InitFailed;
@@ -602,6 +604,7 @@ public sealed partial class DesktopBackgroundWindow : Window
                             Math.Max(0.001, Math.Min(h, 1))));
                     }
                 }
+                // 樱花舞台：改成整屏拖动，窗口不再上浮到图标层上方。
                 return;
             }
 

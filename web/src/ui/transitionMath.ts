@@ -27,3 +27,12 @@ export const MATCHED_OVERLAP_END = 0.82;
 export function rateReleaseMs(from: number, to: number, v3: boolean): number {
   return v3 && Math.abs(from - to) > 0.002 ? 5_000 : 2_400;
 }
+
+/** 音量和滤波共用同一段重叠时间。短于三拍时保持全频，避免滤波来不及还原。 */
+export function bandSwapTiming(fadeMs: number, wallMs: number | undefined, overlap: number, beatMs: number) {
+  const end = Math.min(fadeMs, wallMs ?? fadeMs) * overlap;
+  if (!(beatMs > 0) || !(end >= Math.max(1400, 3 * beatMs))) return null;
+  const nearest = beatMs * Math.round(end * 0.45 / beatMs);
+  const bassInMs = Math.max(end * 0.36, Math.min(end * 0.54, nearest));
+  return { end, bassInMs, dryAtMs: end * 0.9 };
+}

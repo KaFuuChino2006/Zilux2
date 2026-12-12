@@ -29,6 +29,8 @@ import { compensationDbFor, loudnessEnabled, nightModeEnabled } from './loudness
 import {
   cancelCrossfade,
   crossfadeApplyPlaybackRate,
+  deckRateReleasing,
+  cancelRateRelease,
   crossfadeApplyVolume,
   crossfadeBridgeActive,
   crossfadeExtensionActive,
@@ -89,6 +91,7 @@ let userRate = readUserRate();
 /** 给 deck 设置用户倍速（preservesPitch = 变速不变调；越界夹到 0.5–2.0）。 */
 function applyDeckRate(element: HTMLAudioElement, rate = userRate): void {
   try {
+    cancelRateRelease(element);
     const value = clampRate(rate);
     element.preservesPitch = true;
     (element as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
@@ -2661,8 +2664,8 @@ function commitSeamless(
     console.info('[player] promote ended deck, restart ended', track.title);
     onEnded(nextDeck);
   }, 0);
-  // 过渡结束：新 deck 回到用户倍速（引擎已把 WSOLA tempoRate 平滑拉回），旧预选/过渡目标作废。
-  applyDeckRate(audio, userRate);
+  // 回速由过渡引擎接管，晋升时不能先跳到原速再被下一帧拉回。
+  if (!deckRateReleasing(audio)) applyDeckRate(audio, userRate);
   applyDeckRate(standby, userRate);
   plannedNextIndex = null;
   plannedFor = '';

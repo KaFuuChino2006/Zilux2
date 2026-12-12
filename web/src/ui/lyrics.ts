@@ -21,11 +21,13 @@ import { fetchLocalLrc, localLibrary, lrcOf, onLocalLibraryChange } from './loca
 import { fmtTime, h, icon } from './dom';
 import { onPlayer, playerState, seek, type PlayerState } from './player';
 import { getSettings, onSettingsChange } from '../core/settings';
+import { audioSpectrum, playbackAnalyser, playbackPulse, playbackTempo } from '../core/audioTap';
 import type { DesktopLyricsLinePayload } from '../core/bridge';
 import { matchMinScore, matchTranslation, matchWordLyrics, setMatchMinScore, type LyricMatchResult } from './lyricMatch';
 import { coverColorsOf, fallbackColors } from './coverColors';
 import { createLumiereStage, lumiereMode, lumiereThemeForCover, setLumiereMode, type LumiereMode, type LumiereSongInput, type LumiereStage } from './lumiere';
 import { createRoomStage, applyRoomStyleSettings, setRoomLyricTintProvider, type RoomStage } from './room';
+import { SakuraStage, sakuraLight } from './sakura';
 import { createVinylStage, applyVinylStyleSettings, setVinylLyricTintProvider, type VinylStage } from './vinyl';
 import { createHuayuStage, type HuayuStage } from './huayu';
 import { createShijianStage } from './shijian';
@@ -1527,6 +1529,7 @@ export class LyricsView {
   private lumiereText: LumiereStage | null = null;
   /** 播放效果（房间）舞台：纯色布景墙 + 长条地毯的 3D 空间，歌词浮在地毯上方。 */
   private roomStage: RoomStage | null = null;
+  private sakuraStage: SakuraStage | null = null;
   /** 播放效果（唱片）舞台：暖褐聆听室 + 33⅓ 转黑胶 + 黄铜唱臂，歌词压在唱片下方。 */
   private vinylStage: VinylStage | null = null;
   private flowStage: FlowStage | null = null;
@@ -2275,6 +2278,7 @@ export class LyricsView {
     const roots = [
       this.lumiereText?.root,
       this.roomStage?.root,
+      this.sakuraStage?.root,
       this.vinylStage?.root,
       this.flowStage?.root,
       this.huayuStage?.root,
@@ -2301,6 +2305,7 @@ export class LyricsView {
     const textOn = mode === 'text';
     const amOn = mode === 'am';
     const roomOn = mode === 'room';
+    const sakuraOn = mode === 'sakura';
     const vinylOn = mode === 'vinyl';
     const flowOn = (mode === 'flow' || mode === 'overlap' || mode === 'wenflash');
     const huayuOn = mode === 'huayu';
@@ -2309,7 +2314,7 @@ export class LyricsView {
     const zhiyeOn = mode === 'zhiye';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = textOn || roomOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || amOn;
+    const anyOn = textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || amOn;
     // 纯字 / 房间 / 唱片都由 canvas 画歌词，DOM 歌词与封面栏让位；什么时候藏由 CSS 的 is-painted 门槛决定，
     // 画布还没出像时默认歌词页仍然可见，不会闪灰。
     // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
@@ -2326,6 +2331,12 @@ export class LyricsView {
       const stage = createRoomStage();
       this.mountStage(stage.root);
       this.roomStage = stage;
+      createdStage = true;
+    }
+    if (sakuraOn && !this.sakuraStage) {
+      const stage = new SakuraStage();
+      this.mountStage(stage.root);
+      this.sakuraStage = stage;
       createdStage = true;
     }
     if (vinylOn && !this.vinylStage) {
@@ -2393,6 +2404,7 @@ export class LyricsView {
     this.root.classList.toggle('is-lumiere-text', anyOn);
     this.root.classList.toggle('is-lumiere-pure', textOn);
     this.root.classList.toggle('is-room', roomOn);
+    this.root.classList.toggle('is-sakura', sakuraOn);
     this.root.classList.toggle('is-vinyl', vinylOn);
     this.root.classList.toggle('is-flow', flowOn);
     this.root.classList.toggle('is-huayu', huayuOn);
@@ -2411,6 +2423,7 @@ export class LyricsView {
       : mode === 'flow' ? '拼合'
       : mode === 'text' ? '纯字'
       : mode === 'room' ? '房间'
+      : mode === 'sakura' ? '樱川放映局'
       : mode === 'vinyl' ? '唱片'
       : mode === 'huayu' ? '话语'
       : mode === 'shijian' ? '时之狭间'
@@ -2436,6 +2449,8 @@ export class LyricsView {
       if (roomOn) room.activate();
       else room.deactivate();
     }
+    if (sakuraOn) this.sakuraStage?.activate();
+    else this.sakuraStage?.deactivate();
     const vinyl = this.vinylStage;
     if (vinyl) {
       vinyl.setMode(vinylOn ? 'vinyl' : 'off');
@@ -2482,7 +2497,7 @@ export class LyricsView {
     const am = this.amStage;
     if (amOn) am?.activate();
     else am?.deactivate();
-    const stageRoot = amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
+    const stageRoot = sakuraOn ? this.sakuraStage?.root : amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
     const painted = stageRoot ? stageRoot.classList.contains('is-painted') : false;
     const failed = stageRoot ? stageRoot.classList.contains('is-failed') : false;
     if (anyOn && stageRoot && !painted && !failed) {
@@ -2629,6 +2644,7 @@ export class LyricsView {
     this.applyLumiereTheme();
     applyRoomStyleSettings();
     applyVinylStyleSettings();
+    this.sakuraStage?.refreshFont();
     this.poemStage?.refreshFont();
     this.pressureStage?.refreshFont();
   }
@@ -3403,11 +3419,65 @@ export class LyricsView {
   private lumiereCoversLyrics(): boolean {
     const mode = lumiereMode();
     if (mode === 'off') return false;
-    const stage = mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
+    const stage = mode === 'sakura' ? this.sakuraStage : mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
     if (!stage) return false;
     const classes = stage.root.classList;
     return classes.contains('is-on') && classes.contains('is-ready')
       && classes.contains('is-content') && classes.contains('is-painted') && !classes.contains('is-failed');
+  }
+
+  /**
+   * 影院门面三张海报显示「接下来三首」的真实封面。
+   * 只在队列引用 / 当前序号变化时重算（在线封面地址会随端口变，所以不能用曲目对象本身比）。
+   */
+  private sakuraCoverQueue: OnlineTrack[] | null = null;
+  private sakuraCoverIndex = -1;
+  private syncSakuraCovers(): void {
+    const stage = this.sakuraStage;
+    const state = this.state;
+    if (!stage || !state) return;
+    if (state.queue === this.sakuraCoverQueue && state.index === this.sakuraCoverIndex) return;
+    this.sakuraCoverQueue = state.queue;
+    this.sakuraCoverIndex = state.index;
+    const upcoming = state.queue
+      .slice(state.index + 1, state.index + 4)
+      .map(track => ({ url: onlineArtwork(track, 320), title: track.title ?? '' }));
+    stage.covers(upcoming);
+  }
+
+  /**
+   * 樱川放映局的光影律动：低频能量按「低音 72% + 次低 28%」合成后推给场景。
+   * 主窗口直接读本地 analyser；桌面背景那扇窗没有音频引擎，用主窗口每拍转发的频谱。
+   */
+  private pulseSakuraLight(): void {
+    const stage = this.sakuraStage;
+    if (!stage) return;
+    const light = sakuraLight();
+    if (!light.reactive || !this.state?.playing) {
+      stage.pulse(0);
+      return;
+    }
+    // BPM 档：跟节拍闪，闪光幅度已经乘过响度，安静段落几乎不闪。
+    if (light.mode === 'bpm') {
+      const tempo = playbackTempo();
+      stage.pulse(tempo ? tempo.beat : 0);
+      return;
+    }
+    // 优先用窄带低频探针：主频谱是 8 段宽带平均，能量几乎不变，灯闪不起来。
+    const pulse = playbackPulse();
+    if (pulse) {
+      stage.pulse(pulse.level);
+      return;
+    }
+    let spectrum = audioSpectrum();
+    // 频谱消费者可能比音频图先就位：链路已建但 analyser 还没挂时补一次。
+    if (!spectrum && playbackAnalyser()) spectrum = audioSpectrum();
+    if (spectrum) {
+      stage.pulse(spectrum.bands[0] * 0.72 + spectrum.bands[1] * 0.28);
+      return;
+    }
+    const bands = this.externalSpectrum;
+    stage.pulse(bands && bands.length > 1 ? bands[0] * 0.72 + bands[1] * 0.28 : 0);
   }
 
   /** 画面被接管时只维护全局“当前歌词文本”，让状态栏/系统媒体信息不至于停住。 */
@@ -3430,6 +3500,15 @@ export class LyricsView {
     }
     this.rafId = window.requestAnimationFrame(() => {
       this.rafId = 0;
+      if (this.sakuraStage?.active) {
+        const position = (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey);
+        const index = this.doc.trackKey === this.lastTrackKey ? activeIndexOf(this.doc.lines, position) : -1;
+        const hidden = this.hideCreditsApplied && this.lineEls[index]?.classList.contains('is-meta');
+        const line = hidden ? '' : this.doc.lines[index]?.text.trim();
+        this.sakuraStage.update(line || this.state?.track?.title?.trim() || '樱川放映局');
+        this.syncSakuraCovers();
+        this.pulseSakuraLight();
+      }
       const covered = this.lumiereCoversLyrics();
       if (covered) {
         if (!this.covered) {
@@ -3922,6 +4001,8 @@ export class LyricsView {
     this.lumiereText = null;
     this.roomStage?.dispose();
     this.roomStage = null;
+    this.sakuraStage?.dispose();
+    this.sakuraStage = null;
     this.vinylStage?.dispose();
     this.vinylStage = null;
     this.flowStage?.dispose();

@@ -40,6 +40,9 @@ export interface AutomixV2Deck {
   element: HTMLAudioElement;
   /** 元素自己的门与共享输入（结构桥接要用：buffer 接 input，元素门压 0）。 */
   tap: AutomixV2Tap;
+  /** 分频器恢复平坦后，以短交叉消除旁路瞬间的相位跳变。 */
+  processed: GainNode;
+  bypass: GainNode;
   /** 中低层增益（120–1200 Hz，乐器主体）：功率互补换手。 */
   midGain: GainNode;
   /** 低频段增益（线性换手）。 */
@@ -220,6 +223,7 @@ export function liveAutomixV2Count(): number {
 }
 
 const registeredElements = new Set<HTMLAudioElement>();
+const retiring = new WeakSet<AutomixV2Deck>();
 
 /**
  * 已经建好就复用。
@@ -229,7 +233,8 @@ const registeredElements = new Set<HTMLAudioElement>();
  */
 export function ensureAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | null {
   const existing = liveDecks.get(element);
-  if (existing) return existing;
+  // 快速切歌时旧链可能还在放尾音，不能把它的延时销毁回调带入下一次过渡。
+  if (existing && !retiring.has(existing)) return existing;
   return buildAutomixV2Deck(element);
 }
 
@@ -301,6 +306,11 @@ export function buildAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | n
   // 依次进场，而不是所有东西同时抬起来。
   const [midA, midB] = makeLr4(ctx, 'lowpass', 1200);
   const [hiA, hiB] = makeLr4(ctx, 'highpass', 1200);
+  // 中、高频相加还包含 1200Hz 分频器的全通相位，低频也要经过同样的相移。
+  const lowPhase = ctx.createBiquadFilter();
+  lowPhase.type = 'allpass';
+  lowPhase.frequency.value = 1200;
+  lowPhase.Q.value = Math.SQRT1_2;
   const midGain = ctx.createGain();
   midGain.gain.value = 0;
   const midSum = ctx.createGain();
@@ -354,12 +364,15 @@ export function buildAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | n
   // 响度补平：规划期已经把窗口内的合成响度算出来了（`quality.curve`），
   // 中段常见的 1.5–3 LU 塌陷（A 尾奏在掉、B 前奏还轻）在这里按曲线反补。
   // 只抬不降、上限 +3 dB——压下来会把本来合适的窗口压扁。
+  const processed = ctx.createGain();
+  const bypass = ctx.createGain();
+  bypass.gain.value = 0;
   const aPress = ctx.createGain();
   aPress.gain.value = 1;
   const aDarken = ctx.createBiquadFilter();
   aDarken.type = 'lowpass';
   aDarken.frequency.value = 20_000;
-  aDarken.Q.value = 0.6;
+  aDarken.Q.value = BUTTERWORTH_Q;
   const loudnessTrim = ctx.createGain();
   loudnessTrim.gain.value = 1;
 
@@ -378,7 +391,8 @@ export function buildAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | n
     lowB.connect(lowPolarity);
     lowPolarity.connect(lowGain);
     lowGain.connect(lowTrim);
-    lowTrim.connect(lowSum);
+    lowTrim.connect(lowPhase);
+    lowPhase.connect(lowSum);
     // 探头接在**分频输出**而不是 lowGain 之后：量的是这一侧真实的低频电平，
     // 不含淡化曲线的斜坡，否则换手窗口里量到的永远是「正在变小」的值。
     lowB.connect(lowAnalyser);
@@ -410,7 +424,10 @@ export function buildAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | n
     sweepLp.connect(sweepHp);
     sweepHp.connect(aPress);
     aPress.connect(aDarken);
-    aDarken.connect(tap.output);
+    aDarken.connect(processed);
+    processed.connect(tap.output);
+    tap.input.connect(bypass);
+    bypass.connect(tap.output);
     // 混响送出/返回：从「A 已经变闷之前」的全频信号取，尾巴才自然
     reverbSend = ctx.createGain();
     reverbSend.gain.value = 0;
@@ -507,7 +524,7 @@ export function buildAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | n
     const nodes: AudioNode[] = [
       lowA, lowB, highA, highB, midA, midB, hiA, hiB, lowGain, midGain, lowTrim, lowAnalyser, highGain,
       aStyleHigh, aStylePresence, bStyleHigh, bStylePresence, bStyleLow,
-      lowSum, midSum, highSum, sum, duck, loudnessTrim, unfade,
+      processed, bypass, lowPhase, lowPolarity, lowSum, midSum, highSum, sum, duck, bTrim, loudnessTrim, unfade, wetHp, wetDuck,
       sweepLp, sweepHp, aPress, aDarken, wetIn, reverbSend, reverbGain, reverbDamp, reverb,
       hallSend, hallGain, hallPre, hallConv, hallDamp, hallNotch, hallHp,
       echoSend, echoDelay, echoFeedback, echoDamp, echoOut,
@@ -528,7 +545,7 @@ export function buildAutomixV2Deck(element: HTMLAudioElement): AutomixV2Deck | n
   };
 
   const deck: AutomixV2Deck = {
-    element, tap, lowGain, midGain, lowTrim, lowPolarity, lowAnalyser, highGain, sweepLp, sweepHp, duck, bTrim, loudnessTrim, unfade,
+    element, tap, processed, bypass, lowGain, midGain, lowTrim, lowPolarity, lowAnalyser, highGain, sweepLp, sweepHp, duck, bTrim, loudnessTrim, unfade,
     crossover: [lowA, lowB, highA, highB],
     aStyleHigh, aStylePresence, bStyleHigh, bStylePresence, bStyleLow, styleSide: null,
     aPress, aDarken, wetHp, wetDuck, reverbSend, reverbGain, echoSend, echoDelay, echoOut, echoDamp, echoFeedback,
@@ -586,14 +603,51 @@ export function setLowPolarity(deck: AutomixV2Deck, inverted: boolean): void {
   }
 }
 
-export function setLowTrimDb(deck: AutomixV2Deck, db: number): void {
+export function setLowTrimDb(deck: AutomixV2Deck, db: number, endSec?: number): void {
   const clamped = Math.max(-8, Math.min(8, Number.isFinite(db) ? db : 0));
   const gain = 10 ** (clamped / 20);
   try {
-    deck.lowTrim.gain.setTargetAtTime(gain, deck.lowTrim.context.currentTime, 0.05);
+    const now = deck.lowTrim.context.currentTime;
+    const param = deck.lowTrim.gain;
+    if (endSec === undefined) {
+      param.setTargetAtTime(gain, now, 0.05);
+      return;
+    }
+    // 三帧测量可能很晚才齐。尾段来不及放开的补偿直接跳过。
+    const remaining = endSec - now;
+    if (remaining < 0.85) return;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(gain, now + 0.14);
+    param.setValueAtTime(gain, endSec - Math.min(2.2, remaining * 0.72));
+    param.exponentialRampToValueAtTime(1, endSec - Math.min(0.25, remaining * 0.12));
   } catch {
     deck.lowTrim.gain.value = gain;
   }
+}
+
+// 歌曲 B 在切回原声前预留一小段全频播放。只收效果，不提前改动三条音乐增益曲线。
+export function settleIncomingMix(deck: AutomixV2Deck, start: number, duration: number): void {
+  const end = start + duration;
+  const from = end - Math.min(2.2, duration * 0.25);
+  const dry = end - Math.min(0.32, duration * 0.06);
+  const nyquist = deck.sweepLp.context.sampleRate / 2;
+  const neutral = (param: AudioParam, value: number): void => {
+    // 在将来截断自动化必须保留当时的插值，不能拿当前帧的值代替。
+    if (typeof param.cancelAndHoldAtTime !== 'function') return;
+    param.cancelAndHoldAtTime(from);
+    param.linearRampToValueAtTime(value, dry);
+  };
+  neutral(deck.duck.gain, 0);
+  neutral(deck.bStyleHigh.gain, 0);
+  neutral(deck.bStyleLow.gain, 0);
+  neutral(deck.bStylePresence.gain, 0);
+  neutral(deck.bTrim.gain, 1);
+  neutral(deck.sweepLp.frequency, nyquist);
+  neutral(deck.aDarken.frequency, nyquist);
+  neutral(deck.sweepHp.frequency, 0);
+  neutral(deck.reverbSend.gain, 0);
+  neutral(deck.reverbGain.gain, 0);
 }
 
 /** 把一条曲线排到 AudioParam 上：先撤旧自动化，再逐点 linear ramp。 */
@@ -1013,7 +1067,8 @@ export function scheduleAutomixV2Hall(
   const sendDb = options.sendDb ?? -22;
   const fromP = Math.max(0.5, Math.min(0.85, options.fromP ?? 0.5));
   const attackP = Math.max(0.15, Math.min(0.85, options.attackP ?? 0.55));
-  const releaseP = Math.max(fromP + attackP + 0.02, Math.min(0.98, options.releaseP ?? fromP + attackP));
+  // 旧的 fromP + attackP 可能超过 1，峰值排到了摘链之后。
+  const releaseP = Math.min(0.90, Math.max(fromP + 0.025, options.releaseP ?? fromP + attackP));
   const tailMs = Math.max(600, options.tailMs ?? Math.min(2600, Math.max(1200, durSec * 1000 * 0.18)));
   const start = Math.max(0, startSec + durSec * fromP);
   const peakAt = Math.max(start + 0.05, startSec + durSec * releaseP);
@@ -1023,18 +1078,21 @@ export function scheduleAutomixV2Hall(
   try {
     deck.hallSend.gain.cancelScheduledValues(startSec);
     deck.hallGain.gain.cancelScheduledValues(startSec);
-    // 返回电平固定（空间大小不变），靠送出量控制「进来多少」。
+    // 峰值之前固定返回电平，之后靠送出与返回共同收尾。
     deck.hallGain.gain.setValueAtTime(1, Math.max(0, startSec));
-    deck.hallSend.gain.setValueAtTime(0, Math.max(0, startSec));
+    deck.hallSend.gain.setValueAtTime(0, start);
     // 慢起：用平方曲线逼近人耳对混响密度的感知，前 1/3 段落几乎听不出来。
     deck.hallSend.gain.linearRampToValueAtTime(peak * 0.18, start + (peakAt - start) * 0.35);
     deck.hallSend.gain.linearRampToValueAtTime(peak * 0.55, start + (peakAt - start) * 0.7);
     deck.hallSend.gain.linearRampToValueAtTime(peak, peakAt);
-    deck.hallSend.gain.setValueAtTime(peak, Math.max(peakAt + 0.01, endSec));
-    deck.hallSend.gain.exponentialRampToValueAtTime(Math.max(0.0005, peak * 0.01), endSec + tailSec);
-    deck.hallSend.gain.linearRampToValueAtTime(0, endSec + tailSec + 0.08);
+    // 提前停止往厅堂里送新声音，已经产生的反射自然衰减。
+    deck.hallSend.gain.exponentialRampToValueAtTime(peak * 0.04, startSec + durSec * 0.94);
+    deck.hallSend.gain.linearRampToValueAtTime(0, startSec + durSec * 0.96);
+    deck.hallGain.gain.setValueAtTime(1, peakAt);
+    deck.hallGain.gain.linearRampToValueAtTime(0.12, endSec);
+    deck.hallGain.gain.linearRampToValueAtTime(0, endSec + tailSec);
   } catch {
-    deck.hallSend.gain.value = peak;
+    deck.hallSend.gain.value = 0;
   }
 }
 
@@ -1192,11 +1250,23 @@ export function scheduleAutomixV2Echo(
  *   调用方再延迟 dispose（默认 ~1 s），尾巴自己走完。
  */
 export function releaseAutomixV2Tail(deck: AutomixV2Deck, seconds = 0.95): void {
+  retiring.add(deck);
   const now = deck.reverbGain.context.currentTime;
   const tau = Math.max(0.12, seconds / 3);
   try {
-    deck.reverbGain.gain.setTargetAtTime(0, now, tau);
-    deck.echoOut.gain.setTargetAtTime(0, now, tau);
+    // 同时撤销未来仍会生效的发送和返回事件，尤其是提前 ended 的情况。
+    for (const node of [deck.reverbSend, deck.echoSend, deck.hallSend, deck.echoFeedback,
+      deck.reverbGain, deck.echoOut, deck.hallGain]) {
+      const param = node.gain;
+      if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(now);
+      else {
+        const held = param.value;
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(held, now);
+      }
+      const send = node === deck.reverbSend || node === deck.echoSend || node === deck.hallSend;
+      param.setTargetAtTime(0, now, send ? 0.035 : tau * 0.55);
+    }
   } catch {
     /* 参数已排空时忽略 */
   }
@@ -1240,6 +1310,14 @@ export function relaxAutomixV2Chain(deck: AutomixV2Deck, seconds = 0.18, continu
     glide(deck.midGain.gain, 1);
     glide(deck.highGain.gain, 1);
     glide(deck.lowTrim.gain, 1);
+    // LR4 即使幅频已平也有相移。长时间并联会产生梳状滤波，只在拆链前短暂交叉。
+    if (deck.processed && deck.bypass) {
+      const at = end - Math.min(0.012, seconds * 0.25);
+      deck.processed.gain.setValueAtTime(1, at);
+      deck.processed.gain.linearRampToValueAtTime(0, end);
+      deck.bypass.gain.setValueAtTime(0, at);
+      deck.bypass.gain.linearRampToValueAtTime(1, end);
+    }
   }
   glide(deck.loudnessTrim.gain, 1);
   glide(deck.bTrim.gain, 1);

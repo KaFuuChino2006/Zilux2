@@ -49,7 +49,7 @@ for (const profile of LUMIERE_PROFILES) profile.typography = 'horizontal';
 
 
 /** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语 / 零散 / 时之狭间 / BETA（声压、长镜流诗已从当前版本移除）。 */
-export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
+export type LumiereMode = 'off' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
   { id: 'flow', label: '拼合', hint: '按句分镜排版、镜头连续推移，歌词逐字入场；网点几何底纹配反色大字，强节奏的歌最带感' },
@@ -59,6 +59,7 @@ export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string
   { id: 'text', label: '纯字', hint: '发光大字、关键字自动染色、逐字点亮；到「文字设置」里还能加背景光柱与雾' },
   { id: 'textbeta', label: 'BETA', hint: '文字动效地基：只有字、没有画面；入场/出场动效、曲线与弹簧在「动画设置」里逐套调，改动即时生效' },
   { id: 'room', label: '房间', hint: '薄荷绿纵深 + 长条地毯：每句歌词拆成词散落在前方空间里，镜头跟着正在唱的那句推进；到「快捷设置 → 房间设置」可细调歌词风格、颜色与离散度' },
+  { id: 'sakura', label: '樱川放映局', hint: '让歌词亮在樱川旧町的招牌上。可切换影院、河岸和书屋，调节镜头远近与昼夜光影。' },
   { id: 'vinyl', label: '唱片', hint: '暖褐聆听室 + 33⅓ 转黑胶 + 黄铜唱臂：歌词压在唱片下方逐词点亮，暂停时唱片渐停、唱臂抬起；到「快捷设置 → 唱片设置」可细调盘面、唱臂与歌词样式' },
   { id: 'huayu', label: '话语', hint: '把每句歌词拆成聊天气泡，镜头跟着当前句推进，背景随封面染色；到「快捷设置 → 话语设置」可调气泡、字体与运镜' },
   { id: 'am', label: 'AM样式', hint: '仿 Apple Music：左侧大封面、左对齐大字歌词、当前行弹簧放大、上下句虚化；逐词擦亮，当前词轻微上浮' },
@@ -85,6 +86,7 @@ export function lumiereMode(): LumiereMode {
     // 「房间」「唱片」是后加的整页场景；「几何」「PV」已删除；「光场」已删除不再复活；
     // 「绘光」被「纯字」取代，存档直接落到纯字。
     if (raw === 'room') mode = 'room';
+    else if (raw === 'sakura') mode = 'sakura';
     else if (raw === 'vinyl') mode = 'vinyl';
     else if (raw === 'flow' || raw === 'overlap' || raw === 'wenflash' || raw === 'huayu' || raw === 'am') mode = raw;
     // 「零散」存档要能读回来，不能落到别的档。

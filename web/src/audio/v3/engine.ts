@@ -17,6 +17,7 @@ import { SIX_STEMS, type SixStemSpan, type V3RecipePlan } from './types';
 import type { CompiledPlan } from './plan';
 import { applyStemFitToPlan, compilePlan } from './plan';
 import { SixStemDeck } from './deck';
+import { stretchSixStems } from './tempo';
 import { loadSixStemSpan } from './stemSource';
 import { analyzeSixStemSpan, sixTrackMatchDb, stemFitMap, stemTimingMap } from './stemFeatures';
 import { refineAdaptiveForFit } from './adaptive';
@@ -26,13 +27,10 @@ import {
   deckStemInput,
   setDeckMixGain,
   setDeckStemGain,
+  setSixTrackHeadroom,
 } from '../../core/audioTap';
 
 export type V3PlanInput = V3RecipePlan | CompiledPlan;
-
-// 六轨总线留 0.5 dB 余量：离线/实时主链限幅器的 attack 抓不住 impact 的第一帧，
-// 多个 recipe 的合成冲击叠在六轨 bed 上会顶到 0 dBFS；统一留余量比逐条压增益更稳。
-const V3_STEM_TRIM = 1;
 
 export interface V3PrepareOptions {
   /** 当前发声 deck（A） */
@@ -47,6 +45,8 @@ export interface V3PrepareOptions {
   bStartSec: number;
   /** 过渡时长覆盖；缺省用 plan.durationSec */
   durationSec?: number;
+  /** 用户倍速，与用于微调 B 的相对速率分开。 */
+  baseRate?: number;
   /** 两侧额外尾巴（秒），缺省 1.5；保证 B 在暗场后还有内容 */
   tailSec?: number;
   /** 已解好的 span（离线/lab/测试）；给了就跳过网络加载 */
@@ -147,6 +147,9 @@ export class V3Engine {
       );
       const tail = Math.max(0, Number.isFinite(this.options.tailSec) ? this.options.tailSec! : 1.5);
 
+      const baseRate = this.options.baseRate ?? 1;
+      const tempoRate = 'tempoRate' in plan ? plan.tempoRate ?? 1 : 1;
+      const bRate = baseRate * tempoRate;
       this.options.onProgress?.('a', 0);
       const spanA = this.options.spans?.a ?? (await this.loadSpan(
         ctx,
@@ -160,7 +163,7 @@ export class V3Engine {
         ctx,
         trackB,
         planStartB,
-        this.clampEnd(trackB, planStartB, planStartB + duration + tail),
+        this.clampEnd(trackB, planStartB, planStartB + duration * tempoRate + tail),
         'b',
       ));
       if (!spanA || !spanB) return false;
@@ -196,14 +199,20 @@ export class V3Engine {
         }
       }
 
+      // 预先拉伸，共用采样位置。播放时两边 AudioBufferSource 都保持 1×。
+      const preparedA = await stretchSixStems(ctx, spanA, baseRate, this.options.signal);
+      const preparedB = await stretchSixStems(ctx, spanB, bRate, this.options.signal);
+      if (this.options.signal?.aborted || this.disposed) return false;
       this.disposeDecks();
-      const deckA = new SixStemDeck(ctx, active, trackA, spanA, busA, {
+      const deckA = new SixStemDeck(ctx, active, trackA, preparedA, busA, {
+        stretchRate: baseRate,
         deck: 'a',
         onError: (error) => report(this.options.onError, error),
       });
-      const deckB = new SixStemDeck(ctx, standby, trackB, spanB, busB, {
+      const deckB = new SixStemDeck(ctx, standby, trackB, preparedB, busB, {
         deck: 'b',
-        tempoRate: 'tempoRate' in plan && typeof plan.tempoRate === 'number' ? plan.tempoRate : 1,
+        tempoRate,
+        stretchRate: bRate,
         onError: (error) => report(this.options.onError, error),
       });
       this.deckA = deckA;
@@ -237,13 +246,18 @@ export class V3Engine {
       if (!ctx) return false;
       const when = Math.max(ctx.currentTime + 0.02, Number.isFinite(clock) ? clock : ctx.currentTime);
 
-      setDeckMixGain(active, 0, 20);
-      setDeckStemGain(active, V3_STEM_TRIM, 20);
-      setDeckMixGain(standby, 0, 20);
-      setDeckStemGain(standby, V3_STEM_TRIM, 20);
+      // 等分轨真正发声再交接，避免在调度提前量内把 A 淡到静音。
+      setDeckMixGain(active, 0, 20, when);
+      setDeckStemGain(active, 0);
+      setDeckStemGain(active, 1, 20, when);
+      // 备用 deck 的图增益随后会打开，必须先关原声，避免首拍透过来。
+      setDeckMixGain(standby, 0);
+      setDeckStemGain(standby, 1, 20);
 
-      const offsetA = Number.isFinite(active.currentTime) ? active.currentTime : this.options.aStartSec;
-      const offsetB = Number.isFinite(standby.currentTime) ? standby.currentTime : this.options.bStartSec;
+      const baseRate = this.options.baseRate ?? 1;
+      const lead = when - ctx.currentTime;
+      const offsetA = Number.isFinite(active.currentTime) ? active.currentTime + lead * active.playbackRate : this.options.aStartSec;
+      const offsetB = Number.isFinite(standby.currentTime) ? standby.currentTime + lead * standby.playbackRate : this.options.bStartSec;
       this.deckA!.start(when, offsetA);
       this.deckB!.start(when, offsetB);
       const matchDbRaw = 'matchDb' in plan && typeof plan.matchDb === 'number' ? plan.matchDb : 0;
@@ -256,27 +270,30 @@ export class V3Engine {
       }
       const introLiftRaw = 'introLiftDb' in plan ? plan.introLiftDb ?? 0 : 0;
       // match 已经抬过母带差时，减少前奏 lift 的叠加，避免 +15dB 把弱前奏顶爆。
-      const introLift = Math.max(0, introLiftRaw - Math.max(0, matchDbRaw - 6));
+      const introLift = Math.min(Math.max(0, matchCap - matchDb),
+        Math.max(0, introLiftRaw - Math.max(0, matchDbRaw - 6)));
       if (Math.abs(introLift - introLiftRaw) > 0.01) {
         // 让开发者台显示实际生效值，而不是名义 +6dB。
         (plan as { introLiftDb?: number }).introLiftDb = introLift;
         console.info('[v3] intro lift', introLift.toFixed(1), 'dB (raw', introLiftRaw.toFixed(1), 'match', matchDb.toFixed(1), ')');
       }
       const introHold = 'introLiftHoldSec' in plan ? plan.introLiftHoldSec ?? 1.5 : 1.5;
-      this.deckB!.scheduleIntroLift(introLift, introHold);
-      const stemLift = 'stemIntroLiftDb' in plan ? plan.stemIntroLiftDb ?? 0 : 0;
-      if (Math.abs(stemLift) >= 0.1) {
+      // 托举有固定的 1.2s 释放段。短换手宁可不加，也不能到最后一帧仍有额外增益。
+      const maxHold = compiled.durationSec / baseRate - 1.35;
+      if (maxHold >= 0.2) this.deckB!.scheduleIntroLift(introLift, Math.min(maxHold, introHold / baseRate));
+      const stemLift = Math.min(15 - matchDb - introLift, 'stemIntroLiftDb' in plan ? plan.stemIntroLiftDb ?? 0 : 0);
+      if (maxHold >= 0.2 && Math.abs(stemLift) >= 0.1) {
         const stemHold = 'stemIntroLiftHoldSec' in plan ? plan.stemIntroLiftHoldSec ?? introHold : introHold;
-        this.deckB!.scheduleStemIntroLift(stemLift, when, stemHold, SIX_STEMS.filter((stem) => stem !== 'vocals'));
+        this.deckB!.scheduleStemIntroLift(stemLift, when, Math.min(maxHold, stemHold / baseRate), SIX_STEMS.filter((stem) => stem !== 'vocals'));
         console.info('[v3] stem intro lift', stemLift.toFixed(1), 'dB for instruments', stemHold.toFixed(1), 's');
       }
       if (Math.abs(matchDb) >= 0.15) {
-        this.deckB!.scheduleMatch(matchDb, when, Math.max(0.5, compiled.durationSec * 0.65));
+        this.deckB!.scheduleMatch(matchDb, when, Math.max(0.5, compiled.durationSec * 0.65 / baseRate));
         console.info('[v3] match', matchDb.toFixed(2), 'dB → 1 by 65%');
       }
       const shift = 'pitchShift' in plan && typeof plan.pitchShift === 'number' ? plan.pitchShift : 0;
       if (Math.abs(shift) > 0.01 && this.deckB!.pitchReady) {
-        const d = compiled.durationSec;
+        const d = compiled.durationSec / baseRate;
         this.deckB!.schedulePitch([
           { t: 0, v: shift },
           { t: d * 0.65, v: shift },
@@ -290,6 +307,7 @@ export class V3Engine {
         this.restore();
         return false;
       }
+      setSixTrackHeadroom(true);
       this.started = true;
       return true;
     } catch (error) {
@@ -307,6 +325,7 @@ export class V3Engine {
     try {
       if (this.disposed) return;
       const { active, standby } = this.options;
+      setSixTrackHeadroom(false);
       this.deckA?.stop(0.06);
       this.deckB?.keepAlive();
       // B 回到元素支路：两条支路是同一内容，120 ms 互补交叉，避免拖尾窗口结束后没声。
@@ -324,6 +343,7 @@ export class V3Engine {
   /** 失败/取消：两条 deck 都停，元素支路恢复 mixGain 1 / stemGain 0。 */
   restore(): void {
     try {
+      if (this.started) setSixTrackHeadroom(false);
       this.started = false;
       this.prepared = false;
       this.deckA?.stop(0.02);

@@ -8,6 +8,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // 探针脚本是原子写入的，临时目录被 watcher 抢到会 EBUSY 把 dev server 打挂，这里直接忽略。
+    watch: { ignored: ['**/*.tmpdir/**', '**/.*.tmpdir/**', '**/shots/**'] },
   },
   build: {
     outDir: 'dist',

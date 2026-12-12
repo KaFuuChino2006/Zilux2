@@ -212,16 +212,18 @@ export function stemFitMap(a: SixStemProfiles, b: SixStemProfiles): Partial<Reco
 }
 
 
-/** B 真正进场的是前几秒；用 introDb 对 A 的整段 RMS 做母带差，避免弱前奏被整首副歌平均掉。 */
+// 用各轨的线性功率之和估计总电平。缺失的吉他等静音轨不应把均值拉低十几 dB。
 export function sixTrackMatchDb(a: SixStemProfiles, b: SixStemProfiles, aKey: 'rmsDb' | 'introDb' | 'outroDb' = 'introDb'): number {
-  const mean = (profiles: SixStemProfiles, key: 'rmsDb' | 'introDb' | 'outroDb'): number => {
+  const energy = (profiles: SixStemProfiles, key: typeof aKey): number => {
     let sum = 0;
     for (const stem of SIX_STEMS) {
-      const profile = profiles[stem];
-      sum += (key === 'introDb' ? profile.introDb ?? profile.rmsDb : key === 'outroDb' ? profile.outroDb ?? profile.rmsDb : profile.rmsDb);
+      const db = profiles[stem][key] ?? profiles[stem].rmsDb;
+      if (Number.isFinite(db) && db > -70) sum += 10 ** (db / 10);
     }
-    return sum / SIX_STEMS.length;
+    return sum;
   };
-  const value = mean(a, aKey) - mean(b, 'introDb');
-  return Math.max(-15, Math.min(15, value));
+  const left = energy(a, aKey), right = energy(b, 'introDb');
+  if (!left || !right) return 0;
+  const value = 10 * Math.log10(left / right);
+  return Math.max(-15, Math.min(15, Math.round(value * 1000) / 1000));
 }
