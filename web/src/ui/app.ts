@@ -490,6 +490,8 @@ import { openTextSettingsSheet } from './textSettingsPanel';
 import { openHuayuSettingsSheet } from './huayuSettingsPanel';
 import { openShijianSettingsSheet } from './shijianSettingsPanel';
 import { openZhiyeSettingsSheet } from './zhiyeSettingsPanel';
+import { openCandySettings } from './worldSettingsPanel';
+import { openZhaixingSettingsSheet } from './zhaixingSettingsPanel';
 import { openAnimationSettings } from './animationSettingsPanel';
 import { textBetaSettings } from './textbetaSettings';
 import { openRoomSettingsSheet } from './roomSettingsPanel';
@@ -12787,6 +12789,8 @@ export class App {
         overlap: {action:'重合设置…',hint:'配色、字号、跟随运镜、旋转概率与角度、落点散开、旧句消散、括号/轨迹/弧线/刻度尺'},
         huayu: {action:'话语设置…',hint:'布局（字号/同屏条数/落点/气泡宽度/圆角/分侧）、外观（气泡外观/贴纸歪斜/浓度/未唱亮度/辉光/译文/双勾/时间戳/头像）、动效（入场/出场/入场时长与位移/回弹/跟随/正在输入）'},
         zhiye: {action:'零散设置…',hint:'运镜（跟随幅度/换句时长/贝塞尔曲线）、散字（密度/寿命/漂移/自转）、排版（字号/景深）'},
+        candy: {action:'糖果飞行设置…',hint:'设置封面配色、镜头路线、文字弹性、唱词互动与自动拆句'},
+        zhaixing: {action:'摘星设置…',hint:'调整银河色彩、倾角、转速、亮度和星尘聚字节奏，预览歌词与译文'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
         textbeta: {action:'动画设置…',hint:'文字动效工作台：入场/出场两组动效各自挑、每套自己的参数、曲线与弹簧；改动即时生效并自动保存，关闭即保留'},
         sakura: {action:'运镜设置…',hint:'运镜缓动曲线（拖控制点）、缓动时长；版位、景别、时光、帧率与微晃在上面的快捷面板里'},
@@ -12806,6 +12810,8 @@ export class App {
         const open =
           mode === 'am' ? openAmSettingsSheet
             : mode === 'zhiye' ? openZhiyeSettingsSheet
+            : mode === 'candy' ? openCandySettings
+            : mode === 'zhaixing' ? openZhaixingSettingsSheet
             : mode === 'shijian' ? openShijianSettingsSheet
             : mode === 'textbeta' ? openAnimationSettings
             : mode === 'huayu' ? openHuayuSettingsSheet

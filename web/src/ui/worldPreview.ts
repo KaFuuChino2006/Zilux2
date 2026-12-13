@@ -1,0 +1,304 @@
+import { playbackPulse } from '../core/audioTap';
+import { h, fmtTime } from './dom';
+import { lyricPreviewSong } from './lyrics';
+import { onPlayer, playerState } from './player';
+import { onLyricFont } from './lyricFont';
+import { coverColorsOf, coverColorsOfUrl, type CoverColors } from './coverColors';
+import type { LumiereSongInput } from './lumiere';
+import type { CandyOptions } from './candySettings';
+
+import type { GalaxySettings } from './zhaixingSettings';
+
+type Effect =
+  | { id: 'zhaixing'; draft: GalaxySettings; sample: LumiereSongInput }
+  | { id: 'candy'; draft: CandyOptions };
+interface Preview {
+  resize?(w: number, h: number): void;
+  invalidate?(): void;
+  draw(
+    song: LumiereSongInput,
+    ms: number,
+    dt: number,
+    cover: CoverColors | null,
+    quiet: boolean,
+    pulse: number,
+    paused: boolean,
+  ): void;
+  dispose(): void;
+}
+
+async function loadScene(effect: Effect): Promise<(canvas: HTMLCanvasElement) => Preview> {
+  if (effect.id === 'zhaixing') {
+    // The galaxy stage owns its orbit controls, font loading, cover and
+    // WebGL fallback. Only supply the independent preview clock and draft.
+    const { createZhaixingStage } = await import('./zhaixing');
+    return (canvas) => {
+      let clock = 0,
+        paused = false,
+        lastSong: LumiereSongInput | undefined;
+      const galaxy = createZhaixingStage({
+        settings: () => ({ ...effect.draft }),
+        clock: () => clock,
+        paused: () => paused,
+      });
+      canvas.replaceWith(galaxy.root);
+      return {
+        draw(song, ms, _dt, _colors, _quiet, _pulse, freeze) {
+          clock = ms;
+          paused = freeze;
+          if (song !== lastSong) {
+            galaxy.setSong(song);
+            if (!lastSong) galaxy.activate();
+            lastSong = song;
+          }
+        },
+        dispose: () => galaxy.dispose(),
+      };
+    };
+  }
+  if (effect.id === 'candy') {
+    const { candyWorld } = await import('./candyWorld');
+    return (canvas) => {
+      const world = candyWorld(canvas);
+      return {
+        resize: world.resize,
+        invalidate: world.clear,
+        dispose: world.dispose,
+        draw(song, ms, _dt, cover, quiet, pulse) {
+          world.draw(song, ms, effect.draft, pulse, quiet, effect.draft.palette === 4 ? cover : null);
+        },
+      };
+    };
+  }
+  throw new Error('未知的预览效果');
+}
+
+function sample(id: 'candy'): LumiereSongInput {
+  const lyrics = ['把|重力|关掉', 'Float |away', '星光|绕着|你|旋转', '慢慢|慢慢|升空', 'Weightless', '我们|悬在|银河里'];
+  const span = 3200;
+  return {
+    trackKey: id + '-settings-demo',
+    title: '糖果飞行',
+    artist: 'Zilux2',
+    album: '',
+    durationMs: lyrics.length * span,
+    lyricOffsetMs: 0,
+    lines: lyrics.map((line, i) => {
+      const parts = line.split('|'),
+        timeMs = i * span;
+      const at = (n: number) => timeMs + Math.round((span * 0.77 * n) / parts.length);
+      return {
+        timeMs,
+        text: parts.join(''),
+        translation: '',
+        durationMs: span,
+        words: parts.map((text, j) => ({ text, startMs: at(j), endMs: at(j + 1) })),
+      };
+    }),
+  };
+}
+
+// Follow the player while in sync. Transport actions detach only the preview.
+export function worldPreview(effect: Effect) {
+  const state = playerState();
+  const current = lyricPreviewSong();
+  const title = h('span');
+  let live = state,
+    anchor = performance.now(),
+    linked = false;
+  const offPlayer = onPlayer((value) => {
+    live = value;
+    anchor = performance.now();
+  });
+  const sameTrack = () => live.track?.id === state.track?.id && live.track?.source === state.track?.source;
+  const demo =
+    effect.id === 'zhaixing'
+      ? { ...effect.sample, coverUrl: state.track?.cover || current?.coverUrl }
+      : sample(effect.id);
+  let song = current ?? demo;
+  const canvas = h('canvas', { 'aria-label': '歌词预览' });
+  const status = h('div', { class: 'world-preview-status', role: 'status', text: '正在加载预览…' });
+  const stage = h('div', { class: 'ts-preview-stage' }, canvas, status);
+  const seek = h('input', { class: 'ts-range', type: 'range', min: 0, step: 10, 'aria-label': '预览进度' });
+  const time = h('span', { class: 'ts-value' });
+  const pause = h('button', { type: 'button', class: 'ts-btn', text: '暂停预览' });
+  const restart = h('button', { type: 'button', class: 'ts-btn is-quiet', text: '重播' });
+  const source = h('div', { class: 'ts-seg' });
+  const original = h('button', { type: 'button', class: 'ts-seg-btn', text: '当前歌曲' });
+  const example = h('button', { type: 'button', class: 'ts-seg-btn', text: '示例歌词' });
+  source.append(original, example);
+  const column = h(
+    'div',
+    { class: 'ts-preview-col' },
+    h(
+      'div',
+      { class: 'ts-preview-head' },
+      h('div', { class: 'ts-preview-label', text: '实时预览' }),
+      current ? source : h('span', { class: 'ts-preview-hint', text: '示例歌词' }),
+    ),
+    stage,
+    h('div', { class: 'world-transport' }, pause, restart, seek, time),
+    h('div', {
+      class: 'ts-preview-hint',
+      text:
+        effect.id === 'zhaixing'
+          ? '左键环视，中键或右键平移，滚轮缩放，双击复位。'
+            : '拖动进度条检查换句和文字入场，预览不会改变歌曲进度。',
+    }),
+  );
+  let world: Preview | undefined,
+    frame = 0,
+    last = 0,
+    end = 0,
+    start = 0,
+    position = 0;
+  let closed = false,
+    playing = true,
+    dirty = true,
+    settleUntil = 0;
+  let cover: CoverColors | null = null,
+    requested = false;
+  const quiet = matchMedia('(prefers-reduced-motion: reduce)');
+  function update() {
+    dirty = true;
+    if (effect.id === 'zhaixing') return;
+    const needsCover = effect.draft.palette === 4;
+    if (!requested && needsCover) {
+      requested = true;
+      const load = state.track?.cover ? coverColorsOf(state.track) : coverColorsOfUrl(current?.coverUrl);
+      void load
+        .then((colors) => {
+          if (!closed) {
+            cover = colors;
+            update();
+          }
+        })
+        .catch(() => {});
+    }
+  }
+  function select(next: LumiereSongInput) {
+    song = next;
+    title.textContent = next === current ? next.title : '示例歌词';
+    const first = next.lines.find((line) => line.text.trim());
+    const final = next.lines.at(-1);
+    // The original galaxy stage subtracts lyricOffsetMs itself. Leave
+    // room for stars to travel toward the first cue on restart.
+    const offset = effect.id === 'zhaixing' ? -next.lyricOffsetMs : next.lyricOffsetMs;
+    const lead = effect.id === 'zhaixing' ? 2000 : 0;
+    start = Math.max(0, (first?.timeMs ?? 0) - offset - lead);
+    end = Math.max(start + 1000, next.durationMs || (final?.timeMs ?? 0) + (final?.durationMs || 3800) - offset);
+    const usePlayer = next === current && sameTrack() && live.positionMs >= start && live.positionMs < end - 500;
+    linked = usePlayer && live.playing && playing;
+    position = usePlayer ? live.positionMs : start;
+    seek.max = String(end);
+    for (const [btn, on] of [
+      [original, next === current],
+      [example, next === demo],
+    ] as const) {
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    last = 0;
+    update();
+  }
+  original.onclick = () => {
+    if (current) select(current);
+  };
+  example.onclick = () => select(demo);
+  seek.oninput = () => {
+    linked = false;
+    position = seek.valueAsNumber;
+    last = 0;
+    update();
+  };
+  restart.onclick = () => {
+    linked = false;
+    playing = true;
+    pause.textContent = '暂停预览';
+    position = start;
+    last = 0;
+    update();
+  };
+  pause.onclick = () => {
+    linked = false;
+    playing = !playing;
+    pause.textContent = playing ? '暂停预览' : '继续预览';
+    last = 0;
+    update();
+  };
+  function resize() {
+    world?.resize?.(stage.clientWidth, stage.clientHeight);
+    update();
+  }
+  function reset() {
+    world?.invalidate?.();
+    update();
+  }
+  const observer = new ResizeObserver(resize);
+  const offFont = onLyricFont(reset);
+  document.fonts.addEventListener('loadingdone', reset);
+  quiet.addEventListener('change', update);
+  function fail(error: unknown) {
+    if (closed) return;
+    console.warn('[歌词预览]', error);
+    cancelAnimationFrame(frame);
+    status.hidden = false;
+    status.textContent = '预览暂时不可用，仍可调整并保存设置';
+    seek.disabled = pause.disabled = restart.disabled = true;
+  }
+  function tick(now: number) {
+    if (closed || !world) return;
+    frame = requestAnimationFrame(tick);
+    if (document.hidden || !stage.clientWidth || !stage.clientHeight) {
+      last = 0;
+      return;
+    }
+    const elapsed = last ? now - last : 0;
+    if (!dirty && ((!playing && now > settleUntil) || (last && elapsed < (quiet.matches ? 40 : 15)))) return;
+    last = now;
+    if (linked && (!live.playing || !sameTrack())) linked = false;
+    if (linked) position = live.positionMs + (live.loading ? 0 : live.rate * Math.max(0, Math.min(260, now - anchor)));
+    else if (playing) position += Math.min(100, elapsed);
+    if (position >= end && playing) position = start + ((position - end) % (end - start));
+    dirty = false;
+    const elapsedText = fmtTime(position) + ' / ' + fmtTime(end);
+    if (time.textContent !== elapsedText) time.textContent = elapsedText;
+    seek.value = String(position);
+    try {
+      const ms = effect.id === 'zhaixing' ? position : position + song.lyricOffsetMs;
+      // A repeatable beat lets the user compare settings even with audio paused.
+      const pulse =
+        (linked && effect.id !== 'zhaixing' ? playbackPulse()?.level : undefined) ??
+        0.12 + 0.73 * Math.exp(-((position % 480) / 95));
+      world.draw(song, ms, Math.min(0.08, elapsed * 0.001), cover, quiet.matches, pulse, !playing);
+      status.hidden = true;
+    } catch (error) {
+      fail(error);
+    }
+  }
+  select(song);
+  void loadScene(effect)
+    .then((create) => {
+      if (closed) return;
+      world = create(canvas);
+      resize();
+      observer.observe(stage);
+      frame = requestAnimationFrame(tick);
+    })
+    .catch(fail);
+  return {
+    column,
+    update,
+    title,
+    dispose() {
+      closed = true;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      offFont();
+      offPlayer();
+      document.fonts.removeEventListener('loadingdone', reset);
+      quiet.removeEventListener('change', update);
+      world?.dispose();
+    },
+  };
+}

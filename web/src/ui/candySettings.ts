@@ -1,0 +1,61 @@
+import { routes } from './candyRoute';
+import { layouts } from './candyDesign';
+import { styles } from './candyMotion';
+export const candyKey = 'zilux2.candy';
+export const reveals = ['自动混合', '逐词', '逐字母'];
+export const defaults = {
+  reveal: 0,
+  route: 0,
+  flightSpeed: 0.8,
+  expression: 1,
+  keywords: '',
+  depth: 1,
+  layout: 0,
+  spring: 1,
+  cameraSpring: 1,
+  levity: 1,
+  travel: 1050,
+  bank: 1,
+  pull: 1,
+  beat: 1,
+  palette: -1,
+  follow: 1,
+  response: 1,
+  style: 0,
+  splitChance: 0.55,
+  maxParts: 3,
+  spacing: 1.42,
+};
+export type CandyOptions = typeof defaults;
+export const sliders = [
+  ['splitChance', '自动拆句概率', 0, 1, 0.05],
+  ['maxParts', '每句最多', 2, 5, 1],
+  ['flightSpeed', '穿梭速度', 0.55, 1.2, 0.05],
+  ['expression', '唱词演绎', 0, 1.3, 0.05],
+  ['depth', '纵深距离', 0.55, 1.65, 0.05],
+  ['spacing', '画面间距', 1, 1.9, 0.01],
+  ['spring', '文字弹性', 0, 1.5, 0.05],
+  ['cameraSpring', '镜头回弹', 0, 1.5, 0.05],
+  ['levity', '漂浮幅度', 0, 1.5, 0.05],
+  ['travel', '换镜时长', 450, 1550, 50],
+  ['bank', '旋转幅度', 0, 1.3, 0.05],
+  ['pull', '推拉幅度', 0, 1.5, 0.05],
+  ['follow', '唱词跟随', 0, 1.5, 0.05],
+  ['response', '背景响应', 0, 1.5, 0.05],
+  ['beat', '音乐律动', 0, 1.5, 0.05],
+] as const;
+export function candyOptions(): CandyOptions {
+  const result = { ...defaults };
+  try {
+    const v = JSON.parse(localStorage.getItem(candyKey) || '{}');
+    for (const [key, , min, max] of sliders)
+      if (Number.isFinite(v[key])) result[key] = Math.min(max, Math.max(min, v[key]));
+    if (typeof v.keywords === 'string') result.keywords = v.keywords.slice(0, 160);
+    if (Number.isInteger(v.layout) && layouts[v.layout]) result.layout = v.layout;
+    if (Number.isInteger(v.route) && routes[v.route]) result.route = v.route;
+    if (Number.isInteger(v.reveal) && reveals[v.reveal]) result.reveal = v.reveal;
+    if (Number.isInteger(v.style) && styles[v.style]) result.style = v.style;
+    if (Number.isInteger(v.palette) && v.palette >= -1 && v.palette <= 4) result.palette = v.palette;
+  } catch {}
+  return result;
+}

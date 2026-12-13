@@ -5985,6 +5985,59 @@ body,
   opacity: 0;
 }
 
+/* 摘星。轨道相机只接管舞台，保留上层播放器控件。 */
+.lyrics-view.is-candy:has(.is-candy.is-painted) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
+.lyrics-view.is-candy:has(.is-candy.is-painted) .lyrics-transbar { display:none; }
+.lyrics-view.is-candy :is(.lyrics-close,.lyrics-bg-control) { background:#361347a8; color:white; }
+.lyrics-view.is-candy :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:white !important; text-shadow:0 1px 4px #3e114c,0 1px 9px #3e114c;
+}
+.world-sheet .ts-preview-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.world-preview-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--surface-strong);
+  color: var(--muted);
+  font-size: 13px;
+}
+.world-preview-status[hidden] { display: none; }
+.world-transport { display: flex; align-items: center; gap: 8px; }
+.world-transport .ts-range { flex: 1 1 auto; min-width: 0; }
+.world-transport .ts-value { white-space: nowrap; color: var(--muted); }
+.world-transport .ts-btn { padding-inline: 10px; }
+.world-sheet .world-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.world-sheet .world-choices.is-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.world-choices .ts-seg-btn { min-width: 0; padding: 5px 3px; height: auto; min-height: 30px; }
+.world-swatch { display: block; height: 24px; border-radius: 6px; margin: 0 2px 5px; }
+@media (max-width: 900px) {
+  .world-sheet .ts-body { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+  .world-sheet .ts-preview-col { padding: 8px 14px; gap: 6px; }
+  .world-sheet .ts-preview-col > .ts-preview-hint { display: none; }
+}
+@media (max-width: 540px) {
+  .world-transport .ts-value, .world-sheet .ts-foot-status { display: none; }
+  .world-sheet .ts-foot { justify-content: flex-end; }
+}
+
+.lyrics-stage.is-zhaixing { background: radial-gradient(ellipse at 50% 32%, #30345c, #101632 32%, #040619 72%); }
+.lyrics-stage.is-zhaixing.is-on.is-painted { pointer-events:auto; touch-action:none; cursor:grab; }
+.lyrics-stage.is-zhaixing canvas { position:absolute; inset:0; touch-action:none; }
+.lyrics-stage.is-zhaixing:active { cursor:grabbing; }
+.lyrics-view.is-zhaixing :is(.lyrics-bg,.lyrics-scrim) { opacity: 0; }
+.world-sheet.is-zhaixing .world-choices:has(.world-swatch) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 /* 播放效果 · 话语（聊天记录：左侧会话栏 + 逐句发出的气泡） ──
    舞台沿用 .lyrics-stage 的绝对定位与淡入规则，这里只补落底色、画布尺寸与亮场控件配色。 */
 .lyrics-stage.is-huayu {

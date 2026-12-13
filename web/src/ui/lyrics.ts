@@ -33,6 +33,8 @@ import { createHuayuStage, type HuayuStage } from './huayu';
 import { createShijianStage } from './shijian';
 import { createTextBetaStage } from './textbeta';
 import { createZhiyeStage } from './zhiye';
+import { createCandyStage } from './candy';
+import { createZhaixingStage } from './zhaixing';
 import { createFlowStage, type FlowStage } from './flow';
 import { perfEvent, perfMark, perfOn } from './perfProbe';
 import { createPoemStage, type PoemStage } from './poem';
@@ -1467,7 +1469,10 @@ export class LyricsView {
   private matchUnsub: (() => void) | null = null;
   private emptyEl: HTMLDivElement;
 
+  // 缓存、共享快照和各动画舞台始终读取原始行。只有默认歌词和 AM 使用主副句合排。
   private doc: LyricDoc = EMPTY;
+  private layoutDoc: LyricDoc = EMPTY;
+  private pairedLayout = false;
   private state: PlayerState | null = null;
   private lineEls: HTMLDivElement[] = [];
   private charEls: HTMLSpanElement[][] = [];
@@ -1542,6 +1547,9 @@ export class LyricsView {
   private textBetaStage: LumiereStage | null = null;
   /** 播放效果（零散）舞台：整页散字 + 当前句拾字拼合 + 逐句运镜。 */
   private zhiyeStage: LumiereStage | null = null;
+  /** 播放效果（摘星）舞台：歌词星群与银盘共用轨道相机。 */
+  private zhaixingStage: LumiereStage | null = null;
+  private candyStage: LumiereStage | null = null;
   private poemStage: PoemStage | null = null;
   private pressureStage: PressureStage | null = null;
   /** 播放效果（AM 样式）：独立 DOM 舞台，左侧大封面 + 右侧弹簧歌词列。 */
@@ -1731,6 +1739,7 @@ export class LyricsView {
     const contentKey = (doc: LyricDoc | null): string => doc
       ? [doc.kind, doc.trackKey, doc.lines.length,
         doc.lines.reduce((sum, line) => sum + line.text.length + (line.translation?.length ?? 0) + (line.words?.length ?? 0) * 4, 0),
+        doc.lines.map(line => line.timeMs).join(','),
         doc.lines[0]?.text ?? '', doc.lines[doc.lines.length - 1]?.text ?? ''].join('|')
       : '';
     this.matchUnsub = onLyricMatch(() => {
@@ -2285,6 +2294,8 @@ export class LyricsView {
       this.shijianStage?.root,
       this.textBetaStage?.root,
       this.zhiyeStage?.root,
+      this.zhaixingStage?.root,
+      this.candyStage?.root,
       this.poemStage?.root,
       this.pressureStage?.root,
     ].filter((item): item is HTMLDivElement => Boolean(item));
@@ -2304,6 +2315,8 @@ export class LyricsView {
     const mode = lumiereMode();
     const textOn = mode === 'text';
     const amOn = mode === 'am';
+    // 同一首歌切换效果时也要同步行号，避免沿用上一个样式的合排索引。
+    if (this.doc.lines.length > 1 && this.pairedLayout !== (amOn || mode === 'off')) this.render();
     const roomOn = mode === 'room';
     const sakuraOn = mode === 'sakura';
     const vinylOn = mode === 'vinyl';
@@ -2312,9 +2325,11 @@ export class LyricsView {
     const shijianOn = mode === 'shijian';
     const textbetaOn = mode === 'textbeta';
     const zhiyeOn = mode === 'zhiye';
+    const candyOn = mode === 'candy';
+    const zhaixingOn = mode === 'zhaixing';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || amOn;
+    const anyOn = candyOn || textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || zhaixingOn || amOn;
     // 纯字 / 房间 / 唱片都由 canvas 画歌词，DOM 歌词与封面栏让位；什么时候藏由 CSS 的 is-painted 门槛决定，
     // 画布还没出像时默认歌词页仍然可见，不会闪灰。
     // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
@@ -2376,6 +2391,19 @@ export class LyricsView {
       stage.setTheme(lumiereThemeNow, lumierePaletteNow);
       createdStage = true;
     }
+    if (candyOn && !this.candyStage) {
+      const stage = createCandyStage();
+      this.mountStage(stage.root);
+      this.candyStage = stage;
+      createdStage = true;
+    }
+    if (zhaixingOn && !this.zhaixingStage) {
+      const stage = createZhaixingStage();
+      this.mountStage(stage.root);
+      this.zhaixingStage = stage;
+      stage.setTheme(lumiereThemeNow, lumierePaletteNow);
+      createdStage = true;
+    }
     if (poemOn && !this.poemStage) {
       const stage = createPoemStage();
       this.mountStage(stage.root);
@@ -2411,6 +2439,8 @@ export class LyricsView {
     this.root.classList.toggle('is-shijian', shijianOn);
     this.root.classList.toggle('is-textbeta', textbetaOn);
     this.root.classList.toggle('is-zhiye', zhiyeOn);
+    this.root.classList.toggle('is-candy', candyOn);
+    this.root.classList.toggle('is-zhaixing', zhaixingOn);
     // 重合单独一个类：壁纸在背后时它要保留纸底（不能走 screen 混合，否则纸和字一起被滤掉）。
     this.root.classList.toggle('is-overlap', mode === 'overlap' || mode === 'wenflash');
     this.root.classList.toggle('is-poem', poemOn);
@@ -2429,6 +2459,8 @@ export class LyricsView {
       : mode === 'shijian' ? '时之狭间'
       : mode === 'textbeta' ? 'BETA'
       : mode === 'zhiye' ? '零散'
+      : mode === 'candy' ? '糖果飞行'
+      : mode === 'zhaixing' ? '摘星'
       : mode === 'am' ? 'AM'
       : '歌词';
     this.root.dataset.lumiereHint = anyOn ? `${stageLabel} · 准备中` : '';
@@ -2491,13 +2523,21 @@ export class LyricsView {
       if (zhiyeOn) zhiye.activate();
       else zhiye.deactivate();
     }
+    if (candyOn) this.candyStage?.activate();
+    else this.candyStage?.deactivate();
+    const zhaixing = this.zhaixingStage;
+    if (zhaixing) {
+      zhaixing.setMode(zhaixingOn ? 'zhaixing' : 'off');
+      if (zhaixingOn) zhaixing.activate();
+      else zhaixing.deactivate();
+    }
     const pressure = this.pressureStage;
     if (pressureOn) pressure?.activate();
     else pressure?.deactivate();
     const am = this.amStage;
     if (amOn) am?.activate();
     else am?.deactivate();
-    const stageRoot = sakuraOn ? this.sakuraStage?.root : amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
+    const stageRoot = candyOn ? this.candyStage?.root : sakuraOn ? this.sakuraStage?.root : amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : zhaixingOn ? zhaixing?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
     const painted = stageRoot ? stageRoot.classList.contains('is-painted') : false;
     const failed = stageRoot ? stageRoot.classList.contains('is-failed') : false;
     if (anyOn && stageRoot && !painted && !failed) {
@@ -2635,6 +2675,7 @@ export class LyricsView {
     this.shijianStage?.setTheme(lumiereThemeNow);
     // 零散用封面的两块主色铺纸、挑一块当重点词墨色，所以要连 palette 一起给。
     this.zhiyeStage?.setTheme(lumiereThemeNow, lumierePaletteNow);
+    this.zhaixingStage?.setTheme(lumiereThemeNow, lumierePaletteNow);
     {perfEvent('lyrics.theme.flow');const startedAt=perfOn()?performance.now():0;this.flowStage?.setTheme(lumiereThemeNow);if(startedAt)perfMark('lyrics.theme.flow',startedAt);}
   }
 
@@ -2672,6 +2713,8 @@ export class LyricsView {
     this.shijianStage?.setSong(input);
     this.textBetaStage?.setSong(input);
     this.zhiyeStage?.setSong(input);
+    this.candyStage?.setSong(input);
+    this.zhaixingStage?.setSong(input);
     this.poemStage?.setSong(input);
     this.pressureStage?.setSong(input);
   }
@@ -2971,7 +3014,6 @@ export class LyricsView {
     const cached = lastDoc?.trackKey === trackKeyOf(track) && lastDoc.lines.length ? lastDoc : null;
     const doc = await (cached ?? loadLyricDoc(track));
     if (this.disposed || token !== this.loadToken) return;
-    doc.lines = mergeSimultaneous(doc.lines);
     this.doc = doc;
     lastDoc = doc;
     this.render();
@@ -2982,7 +3024,7 @@ export class LyricsView {
   /** 背景场景：直接应用外部（共享快照）送来的歌词文档。 */
   applyExternalDoc(doc: LyricDoc | null): void {
     if (this.disposed) return;
-    this.doc = doc ? { ...doc, lines: mergeSimultaneous(doc.lines) } : EMPTY;
+    this.doc = doc ?? EMPTY;
     lastDoc = doc ?? null;
     this.render();
     this.applyLumiereTheme();
@@ -3075,8 +3117,10 @@ export class LyricsView {
 
   private render(): void {
     const renderAt=perfOn()?performance.now():0;
-    // 主唱 + 副歌（和声）同时间的行合到一行；幂等，匹配结果换整份文档时也会走一遍。
-    if (this.doc.lines.length > 1) this.doc = { ...this.doc, lines: mergeSimultaneous(this.doc.lines) };
+    const mode = lumiereMode();
+    this.pairedLayout = mode === 'off' || mode === 'am';
+    const lines = this.pairedLayout ? mergeSimultaneous(this.doc.lines) : this.doc.lines;
+    this.layoutDoc = lines === this.doc.lines ? this.doc : { ...this.doc, lines };
     this.lineVisibility?.disconnect();
     this.lineVisibility ??= new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -3109,9 +3153,9 @@ export class LyricsView {
     }
     this.setSourceText(lyricSourceText());
     this.syncLumiereSong();
-    this.emptyEl.style.display = this.doc.lines.length === 0 ? '' : 'none';
+    this.emptyEl.style.display = this.layoutDoc.lines.length === 0 ? '' : 'none';
     this.progressFill.style.width = '0%';
-    if (this.doc.lines.length === 0) {
+    if (this.layoutDoc.lines.length === 0) {
       this.updateTranslationBar('');
       return;
     }
@@ -3119,12 +3163,12 @@ export class LyricsView {
     // 整首歌一次性建到 DocumentFragment 里再挂上去：原来每 append 一行都让浏览器重排一次，
     // 84 行 × 逐字 span 的歌曲在切歌时会掉一帧（用户感觉「卡一下」）。
     const frag = document.createDocumentFragment();
-    const initialIndex = activeIndexOf(this.doc.lines, (this.state?.positionMs ?? 0) + lyricOffsetOf(this.doc.trackKey));
+    const initialIndex = activeIndexOf(this.layoutDoc.lines, (this.state?.positionMs ?? 0) + lyricOffsetOf(this.layoutDoc.trackKey));
     // 曲名 / 词曲作者 / 编曲这类制作信息不是歌词正文。旋入会给每个字写随机漂移，这几行字少、
     // 停留时间又短，常常还没归位就切走，看起来就是「前两句乱」。只在歌曲开头识别连续的
     // 制作信息行（标题 + 词：/曲：/编曲：…），遇到第一句正文就停；正文里出现「词不达意」
     // 这种词不会被误伤，因为要求冒号。
-    const head = this.doc.lines.slice(0, 8);
+    const head = this.layoutDoc.lines.slice(0, 8);
     const startsWithCredit =
       head.length > 0 &&
       (LYRIC_CREDIT_RE.test(head[0].text) ||
@@ -3134,7 +3178,7 @@ export class LyricsView {
       metaEnd = 1;
       while (metaEnd < head.length && LYRIC_CREDIT_RE.test(head[metaEnd].text)) metaEnd++;
     }
-    this.doc.lines.forEach((line, index) => {
+    this.layoutDoc.lines.forEach((line, index) => {
       const meta = index < metaEnd;
       const lineEl = h('div', { class: meta ? 'lyric-line is-meta' : 'lyric-line' });
       if (Math.abs(index - initialIndex) > 6) lineEl.style.visibility = 'hidden';
@@ -3162,7 +3206,7 @@ export class LyricsView {
     this.linesEl.append(frag);
     this.measureLines();
     this.syncProgress(true);
-    if(renderAt)perfMark('lyrics.render',renderAt,{lines:this.doc.lines.length});
+    if(renderAt)perfMark('lyrics.render',renderAt,{lines:this.layoutDoc.lines.length});
     window.requestAnimationFrame(() => {
       if (!this.disposed) this.linesEl.style.transition = '';
     });
@@ -3196,14 +3240,14 @@ export class LyricsView {
       this.progressDurMs = duration;
       this.progressDur.textContent = fmtTime(duration);
     }
-    if (this.doc.lines.length === 0) return;
+    if (this.layoutDoc.lines.length === 0) return;
     const lyricPos = state.positionMs + lyricOffsetOf(this.lastTrackKey);
-    const nextIndex = activeIndexOf(this.doc.lines, lyricPos);
+    const nextIndex = activeIndexOf(this.layoutDoc.lines, lyricPos);
     if (nextIndex !== this.activeIndex || force) {
-      for (let i = Math.max(0, nextIndex - 1); i <= Math.min(this.doc.lines.length - 1, nextIndex + 2); i++) {
+      for (let i = Math.max(0, nextIndex - 1); i <= Math.min(this.layoutDoc.lines.length - 1, nextIndex + 2); i++) {
         const el = this.lineEls[i];
         if (el?.firstChild?.nodeType === Node.TEXT_NODE && this.charEls[i]?.length === 0) {
-          const line = this.doc.lines[i];
+          const line = this.layoutDoc.lines[i];
           this.buildLineWords(line, el, this.charEls[i]);
           if (line?.secondary && !el.querySelector('.lyric-sub')) this.appendSubLine(line, el, i);
         }
@@ -3263,7 +3307,7 @@ export class LyricsView {
       this.fadeBrowsing = browsingNow;
       this.applyFade();
     }
-    const activeLine = this.doc.lines[this.activeIndex];
+    const activeLine = this.layoutDoc.lines[this.activeIndex];
     currentLyricText = activeLine ? activeLine.text : '';
     // 译文条内部要 getBoundingClientRect + checkVisibility（强制布局），不能每帧都问：
     // 换行时必查，其余情况最多每 300ms 复查一次（滚动后译文行可能露出来）。
@@ -3419,7 +3463,7 @@ export class LyricsView {
   private lumiereCoversLyrics(): boolean {
     const mode = lumiereMode();
     if (mode === 'off') return false;
-    const stage = mode === 'sakura' ? this.sakuraStage : mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
+    const stage = mode === 'candy' ? this.candyStage : mode === 'sakura' ? this.sakuraStage : mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : mode === 'zhaixing' ? this.zhaixingStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
     if (!stage) return false;
     const classes = stage.root.classList;
     return classes.contains('is-on') && classes.contains('is-ready')
@@ -3483,10 +3527,10 @@ export class LyricsView {
   /** 画面被接管时只维护全局“当前歌词文本”，让状态栏/系统媒体信息不至于停住。 */
   private syncCoveredText(): void {
     const state = this.state;
-    if (!state || this.doc.lines.length === 0) return;
+    if (!state || this.layoutDoc.lines.length === 0) return;
     const lyricPos = state.positionMs + lyricOffsetOf(this.lastTrackKey);
-    const index = activeIndexOf(this.doc.lines, lyricPos);
-    currentLyricText = this.doc.lines[index]?.text ?? '';
+    const index = activeIndexOf(this.layoutDoc.lines, lyricPos);
+    currentLyricText = this.layoutDoc.lines[index]?.text ?? '';
   }
 
   private schedule(): void {
@@ -3502,9 +3546,9 @@ export class LyricsView {
       this.rafId = 0;
       if (this.sakuraStage?.active) {
         const position = (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey);
-        const index = this.doc.trackKey === this.lastTrackKey ? activeIndexOf(this.doc.lines, position) : -1;
+        const index = this.layoutDoc.trackKey === this.lastTrackKey ? activeIndexOf(this.layoutDoc.lines, position) : -1;
         const hidden = this.hideCreditsApplied && this.lineEls[index]?.classList.contains('is-meta');
-        const line = hidden ? '' : this.doc.lines[index]?.text.trim();
+        const line = hidden ? '' : this.layoutDoc.lines[index]?.text.trim();
         this.sakuraStage.update(line || this.state?.track?.title?.trim() || '樱川放映局');
         this.syncSakuraCovers();
         this.pulseSakuraLight();
@@ -3519,7 +3563,7 @@ export class LyricsView {
           }
         }
         this.amStage?.update(
-          this.doc,
+          this.layoutDoc,
           (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey),
           this.state?.durationMs ?? 0,
           !!this.state?.playing,
@@ -3534,7 +3578,7 @@ export class LyricsView {
         }
         this.syncProgress();
         this.amStage?.update(
-          this.doc,
+          this.layoutDoc,
           (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey),
           this.state?.durationMs ?? 0,
           !!this.state?.playing,
@@ -3745,8 +3789,8 @@ export class LyricsView {
         // 底部条不该再插一条重复的；以前这里也会读 DOM 硬顶出来，于是和主判定的
         // 「行内可见就隐藏」互相打架，表现为默认效果下底部条忽隐忽现。
         if (!this.lumiereCoversLyrics() || !this.state) return;
-        const index = activeIndexOf(this.doc.lines, this.state.positionMs + lyricOffsetOf(this.lastTrackKey));
-        const next = (this.doc.lines[index]?.translation ?? '').trim();
+        const index = activeIndexOf(this.layoutDoc.lines, this.state.positionMs + lyricOffsetOf(this.lastTrackKey));
+        const next = (this.layoutDoc.lines[index]?.translation ?? '').trim();
         if (!next) {
           if (this.transBarTarget) {
             this.transBarTarget = '';
@@ -3884,7 +3928,7 @@ export class LyricsView {
   }
 
   private onWheel(event: WheelEvent): void {
-    if (this.doc.lines.length === 0) return;
+    if (this.layoutDoc.lines.length === 0) return;
     event.preventDefault();
     const step = event.deltaMode === 1 ? event.deltaY * 18 : event.deltaY * 1.05;
     this.manualTarget -= step;
@@ -3953,10 +3997,10 @@ export class LyricsView {
       const lineEl = target.closest('.lyric-line');
       if (!(lineEl instanceof HTMLElement)) return;
       const index = this.lineEls.indexOf(lineEl as HTMLDivElement);
-      const line = this.doc.lines[index];
+      const line = this.layoutDoc.lines[index];
       if (line) {
         // 偏移语义是「正数=歌词提前」：显示位置要换算回播放位置，否则点行会偏 offset 毫秒。
-        const offset = lyricOffsetOf(this.doc.trackKey || this.lastTrackKey);
+        const offset = lyricOffsetOf(this.layoutDoc.trackKey || this.lastTrackKey);
         seek(Math.max(0, line.timeMs - offset));
         this.resumeAuto();
       }
@@ -4015,6 +4059,10 @@ export class LyricsView {
     this.textBetaStage = null;
     this.zhiyeStage?.dispose();
     this.zhiyeStage = null;
+    this.candyStage?.dispose();
+    this.candyStage = null;
+    this.zhaixingStage?.dispose();
+    this.zhaixingStage = null;
     this.poemStage?.dispose();
     this.poemStage = null;
     this.pressureStage?.dispose();
