@@ -3,6 +3,7 @@ using System.Text.Json;
 using Zilux2.Analysis;
 using Zilux2.Online.Account;
 using Zilux2.Online.Library;
+using Zilux2.Online.Soda;
 using Zilux2.Stems;
 
 namespace Zilux2.Online;
@@ -31,7 +32,7 @@ internal sealed class OnlineMusicService : IDisposable
     {
         // Account state is created first: both providers read persisted cookies from it.
         Accounts = new AccountService();
-        foreach (var provider in new IOnlineMusicProvider[] { new NeteaseProvider(Accounts), new QqProvider(Accounts), new KugouProvider(Accounts), new Mvmp3Provider() })
+        foreach (var provider in new IOnlineMusicProvider[] { new NeteaseProvider(Accounts), new QqProvider(Accounts), new KugouProvider(Accounts), new Mvmp3Provider(), new SodaProvider() })
         {
             _providers[provider.Name] = provider;
         }

@@ -238,7 +238,7 @@ import {
 
 export interface ZhiyeStageOptions {
   /** 设置面板里的预览：用合成时钟跑，不跟播放器。 */
-  preview?: { clock: (now: number) => number };
+  preview?: { clock: (now: number) => number; settings?:()=>ZhiyeSettings };
 }
 
 export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
@@ -267,9 +267,9 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   let song: LumiereSongInput | null = null;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   /** 活设置：面板拖动时会被换成草稿，这里跟着事件刷新。 */
-  let settings: ZhiyeSettings = zhiyeSettings();
+  let settings: ZhiyeSettings = options?.preview?.settings?.()??zhiyeSettings();
   const onSettings = (): void => {
-    const next = zhiyeSettings();
+    const next = options?.preview?.settings?.()??zhiyeSettings();
     const densityChanged = next.density !== settings.density;
     // 字号现在由滑杆算进排版，改完必须重排：否则已落座的句子还留着旧字号。
     const seatChanged =
@@ -285,7 +285,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     // 冻结中改设置：先把循环叫醒画一帧，新值才看得见。
     resume();
   };
-  window.addEventListener(ZHIYE_SETTINGS_EVENT, onSettings);
+  if(!options?.preview)window.addEventListener(ZHIYE_SETTINGS_EVENT, onSettings);
 
   /** 每句一组字（含座位），散字单列。 */
   let lineEntries: Entry[][] = [];
@@ -2843,7 +2843,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       if (!teardownTimer) teardownTimer = window.setTimeout(teardown, TEARDOWN_MS);
     },
     pulse() {},
-    applyTextSettings() {},
+    applyTextSettings() {if(options?.preview)onSettings()},
     setTheme(_theme: unknown, palette?: string[] | null) {
       /*
        * 零散不像别的效果那样换整张皮肤：纸还是纸。
@@ -2862,6 +2862,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       refreshKeywords();
     },
     dispose() {
+      window.removeEventListener(ZHIYE_SETTINGS_EVENT,onSettings);
       ro?.disconnect();
       disposed = true;
       active = false;

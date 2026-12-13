@@ -18,6 +18,7 @@ using Zilux2.Local;
 using Zilux2.Online.Account;
 using Zilux2.Online.Discover;
 using Zilux2.Online.Library;
+using Zilux2.Online.Soda;
 using Zilux2.Storage;
 using Zilux2.Stems;
 using Zilux2.Settings;
@@ -39,6 +40,8 @@ internal sealed partial class LocalMusicServer : IDisposable
     private static readonly TimeSpan AmllTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan StreamConnectTimeout = TimeSpan.FromSeconds(15);
+    // 汽水音乐第一次播放要「整曲下载 + CENC 解密 + 落盘」，给足时间（之后都是本地 Range）。
+    private static readonly TimeSpan SodaBuildTimeout = TimeSpan.FromMinutes(3);
 
     /// <summary>
     /// 单次读取的停滞上限。上游把连接挂着不给字节时，<c>ReadAsync</c> 会永远不返回，
@@ -361,6 +364,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 "/api/account/verify" => isGet ? await HandleAccountVerifyAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/library/overview" => isGet ? await HandleLibraryOverviewAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/library/playlist" => isGet ? await HandleLibraryPlaylistAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
+                "/api/soda/listen" => isGet ? await HandleSodaListenAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/library/feed" => isGet ? await HandleLibraryFeedAsync(context, _shutdown.Token).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/library/recent/merged" => isGet ? await HandleRecentMergedAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/library/recent" => isGet
@@ -540,7 +544,9 @@ internal sealed partial class LocalMusicServer : IDisposable
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(10));
-            var list = await accounts.WebLoginAsync(source, timeout.Token).ConfigureAwait(false);
+            // close=1：汽水的 cookie 库被客户端占着时，先关掉客户端再导入。
+            var closeClient = (context.Request.QueryString["close"] ?? string.Empty) == "1";
+            var list = await accounts.WebLoginAsync(source, closeClient, timeout.Token).ConfigureAwait(false);
             WriteJson(context, 200, JsonSerializer.Serialize(list, AccountJsonContext.Default.AccountListResponse));
             return 200;
         }
@@ -1632,7 +1638,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 Source = "netease",
                 Query = "intelligence",
                 Tracks = tracks
-                    .Select(track => track with { Cover = BuildCoverUrl(track.Source, track.CoverKey) })
+                    .Select(ApplyCover)
                     .ToList(),
             };
             WriteJson(context, 200, JsonSerializer.Serialize(response, OnlineJsonContext.Default.SearchResponse));
@@ -1707,10 +1713,12 @@ internal sealed partial class LocalMusicServer : IDisposable
     private async Task<int> HandleDiscoverPlaylistsAsync(HttpListenerContext context)
     {
         var query = context.Request.QueryString;
-        var source = ReadSource(query["source"]);
-        if (source.Length == 0)
+        var rawSource = (query["source"] ?? string.Empty).Trim();
+        var source = ReadSource(rawSource);
+        var isSoda = string.Equals(rawSource, AccountSources.Soda, StringComparison.Ordinal);
+        if (source.Length == 0 && !isSoda)
         {
-            return WriteError(context, 400, "bad-request", "source 只支持 netease / qq");
+            return WriteError(context, 400, "bad-request", "source 只支持 netease / qq / soda");
         }
 
         var category = (query["cat"] ?? "全部").Trim();
@@ -1730,6 +1738,27 @@ internal sealed partial class LocalMusicServer : IDisposable
             return WriteError(context, 400, "bad-request", pageError);
         }
 
+        if (isSoda)
+        {
+            // 汽水只有一批「为你推荐」歌单，没有分类与冷热排序；分类/排序参数忽略，分页在宿主侧切。
+            return await RunDiscoverAsync(
+                    context,
+                    async () =>
+                    {
+                        if (GetProvider(AccountSources.Soda) is not SodaProvider sodaProvider)
+                        {
+                            throw new DiscoverException(503, "unavailable", "汽水音乐来源未注册");
+                        }
+
+                        var cards = await sodaProvider
+                            .GetRecommendPlaylistsAsync(offset + limit, _shutdown.Token)
+                            .ConfigureAwait(false);
+                        return MapSodaRecommendPlaylists(offset, limit, cards);
+                    },
+                    response => JsonSerializer.Serialize(response, DiscoverJsonContext.Default.DiscoverPlaylistsResponse))
+                .ConfigureAwait(false);
+        }
+
         return await RunDiscoverAsync(
                 context,
                 () => _discover.GetPlaylistsAsync(source, category, order, offset, limit, _shutdown.Token),
@@ -1737,12 +1766,71 @@ internal sealed partial class LocalMusicServer : IDisposable
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 汽水推荐歌单 → 发现页歌单卡片。分页在宿主侧切（上游一次给一批，没有 cursor），
+    /// 抽成静态方法好让 SodaProbe 不启 HTTP 也能验字段与翻页。
+    /// </summary>
+    internal static DiscoverPlaylistsResponse MapSodaRecommendPlaylists(
+        int offset,
+        int limit,
+        IReadOnlyList<SodaProvider.SodaPlaylistCard> cards)
+    {
+        return new DiscoverPlaylistsResponse
+        {
+            Source = AccountSources.Soda,
+            Cat = "推荐歌单",
+            HasMore = false,
+            Playlists = cards
+                .Skip(offset)
+                .Take(limit)
+                .Select(card => new PlaylistCard
+                {
+                    Source = AccountSources.Soda,
+                    Id = card.Id,
+                    Title = card.Title,
+                    Cover = card.Cover,
+                    Count = card.Count,
+                    Creator = string.Empty,
+                })
+                .ToList(),
+        };
+    }
+
     private async Task<int> HandleDiscoverRecommendPlaylistsAsync(HttpListenerContext context)
     {
+        var rawSource = (context.Request.QueryString["source"] ?? string.Empty).Trim().ToLowerInvariant();
+
+        // 汽水音乐的「推荐歌单」是它首页的 discover/mix 流，匿名可拉，不依赖 discover/me。
+        if (string.Equals(rawSource, AccountSources.Soda, StringComparison.Ordinal))
+        {
+            if (!TryReadPage(context, out var sodaOffset, out var sodaLimit, 12, 30, out var sodaPageError))
+            {
+                return WriteError(context, 400, "bad-request", sodaPageError);
+            }
+
+            return await RunDiscoverAsync(
+                    context,
+                    async () =>
+                    {
+                        if (GetProvider(AccountSources.Soda) is not SodaProvider sodaProvider)
+                        {
+                            throw new DiscoverException(503, "unavailable", "汽水音乐来源未注册");
+                        }
+
+                        var cards = await sodaProvider
+                            .GetRecommendPlaylistsAsync(sodaOffset + sodaLimit, _shutdown.Token)
+                            .ConfigureAwait(false);
+
+                        return MapSodaRecommendPlaylists(sodaOffset, sodaLimit, cards);
+                    },
+                    response => JsonSerializer.Serialize(response, DiscoverJsonContext.Default.DiscoverPlaylistsResponse))
+                .ConfigureAwait(false);
+        }
+
         var source = ReadSource(context.Request.QueryString["source"]);
         if (source.Length == 0)
         {
-            return WriteError(context, 400, "bad-request", "source 只支持 netease / qq");
+            return WriteError(context, 400, "bad-request", "source 只支持 netease / qq / soda");
         }
 
         if (!TryReadPage(context, out var offset, out var limit, 12, 30, out var pageError))
@@ -2093,7 +2181,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 Source = provider.Name,
                 Query = searchText,
                 Tracks = tracks
-                    .Select(track => track with { Cover = BuildCoverUrl(track.Source, track.CoverKey) })
+                    .Select(ApplyCover)
                     .ToList(),
                 TookMs = stopwatch.ElapsedMilliseconds,
             };
@@ -2103,11 +2191,17 @@ internal sealed partial class LocalMusicServer : IDisposable
         catch (Exception exception) when (exception is not OperationCanceledException || !_shutdown.IsCancellationRequested)
         {
             OnlineHttp.Error($"api search failed source={provider.Name} q={searchText}", exception);
+            // 平台名从目录取，别把汽水/酷狗的失败说成「QQ 音乐」；上游自带的说明（比如缺 node、
+            // 找不到 bdms.node）对用户可操作，直接带出来。
+            var searchLabel = MusicSourceCatalog.Find(provider.Name)?.Label ?? provider.Name;
+            var searchReason = exception is OnlineUpstreamException upstream ? upstream.Message : string.Empty;
             return WriteError(
                 context,
                 502,
                 "upstream-failed",
-                provider.Name == "netease" ? "网易云搜索失败，请稍后重试" : "QQ 音乐搜索失败，请稍后重试");
+                searchReason.Length > 0
+                    ? $"{searchLabel}搜索失败：{searchReason}"
+                    : $"{searchLabel}搜索失败，请稍后重试");
         }
     }
 
@@ -2269,6 +2363,15 @@ internal sealed partial class LocalMusicServer : IDisposable
     }
 
     /// <summary>播放「无名音乐」的本地缓存文件（支持 Range，供进度条拖动/断点）。</summary>
+    /// <summary>缓存文件的真实类型：汽水音乐解出来是 MP4/M4A（AAC 或 FLAC-in-MP4），无名音乐是 mp3。</summary>
+    private static string AudioContentType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".m4a" or ".mp4" => "audio/mp4",
+        ".flac" => "audio/flac",
+        ".aac" => "audio/aac",
+        _ => "audio/mpeg",
+    };
+
     private async Task<int> ServeCachedAudioAsync(HttpListenerContext context, string path)
     {
         FileStream file;
@@ -2354,7 +2457,7 @@ internal sealed partial class LocalMusicServer : IDisposable
 
             var count = Math.Max(0, end - start + 1);
             var response = context.Response;
-            response.ContentType = "audio/mpeg";
+            response.ContentType = AudioContentType(path);
             response.Headers["Accept-Ranges"] = "bytes";
             response.Headers["X-Zilux2-Cache"] = "hit";
             response.StatusCode = partial ? 206 : 200;
@@ -2402,7 +2505,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 OnlineHttp.Warn($"cache aborted {Path.GetFileName(path)}: {exception.GetType().Name}");
             }
 
-            OnlineHttp.Info($"GET stream source=mvmp3 cache-hit bytes={count}");
+            OnlineHttp.Info($"GET stream cached bytes={count} file={Path.GetFileName(path)}");
             return response.StatusCode;
         }
     }
@@ -2428,6 +2531,28 @@ internal sealed partial class LocalMusicServer : IDisposable
             && Mvmp3Cache.TryGet(id, out var cachedPath))
         {
             return await ServeCachedAudioAsync(context, cachedPath).ConfigureAwait(false);
+        }
+
+        // 汽水音乐：上游是 CENC-AES-CTR 加密 MP4，不能在字节流上边传边解；
+        // 先在本地解好（整曲下载 + 解密 + 重写 moov）再按 Range 服务。见 SodaAudioCache/SodaCenc。
+        if (provider is SodaProvider sodaProvider)
+        {
+            var sodaQuality = NormalizeQuality(query["quality"]);
+            var sodaPath = SodaAudioCache.TryGetPath(id, sodaQuality);
+            if (sodaPath is null)
+            {
+                using var build = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+                build.CancelAfter(SodaBuildTimeout);
+                sodaPath = await SodaAudioCache.EnsureAsync(sodaProvider, id, sodaQuality, build.Token).ConfigureAwait(false);
+            }
+
+            if (sodaPath is null)
+            {
+                return WriteError(context, 502, "upstream-failed", "汽水音乐：音频下载或解密失败，请稍后重试");
+            }
+
+            OnlineHttp.Info($"GET stream source=soda local bytes={new FileInfo(sodaPath).Length}");
+            return await ServeCachedAudioAsync(context, sodaPath).ConfigureAwait(false);
         }
 
         StreamResolution resolution;
@@ -2722,7 +2847,9 @@ internal sealed partial class LocalMusicServer : IDisposable
             // 批量模式：搜索结果一次点亮所有收藏按钮（各音源内部合并请求）。
             if (ids.Length > 0)
             {
-                var list = ids.Split([',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                // 只按逗号切：酷狗 / 汽水的 id 内部本身就带 '|'（hash|时长|专辑、mediaId|vid|mediaType），
+                // 以前顺带按 '|' 切会把一个 id 拆成三段，批量收藏状态全部对不上。
+                var list = ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 var many = await library.CheckLikedManyAsync(source, list, token).ConfigureAwait(false);
                 WriteJson(context, 200, JsonSerializer.Serialize(new { liked = many }));
                 return 200;
@@ -2802,6 +2929,31 @@ internal sealed partial class LocalMusicServer : IDisposable
         }
     }
 
+    private async Task<int> HandleSodaListenAsync(HttpListenerContext context)
+    {
+        if (_accounts?.IsLoggedIn(AccountSources.Soda) != true)
+            return WriteError(context, 401, "not-logged-in", "请先登录汽水音乐");
+        var radio = context.Request.QueryString["radio"];
+        try
+        {
+            if (radio is null)
+            {
+                var scenes = await SodaProvider.ScenesAsync(_shutdown.Token).ConfigureAwait(false);
+                WriteJson(context, 200, JsonSerializer.Serialize(new { scenes }));
+            }
+            else
+            {
+                if (radio != "mix" && (radio.Length is 0 or > 64 || !radio.All(char.IsAsciiDigit)))
+                    return WriteError(context, 400, "bad-request", "无效的汽水电台");
+                var tracks = await SodaProvider.ListenAsync(radio, context.Request.QueryString["first"] == "1",
+                    _shutdown.Token).ConfigureAwait(false);
+                WriteJson(context, 200, JsonSerializer.Serialize(new { tracks }));
+            }
+            return 200;
+        }
+        catch (OnlineUpstreamException ex) { return WriteLibraryError(context, ex); }
+    }
+
     private async Task<int> HandleLibraryFeedAsync(HttpListenerContext context, CancellationToken token)
     {
         var query = context.Request.QueryString;
@@ -2867,7 +3019,7 @@ internal sealed partial class LocalMusicServer : IDisposable
         {
             var feed = await library.GetFeedAsync(source, kind, limit, token, seedId).ConfigureAwait(false);
             var tracks = feed.Tracks
-                .Select(track => track with { Cover = BuildCoverUrl(track.Source, track.CoverKey) })
+                .Select(ApplyCover)
                 .ToList();
             WriteJson(context, 200, JsonSerializer.Serialize(new { source = feed.Source, kind = feed.Kind, tracks }));
             return 200;
@@ -2918,7 +3070,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 {
                     var feed = await library.GetFeedAsync(source, "recent", limit, _shutdown.Token).ConfigureAwait(false);
                     streams.Add(feed.Tracks
-                        .Select(track => track with { Cover = BuildCoverUrl(track.Source, track.CoverKey) })
+                        .Select(ApplyCover)
                         .ToList());
                 }
                 catch (Exception exception)
@@ -3104,7 +3256,11 @@ internal sealed partial class LocalMusicServer : IDisposable
 
     private LibraryPlaylist MapPlaylist(LibraryPlaylist playlist) => playlist with
     {
-        Cover = string.IsNullOrEmpty(playlist.CoverKey) ? null : BuildCoverUrl(playlist.Source, playlist.CoverKey),
+        // 与 MapPlaylistDetail 保持一致：汽水这类直接给绝对封面 URL、CoverKey 为空的平台
+        // 必须回落到 Cover，否则「我的歌单」列表里的封面会被抹成空。
+        Cover = !string.IsNullOrEmpty(playlist.CoverKey)
+            ? BuildCoverUrl(playlist.Source, playlist.CoverKey)
+            : string.IsNullOrEmpty(playlist.Cover) ? null : playlist.Cover,
     };
 
     private PlaylistDetail MapPlaylistDetail(LibraryDetail detail) => new()
@@ -3112,11 +3268,19 @@ internal sealed partial class LocalMusicServer : IDisposable
         Source = detail.Meta.Source,
         Id = detail.Meta.Id,
         Title = detail.Meta.Title,
-        Cover = string.IsNullOrEmpty(detail.Meta.CoverKey) ? null : BuildCoverUrl(detail.Meta.Source, detail.Meta.CoverKey),
+        Cover = !string.IsNullOrEmpty(detail.Meta.CoverKey)
+            ? BuildCoverUrl(detail.Meta.Source, detail.Meta.CoverKey)
+            : string.IsNullOrEmpty(detail.Meta.Cover) ? null : detail.Meta.Cover,
         Count = detail.Meta.Count > 0 ? detail.Meta.Count : detail.Tracks.Count,
-        Tracks = detail.Tracks.Select(track => track with { Cover = BuildCoverUrl(track.Source, track.CoverKey) }).ToList(),
+        Tracks = detail.Tracks.Select(ApplyCover).ToList(),
         HasMore = detail.HasMore,
     };
+
+    // 汽水音乐这类上游直接给绝对封面 URL（CoverKey 为空），重写会把封面抹成空串；
+    // 只有带 CoverKey 的平台才走回环 /api/cover。
+    private OnlineTrack ApplyCover(OnlineTrack track) => string.IsNullOrEmpty(track.CoverKey)
+        ? track
+        : track with { Cover = BuildCoverUrl(track.Source, track.CoverKey) };
 
     private static int WriteLibraryError(HttpListenerContext context, OnlineUpstreamException exception)
     {
@@ -4235,7 +4399,7 @@ internal sealed partial class LocalMusicServer : IDisposable
         return hash.Length is >= 8 and <= 64 && hash.All(char.IsAsciiLetterOrDigit);
     }
 
-    private static bool IsValidTrackId(string source, string id) =>
+    internal static bool IsValidTrackId(string source, string id) =>
         source switch
         {
             "netease" => id.Length is > 0 and <= 20 && id.All(char.IsAsciiDigit),
@@ -4244,8 +4408,29 @@ internal sealed partial class LocalMusicServer : IDisposable
             "kugou" => IsValidKugouId(id),
             // 无名音乐（实验）：32 位十六进制 md5
             "mvmp3" => id.Length == 32 && id.All(char.IsAsciiHexDigit),
+            // 汽水：mediaId|vid|mediaType（媒体 id 数字开头，后两段是上游原样标识）
+            "soda" => IsValidSodaId(id),
             _ => false,
         };
+
+    /// <summary>
+    /// 汽水曲目 id = <c>mediaId|vid|mediaType</c>（见 <c>SodaProvider.MapTrack</c>）。
+    /// 缺 vid/mediaType 时 provider 会自己兜底，所以这里只要求三段都存在且首段是数字。
+    /// </summary>
+    private static bool IsValidSodaId(string id)
+    {
+        if (id.Length is 0 or > 200)
+        {
+            return false;
+        }
+
+        var parts = id.Split('|');
+        return parts.Length == 3
+            && parts[0].Length is > 0 and <= 32
+            && parts[0].All(char.IsAsciiDigit)
+            && parts[1].Length is > 0 and <= 96
+            && parts[2].Length is > 0 and <= 16;
+    }
 
     /// <summary>
     /// 上游封面地址时而给 http（甚至协议相对 //），页面在 https 环境下加载会被拦，

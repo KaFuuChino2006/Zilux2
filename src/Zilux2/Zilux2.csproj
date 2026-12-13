@@ -73,6 +73,8 @@
   <ItemGroup>
     <!-- Dev harness page: never shipped with the build; used through ZILUX2_WEB_DIR. -->
     <None Update="_devtest\**\*" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+    <!-- 汽水音乐签名侧车：随包输出 Online/Soda/signer.cjs，由 SodaSigner 用 node 拉起。 -->
+    <None Update="Online\Soda\signer.cjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

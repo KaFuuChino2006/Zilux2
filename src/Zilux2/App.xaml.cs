@@ -10,6 +10,7 @@ using Zilux2.Local;
 using Zilux2.Media;
 using Zilux2.Online;
 using Zilux2.Online.Account;
+using Zilux2.Online.Soda;
 using Zilux2.Settings;
 using Zilux2.Tray;
 
@@ -72,6 +73,17 @@ public partial class App : Application
             Environment.ExitCode = airPlayExitCode;
             HostLog.Shutdown();
             Shutdown(airPlayExitCode);
+            return;
+        }
+
+        // tools/soda-probe.ps1 用它在真机上验证汽水音乐在线链路：签名侧车 → 搜索 → 歌词 →
+        // 解码播放地址 → CDN Range。同样无窗口、无 WebView2，且能绕开单实例互斥体。
+        if (SodaProbe.IsRequested)
+        {
+            var sodaExitCode = SodaProbe.Run();
+            Environment.ExitCode = sodaExitCode == 0 ? 0 : 1;
+            HostLog.Shutdown();
+            Shutdown(Environment.ExitCode);
             return;
         }
 

@@ -197,6 +197,16 @@ function scheduleVerify(): void {
   verifyTimer = window.setTimeout(() => {
     verifyTimer = 0;
     void verifyAccounts();
+    // The host may still be downloading avatars when the first account snapshot arrives.
+    const reloadAvatar = async (retry: boolean) => {
+      const soda = cache.get('soda');
+      if (!soda?.loggedIn || soda.avatarDataUrl) return;
+      await refreshAccounts();
+      if (retry && !cache.get('soda')?.avatarDataUrl) {
+        window.setTimeout(() => void reloadAvatar(false), 22_000);
+      }
+    };
+    void reloadAvatar(true);
   }, 4_000);
 }
 
@@ -326,9 +336,15 @@ export async function quickWebLogin(source: AccountSource, accountId: string): P
   await request<{ sources?: AccountInfo[] }>('/api/account/login/quick', { source, accountId }, 'POST', 2 * 60_000);
 }
 
-export async function webLogin(source: AccountSource): Promise<void> {
+export async function webLogin(source: AccountSource, closeClient = false): Promise<void> {
   if (isMockOnline()) return;
-  await request<{ sources?: AccountInfo[] }>('/api/account/login/web', { source }, 'POST', 10 * 60_000);
+  // closeClient 只对汽水音乐有意义：它的 cookie 库被客户端独占，导入前得先关掉客户端。
+  await request<{ sources?: AccountInfo[] }>(
+    '/api/account/login/web',
+    closeClient ? { source, close: '1' } : { source },
+    'POST',
+    10 * 60_000,
+  );
 }
 export async function requestQr(source: AccountSource, channel?: 'ptlogin' | 'qqmusic' | 'wechat'): Promise<LoginSession> {
   if (isMockOnline()) return mockRequestQr(source);

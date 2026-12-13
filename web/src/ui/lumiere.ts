@@ -49,9 +49,10 @@ for (const profile of LUMIERE_PROFILES) profile.typography = 'horizontal';
 
 
 /** 播放效果：关闭 / 纯字 / 房间 / 唱片 / 拼合 / 话语 / 零散 / 时之狭间 / BETA（声压、长镜流诗已从当前版本移除）。 */
-export type LumiereMode = 'off' | 'candy' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'zhaixing' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
+export type LumiereMode = 'off' | 'pixel' | 'candy' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'zhaixing' | 'shijian' | 'poem' | 'pressure' | 'textbeta' | 'am';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
+  { id: 'pixel', label: '像素旅途', hint: '和围巾小狐一起踩过歌词，在落日海港、森林与星河间穿行。' },
   { id: 'candy', label: '糖果飞行', hint: '糖衣字逐词弹出，镜头在分层画面间穿越、下落与翻转，可跟随封面配色。' },
   { id: 'flow', label: '拼合', hint: '按句分镜排版、镜头连续推移，歌词逐字入场；网点几何底纹配反色大字，强节奏的歌最带感' },
   { id: 'wenflash', label: '文闪', hint: '逐字落位，旧句停留后散开' },
@@ -87,7 +88,7 @@ export function lumiereMode(): LumiereMode {
     const raw = localStorage.getItem(STORE_KEY);
     // 「房间」「唱片」是后加的整页场景；「几何」「PV」已删除；「光场」已删除不再复活；
     // 「绘光」被「纯字」取代，存档直接落到纯字。
-    if (raw === 'candy') mode = 'candy';
+    if (raw === 'pixel' || raw === 'candy') mode = raw;
     else if (raw === 'room') mode = 'room';
     else if (raw === 'sakura') mode = 'sakura';
     else if (raw === 'vinyl') mode = 'vinyl';
@@ -95,7 +96,9 @@ export function lumiereMode(): LumiereMode {
     // 「零散」存档要能读回来，不能落到别的档。
     else if (raw === 'zhiye') mode = 'zhiye';
     // BETA 文字动效工作台保留为可开发档位；「时之狭间」已从当前版本下线，旧存档回落到纯字。
+    // 「维度裂变」「万象」两个效果已删除，旧存档回落到关闭。
     else if (raw === 'zhaixing') mode = raw;
+    else if (raw === 'dimension' || raw === 'wanxiang') mode = 'off';
     else if (raw === 'textbeta') mode = 'textbeta';
     else if (raw === 'shijian') mode = 'text';
     // 声压 / 长镜流诗已从当前版本移除，旧存档统一回落到关闭。
@@ -286,6 +289,7 @@ const BAND_RANGES: Array<[number, number]> = [
 ];
 
 export interface LumiereStageOptions {
+  preview?: {readonly position:number;readonly playing:boolean; readonly song:LumiereSongInput};
   /** 只画歌词文字：关掉光束、雾、浮尘、线稿与片尾卡等背景层。 */
   textOnly?: boolean;
   /** 初始主题（跟随封面色时由歌词页传入）。 */
@@ -351,6 +355,11 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
   let freq: Uint8Array<ArrayBuffer> | null = null;
 
   const syncPlayer = (): void => {
+    if(options.preview){
+      const p=options.preview;
+      anchorMs=p.position;anchorAt=performance.now();durationMs=p.song.durationMs;playing=p.playing;
+      runtime?.setPaused(!playing);return;
+    }
     const state = playerState();
     anchorMs = state.positionMs;
     anchorAt = performance.now();
@@ -359,7 +368,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
     if (runtime) runtime.setPaused(!playing);
   };
 
-  const unsubscribe = onPlayer((state) => {
+  const unsubscribe = options.preview?()=>{}:onPlayer((state) => {
     anchorMs = state.positionMs;
     anchorAt = performance.now();
     playing = state.playing;
@@ -457,7 +466,8 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
   const tick = (): void => {
     if (!active) return;
     const now = performance.now();
-    const seconds = playing ? (anchorMs + (now - anchorAt)) / 1000 : anchorMs / 1000;
+    if(options.preview && playing!==options.preview.playing)syncPlayer();
+    const seconds = options.preview?options.preview.position/1000:playing ? (anchorMs + (now - anchorAt)) / 1000 : anchorMs / 1000;
     currentTime.set(seconds);
     if (runtime && !playing && (!Number.isFinite(renderedSeconds) || Math.abs(seconds - renderedSeconds) > 0.04)) {
       renderedSeconds = seconds;
@@ -694,6 +704,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
       if (!runtime) return;
       // 大部分参数只是渲染参数：直接推给运行时，下一帧就生效。
       runtime.setTuning(tuning);
+      if(options.preview)renderedSeconds=NaN;
       // 无缝过渡会改变整首曲子的编译结果（段落合并方式不同），只能重新编译并换歌。
       if (previous.seamlessTransitions !== tuning.seamlessTransitions) {
         songSignature = '';

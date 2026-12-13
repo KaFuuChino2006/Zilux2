@@ -1,6 +1,6 @@
 import { outline } from './candyPrint';
 import * as T from 'three';
-import { clamp, ease, mix } from './candyScore';
+import { clamp, ease, mix, soloFocus } from './candyScore';
 import type { Mark } from './candyPhrasing';
 import type { confectionery } from './candyJewels';
 import type { wordPose } from './candyMotion';
@@ -13,6 +13,7 @@ type Letter = {
   advance: number;
   row: number;
   mark: Mark;
+  jelly?: ReturnType<typeof jellySurface>;
   mesh: T.Mesh<T.PlaneGeometry, T.MeshBasicMaterial>;
 };
 type Phrase = {
@@ -29,6 +30,37 @@ type Phrase = {
   progress: number;
 };
 type Pose = NonNullable<ReturnType<typeof wordPose>>;
+
+// All layers of the same glyph use this surface. Reconstruct from UVs so
+// pausing, seeking and turning the effect off never leave a distorted glyph.
+export function jellySurface() {
+  const geometry = new T.PlaneGeometry(1, 1, 10, 12);
+  const vertices = geometry.getAttribute('position') as T.BufferAttribute;
+  const uv = geometry.getAttribute('uv');
+  vertices.setUsage(T.DynamicDrawUsage);
+  let bent = false;
+  function wobble(age: number, part: number, amount: number, aspect: number) {
+    if (!amount && !bent) return;
+    bent = !!amount;
+    // Weight shifts first at the foot. The crown lags and sways farther.
+    const phase = age * 0.0116 + 0.19 * sin(age * 0.005) - part * 1.52;
+    const side = amount * Math.min(1.24, aspect);
+    const squash = amount * (0.087 * sin(phase - 0.48) + 0.026 * sin(2 * phase - 0.92));
+    for (let row = 0; row <= 12; row++) {
+      const h = 1 - row / 12;
+      const bend = side * (0.009 + h * h * 0.094) * sin(phase - 1.18 * h);
+      const width = 1 + squash * (0.52 + 2.8 * h * (1 - h));
+      const y = (h - 0.19) / (1 + squash) - 0.31;
+      for (let col = 0; col <= 10; col++) {
+        const j = row * 11 + col,
+          x = uv.getX(j) - 0.5;
+        vertices.setXY(j, x * width + bend, y + x * x * squash * (0.6 - h));
+      }
+    }
+    vertices.needsUpdate = true;
+  }
+  return { geometry, wobble };
+}
 
 // Sweep one continuous highlight through the actual glyph alpha masks.
 function glaze(material: T.MeshBasicMaterial) {
@@ -55,6 +87,7 @@ export function solos(
   kit: ReturnType<typeof confectionery>,
   colors: string[],
   index: number,
+  flat: T.PlaneGeometry,
 ) {
   const acts: Phrase[] = [];
   const links = letters.map((g, k) => {
@@ -119,7 +152,7 @@ export function solos(
       const texture = new T.CanvasTexture(stamp.image);
       texture.colorSpace = T.SRGBColorSpace;
       const face = new T.Mesh(
-        letters[0].mesh.geometry,
+        flat,
         new T.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, depthTest: false }),
       );
       face.visible = false;
@@ -142,16 +175,15 @@ export function solos(
     ? [0, 1].map((k) => make(group, 'hoop', k ? '#fffef4' : colors[7], 133 + k))
     : [];
   const bits = [...stars, ...rays, ...orbit];
-  const camera = { x: 0, y: 0, zoom: 0, yaw: 0, pitch: 0, roll: 0, light: 0 };
+  let light = 0;
   function animate(ms: number, amount: number, alpha: number) {
     for (const m of bits) m.visible = false;
-    camera.x = camera.y = camera.zoom = camera.yaw = camera.pitch = camera.roll = camera.light = 0;
     let best: Phrase | undefined,
       total = 0;
     for (const a of acts) {
       const age = ms - a.start,
         span = a.end - a.start;
-      const { held, repeat, key } = a.mark;
+      const { held, repeat } = a.mark;
       a.progress = clamp(age / Math.max(120, span));
       const end = held ? span : repeat ? Math.min(435, span) : Math.min(608, Math.max(245, span));
       a.power =
@@ -160,15 +192,7 @@ export function solos(
         (1 - ease((age - end + 48) / (held ? 282 : repeat ? 214 : 304)));
       if (!a.power) continue;
       if (!best || a.power > best.power) best = a;
-      const p = a.progress,
-        w = a.power;
-      total += w;
-      camera.x += a.x * w * (repeat ? 0.16 : 0.21);
-      camera.y += a.y * w * 0.28;
-      camera.zoom += w * (held ? 86 : key ? 145 : 64);
-      camera.roll += w * (repeat ? (repeat.beat % 2 ? -0.052 : 0.052) : 0.056 * sin(p * PI));
-      camera.pitch += w * (repeat ? 0.087 * sin(p * PI) : held ? 0.103 * sin(p * PI) : -0.04);
-      camera.yaw += w * (held ? 0.17 * cos(p * PI) : key ? 0.105 * (index % 2 ? 1 : -1) : 0);
+      total += a.power;
     }
     for (const { a, face, ratio } of banners) {
       const t = clamp((ms - a.lastGlyph - 65) / 780);
@@ -181,14 +205,7 @@ export function solos(
       face.rotation.z = direction * 0.156;
       face.material.opacity = 0.64 * alpha * clamp(a.power) * ease(t * 4) * (1 - ease((t - 0.51) / 0.49));
     }
-    const limit = 1 / Math.max(1, total);
-    camera.x *= limit;
-    camera.y *= limit;
-    camera.zoom *= limit;
-    camera.pitch *= limit;
-    camera.roll *= limit;
-    camera.yaw *= limit;
-    camera.light = clamp(total);
+    light = clamp(total);
     if (!best || alpha <= 0.001) return;
     const a = best,
       m = a.mark,
@@ -259,7 +276,7 @@ export function solos(
       });
     }
   }
-  function pose(k: number, g: Letter, v: Pose) {
+  function pose(k: number, g: Letter, v: Pose, ms: number, jelly: number) {
     const link = links[k];
     if (!link) return;
     const { act: a, shine } = link;
@@ -267,6 +284,7 @@ export function solos(
     const power = a.power,
       p = a.progress;
     const part = (g.x - a.x) / a.span;
+    g.jelly?.wobble(ms - a.start, part, jelly * clamp(power), v.h / Math.max(1, v.w));
     const wave = sin(PI * (2 * p - part * 0.91));
     const lift = held ? 0.095 * wave : repeat ? 0.175 * sin(PI * p) : 0.067;
     const scale = power * (key ? 0.096 : held ? 0.064 : 0.074);
@@ -300,7 +318,12 @@ export function solos(
   }
   return {
     animate,
-    camera,
+    get light() {
+      return light;
+    },
+    focus(ms: number) {
+      return soloFocus(acts, ms, index);
+    },
     pose,
     echo,
     dispose() {

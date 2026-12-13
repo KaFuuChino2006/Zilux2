@@ -1,3 +1,5 @@
+import {effectPreview} from './effectPreview';
+import {installSettingsSections} from './settingsSections';
 /**
  * 「AM 样式」设置面板：抬升节奏、排版、滚动、背景与封面、开关。
  *
@@ -73,36 +75,26 @@ export function openAmSettingsSheet(): void {
   let draft: AmSettings = amSettings();
   let disposed = false;
 
-  const doc = buildPreviewDoc();
+  let doc = buildPreviewDoc();
+  const timeline=effectPreview({...doc,title:'AM',album:'',artist:'',lyricOffsetMs:0,durationMs:CYCLE_MS},'advance');
   const stage = new AmStage();
-  stage.activate();
+  stage.root.inert=true;stage.activate();
   const stageHost = h('div', { class: 'am-set-scale' }, stage.root);
   const frame = h('div', { class: 'am-set-frame' }, stageHost);
 
   const paintScale = (): void => {
     const width = frame.clientWidth || 640;
-    stageHost.style.setProperty('--am-preview-scale', String(width / STAGE_W));
+    stageHost.style.setProperty('--am-preview-scale', String(Math.min(width/STAGE_W,(frame.clientHeight||360)/900)));
   };
   const scaleObserver = new ResizeObserver(paintScale);
   scaleObserver.observe(frame);
   paintScale();
 
-  const started = performance.now();
+  let applied:AmSettings|undefined;
   const paintStage = (): void => {
-    // 预览用草稿值，不写 localStorage；节奏/排版/背景全部走真实 AmStage。
-    stage.setSettings(draft);
-    const elapsed = (performance.now() - started) % CYCLE_MS;
-    stage.update(doc, elapsed, CYCLE_MS, true, playerState().track ?? null, 0);
+    if(applied!==draft){stage.setSettings(draft);applied=draft}
+    stage.update(doc,timeline.position+timeline.song.lyricOffsetMs,timeline.song.durationMs,timeline.playing,playerState().track??null,timeline.song.lyricOffsetMs);
   };
-  paintStage();
-
-  let timer = 0;
-  const tick = (): void => {
-    paintStage();
-    timer = window.setTimeout(tick, 240);
-  };
-  timer = window.setTimeout(tick, 240);
-
   const inputs = new Map<RangeKey, HTMLInputElement>();
   const values = new Map<RangeKey, HTMLElement>();
 
@@ -241,7 +233,7 @@ export function openAmSettingsSheet(): void {
   const close = (): void => {
     if (disposed) return;
     disposed = true;
-    window.clearTimeout(timer);
+    timeline.dispose();
     scaleObserver.disconnect();
     document.removeEventListener('keydown', key, true);
     stage.dispose();
@@ -265,7 +257,7 @@ export function openAmSettingsSheet(): void {
       const node = values.get(meta.key);
       if (node) node.textContent = formatValue(meta.key, draft[meta.key], meta.unit);
     }
-    root.querySelectorAll<HTMLElement>('.ts-seg').forEach((seg) => {
+    groups.querySelectorAll<HTMLElement>('.ts-seg[data-setting]').forEach((seg) => {
       const key = seg.dataset.setting;
       const current = key === 'showTrans' || key === 'showDots' || key === 'hotGold' || key === 'duetMode' ? draft[key as keyof AmSettings] : null;
       seg.querySelectorAll<HTMLButtonElement>('.ts-seg-btn').forEach((btn) => {
@@ -302,8 +294,12 @@ export function openAmSettingsSheet(): void {
   root.onpointerdown = (e) => {
     if (e.target === root) close();
   };
+  installSettingsSections(groups,[{"id":"part0","label":"节奏","titles":["抬升节奏","滚动"]},{"id":"part1","label":"排版","titles":["排版","歌词细节"]},{"id":"part2","label":"背景","titles":["背景与封面"]},{"id":"part3","label":"显示","titles":["显示"]}]);
   document.body.append(root);
   opened = root;
+  timeline.mount(root,song=>{
+    doc={kind:'yrc',trackKey:song.trackKey,lines:song.lines.map(line=>({...line,words:[...line.words]}))};
+  },paintStage);
   document.addEventListener('keydown', key, true);
   exit.focus();
 }

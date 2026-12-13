@@ -1,3 +1,5 @@
+import {effectPreview} from './effectPreview';
+import {installSettingsSections} from './settingsSections';
 /**
  * 「时之狭间」设置面板。
  *
@@ -96,15 +98,15 @@ export function openShijianSettingsSheet(): void {
   const presetButtons: HTMLButtonElement[] = [];
   const groupsHost = h('div', { class: 'ts-groups' });
 
-  const previewStarted = performance.now();
+  const timeline=effectPreview(PREVIEW_SONG);
   const previewRoot = h('div', { class: 'ts-preview-stage shijian-preview-stage' });
   const previewStage = createShijianStage({
     preview: {
       settings: () => draft,
-      clock: (now) => (now - previewStarted) % PREVIEW_CYCLE_MS,
+      clock: () => timeline.position,
     },
   });
-  previewStage.setSong(PREVIEW_SONG);
+
   previewRoot.append(previewStage.root);
 
   const updatePresetState = (): void => {
@@ -191,6 +193,7 @@ export function openShijianSettingsSheet(): void {
       for (const key of rest) box.append(rangeRow(key));
       groupsHost.append(box);
     }
+    installSettingsSections(groupsHost,[{"id":"part0","label":"钟盘","titles":["钟盘"]},{"id":"part1","label":"运镜","titles":["运镜"]},{"id":"part2","label":"歌词","titles":["歌词"]}]);
     updatePresetState();
   };
 
@@ -228,7 +231,7 @@ export function openShijianSettingsSheet(): void {
     if (disposed) return;
     disposed = true;
     document.removeEventListener('keydown', key, true);
-    previewStage.dispose();
+    timeline.dispose();previewStage.dispose();
     root.remove();
     opened = null;
     previousFocus?.focus();
@@ -271,9 +274,10 @@ export function openShijianSettingsSheet(): void {
   root.onpointerdown = (e) => {
     if (e.target === root) close();
   };
+  installSettingsSections(groupsHost,[{"id":"part0","label":"钟盘","titles":["钟盘"]},{"id":"part1","label":"运镜","titles":["运镜"]},{"id":"part2","label":"歌词","titles":["歌词"]}]);
   document.body.append(root);
   opened = root;
-  previewStage.activate();
+  timeline.mount(root,song=>previewStage.setSong(song));previewStage.activate();
   document.addEventListener('keydown', key, true);
   exit.focus();
 }

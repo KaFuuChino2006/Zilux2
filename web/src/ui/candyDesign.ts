@@ -1,6 +1,6 @@
 import { floatLayouts, firstFloat, LIFT } from './candyFloat';
 import { editionNames, firstEdition, affinity, cycleEdition } from './candyEdition';
-import { deck } from './candyRoute';
+import { deck, rotationPool } from './candyRoute';
 export const layouts = [
   '自动排版',
   '斜切晨光',
@@ -39,7 +39,21 @@ export function designs(
   seed: number,
   choice: number,
   path: readonly { route: number; float: boolean }[] = [],
+  selected: readonly number[] = [],
 ) {
+  if (selected.length > 1) {
+    const pick = rotationPool(
+      selected.flatMap((id) =>
+        id === cycleEdition
+          ? editionNames.map((_, i) => firstEdition + i)
+          : id === cycleFloat
+            ? floatLayouts.map((_, i) => firstFloat + i)
+            : [id > cycleEdition ? firstFloat + id - cycleEdition - 1 : id - 1],
+      ),
+      seed ^ 0x73de,
+    );
+    return lines.map(() => pick());
+  }
   // Keep the saved theatre cycle at 41. Individual settings are one-based,
   // but the internal compositions run consecutively from 0.
   if (choice === cycleFloat) {

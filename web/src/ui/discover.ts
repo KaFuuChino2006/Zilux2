@@ -21,6 +21,7 @@ import {
   fetchPlaylists,
   fetchPodcasts,
   fetchRadio,
+  fetchRecommendedPlaylists,
   fmtCount,
   isLoginRequired,
   isUnsupported,
@@ -454,6 +455,7 @@ export class DiscoverView {
     );
 
     const items: DiscoverPlaylist[] = [];
+    let sodaItems: DiscoverPlaylist[] = [];
     if (this.source === 'qq') {
       const data = await fetchPlaylists('qq', '全部', this.playlistOrder);
       items.push(...data.playlists);
@@ -461,24 +463,34 @@ export class DiscoverView {
       const data = await fetchPlaylists('netease', this.playlistCat, this.playlistOrder);
       items.push(...data.playlists);
     } else {
-      // 「全部」= 网易云当前分类 + QQ 的「全部」分类；单源失败不影响另一源。
-      const [netease, qq] = await Promise.all([
+      // 「全部」= 网易云当前分类 + QQ 的「全部」分类 + 汽水推荐歌单；单源失败不影响其他源。
+      const [netease, qq, soda] = await Promise.all([
         fetchPlaylists('netease', this.playlistCat, this.playlistOrder).catch(() => null),
         fetchPlaylists('qq', '全部', this.playlistOrder).catch(() => null),
+        fetchRecommendedPlaylists('soda', 0, 12).catch(() => null),
       ]);
       if (netease) items.push(...netease.playlists);
       if (qq) items.push(...qq.playlists);
-      if (!netease && !qq) throw new Error('歌单广场加载失败');
+      sodaItems = soda?.playlists ?? [];
+      if (!netease && !qq && sodaItems.length === 0) throw new Error('歌单广场加载失败');
     }
 
-    if (items.length === 0) {
-      wrap.append(this.emptyBox('这个分类下暂时没有歌单', '换一个分类或切到「全部」看看'));
-      return wrap;
+    if (items.length > 0) {
+      const lane = h('div', { class: 'disc-lane' });
+      enableWheelScroll(lane);
+      for (const item of items) lane.append(this.playlistCard(item));
+      wrap.append(lane);
     }
-    const lane = h('div', { class: 'disc-lane' });
-    enableWheelScroll(lane);
-    for (const item of items) lane.append(this.playlistCard(item));
-    wrap.append(lane);
+    if (sodaItems.length > 0) {
+      wrap.append(h('div', { class: 'disc-subtitle', text: '汽水推荐歌单' }));
+      const lane = h('div', { class: 'disc-lane' });
+      enableWheelScroll(lane);
+      for (const item of sodaItems) lane.append(this.playlistCard(item));
+      wrap.append(lane);
+    }
+    if (items.length === 0 && sodaItems.length === 0) {
+      wrap.append(this.emptyBox('这个分类下暂时没有歌单', '换一个分类或切到「全部」看看'));
+    }
     return wrap;
   }
 

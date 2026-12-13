@@ -1,22 +1,24 @@
+import { guides, wordGuide, type GuideAnchor } from './candyGuide';
 import { firstFloat, buoyancy } from './candyFloat';
 import { theatre } from './candyTheatre';
 import { firstEdition } from './candyEdition';
-import { solos } from './candySolo';
+import { jellySurface, solos } from './candySolo';
 import { BACK, FALL, HELIX, PRISM, flightProgress } from './candyDepth';
 import { candyTunnel } from './candyTunnel';
 import * as T from 'three';
 import type { LumiereSongInput } from './lumiere';
 import type { CandyOptions } from './candySettings';
 
-import { glide, reel, clamp, ease, choreography, vocalFocus, type Anchor } from './candyScore';
+import { glide, reel, clamp, ease, choreography, vocalFocus } from './candyScore';
 import { wordPose } from './candyMotion';
 import { layer, cream } from './candyArt';
 import { layout } from './candyLayout';
 import { paletteFor } from './candyPalette';
-import { confectionery, sculpt } from './candyJewels';
+import { confectionery, sculpt, guidingStar } from './candyJewels';
 import { candySky } from './candySky';
 import {
   itinerary,
+  rotationPool,
   followThrough,
   lens,
   stop,
@@ -41,7 +43,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
   const camera = new T.PerspectiveCamera(46, 1, 10, 34000);
   const plane = new T.PlaneGeometry();
 
-  const tunnel = candyTunnel(scene);
+  let tunnel: ReturnType<typeof candyTunnel> | undefined;
   const kit = confectionery(),
     sky = candySky(scene, plane);
   let path: Path = [],
@@ -51,6 +53,9 @@ export function candyWorld(canvas: HTMLCanvasElement) {
     expressive = true,
     lastDepth = -1,
     lastRoute = -1,
+    lastPool = '',
+    motionStyles: number[] = [],
+    guideStyles: number[] = [],
     lastLayout = -1,
     lastReveal = -1,
     modes: number[] = [];
@@ -101,9 +106,11 @@ export function candyWorld(canvas: HTMLCanvasElement) {
     );
     const letters = glyphs.map((g, k) => {
       const mesh = print(g.image, 200 + k * 0.001);
+      const jelly = g.mark.held && expressive ? jellySurface() : undefined;
+      if (jelly) mesh.geometry = jelly.geometry;
       // Reuse the mask for a second, physically offset edge under each letter.
       const shell = new T.Mesh(
-        plane,
+        mesh.geometry,
         new T.MeshBasicMaterial({
           map: mesh.material.map,
           color: colors[5],
@@ -113,29 +120,37 @@ export function candyWorld(canvas: HTMLCanvasElement) {
         }),
       );
       group.add(shell);
-      return { ...g, mesh, shell };
+      return { ...g, mesh, shell, jelly };
     });
     const stage =
       !floating && modes[i] >= firstEdition ? theatre(modes[i], letters, width, em, colors, print, group, kit) : null;
     const sub = line.translation?.trim() ? subtitle(line.translation.trim(), width, colors[8]) : null;
     const caption = sub ? print(sub.image, 280) : null;
 
-    const anchors: (Anchor & { span: number; featured: boolean })[] = [];
+    const anchors: GuideAnchor[] = [];
     for (let j = 0; j < letters.length; ) {
       const first = letters[j];
       let n = j,
         x = 0,
         y = 0,
+        depth = 0,
+        angle = 0,
         end = first.end;
       while (n < letters.length && letters[n].onset === first.onset && letters[n].row === first.row) {
         x += letters[n].x;
         y += letters[n].y;
+        depth += letters[n].depth;
+        angle += letters[n].rot;
         end = Math.max(end, letters[n].end);
         n++;
       }
       anchors.push({
+        row: first.row,
+        depth: depth / (n - j),
+        angle: angle / (n - j),
+        held: first.mark.held,
         featured: first.mark.key || first.mark.held || !!first.mark.repeat,
-        span: letters[n - 1].x - first.x + em,
+        span: Math.abs(letters[n - 1].x - first.x) + (letters[n - 1].advance + first.advance) * 0.5,
         x: x / (n - j),
         y: y / (n - j),
         onset: first.onset,
@@ -143,8 +158,10 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       });
       j = n;
     }
+    const guide = wordGuide(anchors, width, em, guideStyles[i], path[i].dir);
+    const star = guidingStar(kit, group, guide, colors, em);
     const lastInk = letters.reduce((latest, g) => Math.max(latest, g.time), line.timeMs);
-    const solo = solos(letters, em, group, kit, colors, i);
+    const solo = solos(letters, em, group, kit, colors, i, plane);
     const contour = !floating && !stage && i % 3 !== 2 && width > 820 ? outline(line.text) : null;
     const echo = contour ? print(contour.image, -144) : null;
     // Fine lines are drawn behind the glazed lettering.
@@ -191,7 +208,8 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       }),
     );
     return {
-      solo: solo.camera,
+      solo,
+      guide,
       first: anchors[0],
       last: anchors.at(-1),
       focus(ms: number) {
@@ -203,7 +221,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
 
         const outgoing = pos.route;
         const phase = position - i;
-        lane.visible = !!motion && !pos.deep && phase > 0.04 && phase < 0.96;
+        lane.visible = !!motion && !pos.deep && !pos.drop && phase > 0.04 && phase < 0.96;
         if (lane.visible) {
           const to = stop(path, i + 1, width, spacing, 0);
           lane.position.set((pos.x + to.x) * 0.5, (pos.y + to.y) * 0.5, (pos.z + to.z) * 0.5);
@@ -259,6 +277,8 @@ export function candyWorld(canvas: HTMLCanvasElement) {
         const performance = (opts.expression ?? 1) * motion * ease(1 - Math.abs(phase) * 1.98);
         solo.animate(ms, group.visible ? performance : 0, opacity * (1 - launch));
         if (!group.visible) return;
+        const starAmount = motion * clamp(opts.follow) * clamp(opts.guidance ?? 1) * (opts.guideStar ?? 0.8);
+        star.update(ms, starAmount * ease(1 - Math.abs(phase) * 1.86) * opacity * (1 - launch));
         const response = (opts.response ?? 1) * motion;
         let fx = 0,
           fy = 0,
@@ -325,7 +345,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
           fx /= weight;
           fy /= weight;
         }
-        const hit = Math.min(1, weight * 2 + solo.camera.light * 0.38) * response;
+        const hit = Math.min(1, weight * 2 + solo.light * 0.38) * response;
         jewels.decorate(
           motion ? enter : 1,
           motion ? detail : 1,
@@ -350,13 +370,14 @@ export function candyWorld(canvas: HTMLCanvasElement) {
           }
           field.mesh.material.uniforms.alpha.value *= opacity * (1 - launch);
         }
-        const style = opts.style ? opts.style - 1 : [0, 3, 2, 6, 7, 1, 5, 4, 10, 9, 11, 8][i % 12];
+        const selectedStyle = motionStyles[i] || opts.style;
+        const style = selectedStyle ? selectedStyle - 1 : [0, 3, 2, 6, 7, 1, 5, 4, 10, 9, 11, 8][i % 12];
         letters.forEach((g, k) => {
           const u = k / Math.max(1, letters.length - 1);
           const variant =
-            g.letter && !opts.style
+            g.letter && !selectedStyle
               ? 12
-              : opts.style || !expressive
+              : selectedStyle || !expressive
                 ? style
                 : g.mark.repeat
                   ? 9
@@ -381,7 +402,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
             solo.echo(k, g, 0);
             return;
           }
-          solo.pose(k, g, pose);
+          solo.pose(k, g, pose, ms, opts.jelly ?? 1);
           const air = levity * (floating ? 1 : 0.43);
           const angle = seconds * 1.36 + i * 0.886 + g.word * 1.44 + g.row;
           const depth = g.depth * motion + air * 57 * cos(angle * 0.72);
@@ -450,8 +471,12 @@ export function candyWorld(canvas: HTMLCanvasElement) {
         for (const wave of accents) for (const mark of wave) mark.dispose();
         stage?.dispose();
         solo.dispose();
+        star.dispose();
         jewels.dispose();
-        letters.forEach((g) => g.shell.material.dispose());
+        letters.forEach((g) => {
+          g.jelly?.geometry.dispose();
+          g.shell.material.dispose();
+        });
         owned.forEach(release);
         streaks.forEach((f) => f.dispose());
         scene.remove(group, lane);
@@ -485,7 +510,18 @@ export function candyWorld(canvas: HTMLCanvasElement) {
     reduced = false,
     cover: CoverColors | null = null,
   ) {
+    const pool = [
+      opts.guideIds,
+      opts.dropEnabled,
+      opts.dropHeight,
+      opts.deepEnabled,
+      opts.routeIds,
+      opts.layoutIds,
+      opts.styleIds,
+      opts.paletteIds,
+    ].join('|');
     if (
+      pool !== lastPool ||
       song !== currentSong ||
       lastCover !== cover ||
       lastKeywords !== (opts.keywords ?? '') ||
@@ -498,6 +534,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       opts.splitChance !== lastChance ||
       opts.maxParts !== lastParts
     ) {
+      lastPool = pool;
       lastChance = opts.splitChance;
       lastParts = opts.maxParts;
       lastPalette = opts.palette;
@@ -512,9 +549,26 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       lastKeywords = opts.keywords ?? '';
       expressive = (opts.expression ?? 1) > 0;
       lastDepth = opts.depth;
-      path = itinerary(lines, seed, lastRoute, lastDepth);
-      modes = designs(lines, seed, lastLayout, path);
-      tones = path.map((_, i) => paletteFor(i, lastPalette, cover, seed));
+      path = itinerary(
+        lines,
+        seed,
+        lastRoute,
+        lastDepth,
+        opts.deepEnabled,
+        opts.routeIds,
+        opts.dropEnabled,
+        opts.dropHeight,
+      );
+      modes = designs(lines, seed, lastLayout, path, opts.layoutIds);
+      const stylePick = rotationPool(opts.styleIds ?? [], seed ^ 0x42fe),
+        palettePick = rotationPool(opts.paletteIds ?? [], seed ^ 0x7eba);
+      motionStyles = lines.map(() => stylePick());
+      const guidePick = rotationPool(
+        opts.guideIds?.length ? opts.guideIds : guides.slice(1).map((_, i) => i + 1),
+        seed ^ 0x758f,
+      );
+      guideStyles = lines.map(() => guidePick());
+      tones = path.map((_, i) => paletteFor(i, opts.paletteIds?.length ? palettePick() : lastPalette, cover, seed));
     }
 
     const { position: progress, active, settling } = glide(lines, ms, opts.travel, path, opts.flightSpeed);
@@ -534,7 +588,10 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       p.swivel += float * 0.094 * cos(sec * 0.62);
       p.tilt += float * 0.064 * sin(sec * 0.72);
     }
-    const shot = { x: 0, y: 0, zoom: 0, yaw: 0, pitch: 0, roll: 0, light: 0 };
+    const shot = { x: 0, y: 0, zoom: 0, yaw: 0, pitch: 0, roll: 0 };
+    const guidance = motion * (opts.guidance ?? 1);
+    let quietDrift = 0;
+    let light = 0;
     let fx = 0,
       fy = 0,
       sustain = 0;
@@ -553,14 +610,42 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       board.update(ms, opts, pulse, motion, position);
       const f = board.focus(ms + 30);
       const w = ease(1 - Math.abs(j - position));
-      for (const key of Object.keys(shot) as (keyof typeof shot)[]) shot[key] += w * board.solo[key];
-      fx += w * f.x;
-      fy += w * f.y;
-      sustain += w * f.sustain;
+      light += w * board.solo.light;
+      // Crossfade in the same space as the main camera, independent of
+      // whether the board's lettering is already visible.
+      const amount = motion * (opts.expression ?? 1) * w;
+      let tracking = w;
+      // Fade out the ambient sway as the words take over. During a large
+      // transition the route has priority over the outgoing lyric.
+      const guideWeight = opts.follow && guidance ? w * w * guidance * p.free : 0;
+      const guide = guideWeight ? board.guide.frame(ms) : null;
+      const blend = guide ? clamp(guideWeight * guide.strength) : 0;
+      quietDrift += blend * clamp(opts.follow);
+      let featured = 0;
+      if (amount && opts.follow) {
+        const focus = board.solo.focus(ms);
+        featured = clamp(amount * focus.strength);
+        for (const key of Object.keys(shot) as (keyof typeof shot)[])
+          shot[key] += amount * focus[key] * (1 - 0.24 * blend);
+        // The normal vocal follow already pulls towards this word.
+        tracking *= 1 - 0.22 * amount * focus.strength;
+      }
+      if (guide) {
+        const weight = guideWeight * (1 - 0.23 * featured);
+        shot.x += weight * guide.x;
+        shot.y += weight * guide.y;
+        shot.zoom += weight * guide.zoom * (1 - 0.33 * featured);
+        shot.roll += weight * guide.roll;
+        shot.yaw += weight * guide.yaw;
+        shot.pitch += weight * guide.pitch;
+        tracking *= 1 - blend;
+      }
+      fx += tracking * f.x;
+      fy += tracking * f.y;
+      sustain += tracking * f.sustain;
     }
     const follow = motion * (opts.follow ?? 1) * (1 - 0.24 * float);
-    // The lens follows a softened vocal centroid. Audio amplitude is kept
-    // off the camera to prevent tiny bass-driven cuts in the trajectory.
+    // MATCH hands off between the two word positions in the transition.
     let wordX = 0,
       wordY = 0;
     if (p.focus) {
@@ -571,8 +656,9 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       wordX = ((a?.x ?? 0) * (1 - handoff) + (b?.x ?? 0) * handoff) * p.focus * 0.85 * follow;
       wordY = ((a?.y ?? 0) * (1 - handoff) + (b?.y ?? 0) * handoff) * p.focus * 0.85 * follow;
     }
-    const dx = shot.x * follow + wordX + p.free * (width * 0.014 * sin(sec * 0.89) + follow * 0.237 * fx);
-    const dy = shot.y * follow + wordY + p.free * (15 * sin(sec * 0.73) + follow * 0.32 * fy);
+    const drift = 1 - 0.91 * clamp(quietDrift);
+    const dx = shot.x * follow + wordX + p.free * (drift * width * 0.014 * sin(sec * 0.89) + follow * 0.237 * fx);
+    const dy = shot.y * follow + wordY + p.free * (drift * 15 * sin(sec * 0.73) + follow * 0.32 * fy);
     const roll = p.roll + shot.roll * bank * follow;
     target.set(p.x + dx * cos(roll) - dy * sin(roll), p.y + dy * cos(roll) + dx * sin(roll), p.z);
     const layoutMargin = modes[Math.round(position)] >= firstEdition ? 1 : 0;
@@ -580,10 +666,12 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       1292 +
       layoutMargin * 57 * ease(1 - 2 * Math.abs(position - Math.round(position))) +
       opts.pull *
-        (motion * (37 * cos(sec * 0.91) + 24 * sin(sec * 0.61) + p.pull * (0.59 + 0.31 * opts.spacing)) -
+        (motion * (drift * (37 * cos(sec * 0.91) + 24 * sin(sec * 0.61)) + p.pull * (0.59 + 0.31 * opts.spacing)) -
           follow * (73 * sustain + shot.zoom));
-    const swivel = shot.yaw * follow + p.swivel + p.free * (0.142 * sin(sec * 0.83) + ((follow * fx) / width) * 0.16);
-    const tilt = shot.pitch * follow + p.tilt + p.free * (motion * 0.105 * cos(sec * 0.84) + follow * fy * 0.00013);
+    const swivel =
+      shot.yaw * follow + p.swivel + p.free * (drift * 0.142 * sin(sec * 0.83) + ((follow * fx) / width) * 0.16);
+    const tilt =
+      shot.pitch * follow + p.tilt + p.free * (drift * motion * 0.105 * cos(sec * 0.84) + follow * fy * 0.00013);
     forward.set(swivel * cos(roll) - tilt * sin(roll), swivel * sin(roll) + tilt * cos(roll), 1).normalize();
     // Ease into the close-up limit instead of clipping the dolly velocity.
     const softDistance = distance >= 1068 ? distance : 988 + 80 * Math.exp((distance - 1068) / 80);
@@ -598,8 +686,8 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       camera.updateProjectionMatrix();
     }
     const idx = Math.floor(position);
-    if (motion && path[idx].deep)
-      tunnel.frame(
+    if (motion && (path[idx].deep || path[idx].drop))
+      (tunnel ??= candyTunnel(scene)).frame(
         path[idx],
         path[idx + 1],
         position - idx,
@@ -610,7 +698,10 @@ export function candyWorld(canvas: HTMLCanvasElement) {
         pulse,
         width,
       );
-    else tunnel.hide();
+    else if (tunnel && opts.deepEnabled === false && opts.dropEnabled === false) {
+      tunnel.dispose();
+      tunnel = undefined;
+    } else tunnel?.hide();
     sky.update(
       tones[idx],
       tones[idx + 1],
@@ -619,7 +710,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       camera.aspect,
       target.x / width,
       target.y / 1000,
-      pulse * 0.35 + sustain * follow + shot.light * 0.64,
+      pulse * 0.35 + sustain * follow + light * 0.64,
     );
     renderer.render(scene, camera);
   }
@@ -629,7 +720,7 @@ export function candyWorld(canvas: HTMLCanvasElement) {
     clear,
     dispose() {
       clear();
-      tunnel.dispose();
+      tunnel?.dispose();
       kit.dispose();
       sky.dispose();
       plane.dispose();

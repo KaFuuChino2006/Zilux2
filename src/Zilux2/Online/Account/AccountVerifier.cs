@@ -46,7 +46,36 @@ internal static class AccountVerifier
             return CheckKugouAsync(cookies, cancellationToken);
         }
 
+        if (string.Equals(source, AccountSources.Soda, StringComparison.OrdinalIgnoreCase))
+        {
+            return CheckSodaAsync(cancellationToken);
+        }
+
         return CheckNeteaseAsync(cookies, cancellationToken);
+    }
+
+    /// <summary>
+    /// 汽水：<c>/luna/pc/me</c> 同时受 bdms 签名与网络影响，拿不到结果只算 unknown，
+    /// 不能当成过期把账号删掉（真正的登录态在 SodaSession 里）。
+    /// </summary>
+    private static async Task<AccountSessionCheck> CheckSodaAsync(CancellationToken cancellationToken)
+    {
+        if (!Zilux2.Online.Soda.SodaSession.IsLoggedIn)
+        {
+            return AccountSessionCheck.Expired("本地缺少 cookie");
+        }
+
+        try
+        {
+            var profile = await Zilux2.Online.Soda.SodaLogin.ProfileAsync(cancellationToken).ConfigureAwait(false);
+            return profile is null
+                ? AccountSessionCheck.Unknown("汽水 /luna/pc/me 没有返回用户信息")
+                : AccountSessionCheck.Valid();
+        }
+        catch (Exception exception)
+        {
+            return AccountSessionCheck.Unknown(OnlineHttp.Describe(exception));
+        }
     }
 
     private static async Task<AccountSessionCheck> CheckKugouAsync(

@@ -1,3 +1,4 @@
+import { dropScenery } from './candyDrop';
 import * as T from 'three';
 import { BACK, FALL, HALO, HELIX, PRISM, VALLEY, centre } from './candyDepth';
 import { clamp, ease } from './candyScore';
@@ -91,9 +92,10 @@ export function candyTunnel(scene: T.Scene) {
     };
   }
   const gate = batch(new T.TorusGeometry(1, 0.068, 12, 72), 28);
-  const crown = batch(prism(), 12);
+  const crown = batch(prism(), 14);
   const pearl = batch(new T.SphereGeometry(1, 14, 10), 196);
   const baton = batch(new T.CapsuleGeometry(0.5, 1, 4, 10), 110);
+  const stripe = batch(new T.CapsuleGeometry(0.5, 1, 4, 10), 32, glaze);
   const sides = 14,
     segments = 112;
   const rails = Array.from({ length: 6 }, () => {
@@ -121,7 +123,7 @@ export function candyTunnel(scene: T.Scene) {
     pulse: number,
     width: number,
   ) {
-    root.visible = key.deep && t > 0.055 && t < 0.97;
+    root.visible = (key.deep || key.drop) && t > 0.055 && t < 0.97;
     if (!root.visible) return;
     const { route: id, dir } = key;
     const dz = (next.z - key.z) * spacing;
@@ -135,6 +137,28 @@ export function candyTunnel(scene: T.Scene) {
     for (const mesh of meshes) mesh.count = 0;
     const white = '#fffdf6';
     const sugar = [colors[6], to[7], colors[3], to[6], colors[7], white];
+    if (key.drop) {
+      uniforms.alpha.value = ease((t - 0.105) / 0.205) * (1 - ease((t - 0.744) / 0.184));
+      dropScenery(
+        id,
+        dir,
+        (next.x - key.x) * width * spacing,
+        (next.y - key.y) * spacing,
+        dz,
+        width,
+        sugar,
+        sec,
+        pulse,
+        gate,
+        crown,
+        pearl,
+        baton,
+        streak,
+        stripe,
+      );
+      flush();
+      return;
+    }
     const radius = (id === VALLEY ? 985 : id === HELIX ? 811 : 743) * size;
     function at(u: number) {
       const c = centre(id, dir, clamp(u));
@@ -256,6 +280,9 @@ export function candyTunnel(scene: T.Scene) {
         88 + 137 * (1 + cos(j * 4.5)),
       );
     }
+    flush();
+  }
+  function flush() {
     for (const mesh of meshes) {
       mesh.visible = mesh.count > 0;
       mesh.instanceMatrix.needsUpdate = true;

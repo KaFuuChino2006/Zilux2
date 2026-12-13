@@ -1,3 +1,4 @@
+import {effectPreview} from './effectPreview';
 /**
  * 「话语」对话框歌词的设置面板：从快捷设置 → 播放效果 → 效果设置（话语设置…）点开。
  *
@@ -10,7 +11,7 @@ import { installSettingsSections } from './settingsSections';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
 import { createHuayuStage, type HuayuStage } from './huayu';
-import { lyricsLumiereTheme, lyricPreviewSong } from './lyrics';
+import { lyricsLumiereTheme } from './lyrics';
 import {
   DEFAULT_HUAYU_SETTINGS,
   HUAYU_AVATAR_SHAPES,
@@ -20,8 +21,8 @@ import {
   HUAYU_STYLES,
   HUAYU_SHAPES,
   currentHuayuSettings,
-  previewHuayuSettings,
-  restoreHuayuSettings,
+
+
   saveHuayuSettings,
   type HuayuAvatarShape,
   type HuayuBubbleStyle,
@@ -185,28 +186,15 @@ export function openHuayuSettingsSheet(): void {
   const previewLabel = h('div', { class: 'ts-preview-label', text: '实时预览' });
   const previewHint = h('div', {
     class: 'ts-preview-hint',
-    text: '这一格是独立的话语舞台，跟着当前播放进度走：拖动任何一项，气泡、头像、三点都会立刻重画。',
+    text: '可暂停预览或拖动进度，歌曲播放不受影响。',
   });
 
-  const previewSong = lyricPreviewSong() ?? demoPreviewSong();
-  // 预览自带一条循环时间轴：不依赖播放器状态，暂停着也能看完整出入场。
-  const clipStart = Math.max(0, (previewSong.lines[0]?.timeMs ?? 0));
-  const clipEnd = Math.max(clipStart + 8000, previewSong.durationMs || 24000);
-  let clockMs = Math.min(clipEnd - 500, clipStart + 900);
+  const timeline=effectPreview(demoPreviewSong());
+  const previewSong=timeline.song;
   let previewStage: HuayuStage | null = null;
   let previewCover: HTMLDivElement | null = null;
   let previewCoverKey = '';
   let stopCoverWatch: (() => void) | null = null;
-  let previewRaf = 0;
-  let previewLast = 0;
-  const previewLoop = (now: number): void => {
-    if (!previewStage) return;
-    const dt = previewLast > 0 ? Math.min(120, Math.max(0, now - previewLast)) : 16;
-    previewLast = now;
-    clockMs += dt;
-    if (clockMs >= clipEnd) clockMs = clipStart;
-    previewRaf = window.requestAnimationFrame(previewLoop);
-  };
   // 预览里没有整页的 .lyrics-bg，所以「跟随封面」要自己铺一层：直接读当前播放歌曲的封面，
   // 模糊后压一层白纱，和舞台里那层封面底的参数保持一致。舞台自己也画封面，这层只兜住
   // 舞台还没解码好、或者根本没画出封面的时候。
@@ -227,15 +215,17 @@ export function openHuayuSettingsSheet(): void {
     previewCover.style.backgroundImage = `linear-gradient(180deg, rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.82) 55%, rgb(255 255 255 / 0.76)), url("${src}")`;
   };
 
+  let snapshot={...draft};
   const applyDraft = (): void => {
-    previewHuayuSettings({ ...draft });
+    snapshot={...draft};
+
     syncPreviewCover();
   };
 
-  const close = (revert: boolean): void => {
-    if (revert) restoreHuayuSettings();
-    if (previewRaf) window.cancelAnimationFrame(previewRaf);
-    previewRaf = 0;
+  const close = (_revert: boolean): void => {
+    if(!openSheet)return;
+    timeline.dispose();
+
     stopCoverWatch?.();
     stopCoverWatch = null;
     previewCover = null;
@@ -616,15 +606,15 @@ export function openHuayuSettingsSheet(): void {
   renderRows();
   document.body.append(root);
   try {
-    previewStage = createHuayuStage({ clock: () => clockMs });
+    previewStage = createHuayuStage({ clock: () => timeline.position, settings:()=>snapshot });
     previewHost.append(previewStage.root);
     previewStage.setTheme(lyricsLumiereTheme());
-    previewStage.setSong(previewSong);
+
     previewStage.setMode('huayu');
     previewStage.activate();
     syncPreviewCover();
     stopCoverWatch = onPlayer(() => syncPreviewCover());
-    previewRaf = window.requestAnimationFrame(previewLoop);
+
   } catch (err) {
     previewStage = null;
     console.warn('[huayu-settings] preview stage failed', err);
@@ -632,4 +622,5 @@ export function openHuayuSettingsSheet(): void {
   }
   document.addEventListener('keydown', onKey, true);
   openSheet = root;
+  timeline.mount(root,song=>previewStage?.setSong(song));
 }

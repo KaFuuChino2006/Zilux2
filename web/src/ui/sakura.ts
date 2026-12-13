@@ -50,13 +50,14 @@ export const SAKURA_SHAKE_MAX = 4;
 export type SakuraOption = keyof typeof sakuraOptions;
 
 const storageKey = 'zilux2.sakura';
+export const SAKURA_OPTIONS_DEFAULTS = { board: 0, view: 0, hour: 1, fps: 1, shake: 0 };
 function readOptions() {
-  const defaults = { board: 0, view: 0, hour: 1, fps: 1, shake: 0 };
+  const defaults = {...SAKURA_OPTIONS_DEFAULTS};
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
     for (const key of Object.keys(defaults) as SakuraOption[]) {
-      // 标签数组第 0 位是分组名，真实取值是 1..length-1；上限要用 length，别把最后一档（全镇/随机/入夜/跟随屏幕）挡掉。
-      if (Number.isInteger(saved[key]) && saved[key] >= 0 && saved[key] < sakuraOptions[key].length) {
+      // 标签占数组首位，实际选项按 0 起算。
+      if (Number.isInteger(saved[key]) && saved[key] >= 0 && saved[key] < sakuraOptions[key].length-1) {
         defaults[key] = saved[key];
       }
     }
@@ -286,6 +287,18 @@ interface Scene {
   dispose(): void;
 }
 
+interface SakuraDraft {
+  options:typeof settings;
+  camera:SakuraCamera;
+  light:SakuraLight;
+}
+export function saveSakuraDraft(next:SakuraDraft){
+  try{
+    localStorage.setItem(storageKey,JSON.stringify({...readSavedRoot(),...next.options,...next.camera,light:next.light}));
+  }catch{return false}
+  syncSettings();return true;
+}
+
 export class SakuraStage {
   readonly root = document.createElement('div');
   private frame: HTMLIFrameElement | null = null;
@@ -295,7 +308,7 @@ export class SakuraStage {
   private settingsSignature = '';
   private timeout = 0;
 
-  constructor() {
+  constructor(private readonly preview?:()=>SakuraDraft) {
     this.root.className = 'lyrics-stage is-sakura';
     this.root.setAttribute('aria-hidden', 'true');
     // Keep focus, keyboard shortcuts and player controls in the host document.
@@ -376,16 +389,18 @@ export class SakuraStage {
 
   private applySettings(scene: Scene): void {
     // 曲线与时长走单独的签名：改曲线只需要重设参数，不该把这一句的入场动画再播一遍。
-    const shape = sakuraCamera();
-    const lightShape = sakuraLight();
-    const signature = `${settings.fps}|${settings.shake}|${shape.curve.join(',')}|${shape.dur}|${shape.shakeAmp}|${shape.shakeRoll}`
+    const draft=this.preview?.();
+    const shape=draft?.camera??sakuraCamera();
+    const lightShape=draft?.light??sakuraLight();
+    const config=draft?.options??settings;
+    const signature = `${config.fps}|${config.shake}|${shape.curve.join(',')}|${shape.dur}|${shape.shakeAmp}|${shape.shakeRoll}`
       + `|${lightShape.exp}|${lightShape.amb}|${lightShape.glow}|${lightShape.tint}|${lightShape.gain}|${lightShape.reactive}|${lightShape.mode}`;
     if (signature === this.settingsSignature) return;
     try {
       scene.settings?.({
         // 0=60 帧、1=120 帧、2=跟随屏幕刷新率（0 交给场景自己取 refresh）。
-        fps: [60, 120, 0][settings.fps] ?? 120,
-        shake: settings.shake === 0,
+        fps: [60, 120, 0][config.fps] ?? 120,
+        shake: config.shake === 0,
         shakeAmp: shape.shakeAmp,
         shakeRoll: shape.shakeRoll,
         ease: shape.curve,
@@ -408,12 +423,13 @@ export class SakuraStage {
     if (scene.failed) return this.fail();
     syncSettings();
     this.applySettings(scene);
-    if (text !== this.previous || settings !== this.options) {
+    const config=this.preview?.().options??settings;
+    if (text !== this.previous || config !== this.options) {
       const font = lyricFontStack('"SimSun","Songti SC",serif', text, 'sakura');
       try {
-        scene.present(text, font, settings.board, settings.hour, settings.view);
+        scene.present(text, font, config.board, config.hour, config.view);
       } catch { return this.fail(); }
-      this.options = settings;
+      this.options = config;
       this.previous = text;
     }
     if (scene.painted && this.timeout) {

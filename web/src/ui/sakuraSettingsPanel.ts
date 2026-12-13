@@ -1,3 +1,5 @@
+import {effectPreview} from './effectPreview';
+import {installSettingsSections} from './settingsSections';
 /**
  * 「樱川放映局」设置面板。
  *
@@ -5,8 +7,6 @@
  * 曲线用的也是同一块画布画法：横轴是本句演唱进度，纵轴是镜头走的进度，
  * 两个控制点直接用鼠标拖，不留几个写死的档位。
  *
- * 改了就即时生效：草稿通过 setSakuraCamera 写进活设置，正在播的桌面背景也读同一份；
- * 取消则把打开面板时的原始曲线写回去。
  */
 import { h, icon, toast } from './dom';
 import { audioSpectrum, playbackAnalyser, playbackPulse, playbackTempo } from '../core/audioTap';
@@ -19,14 +19,11 @@ import {
   SAKURA_LIGHT_RANGE,
   SAKURA_SHAKE_MAX,
   SakuraStage,
-  onSakuraChange,
+  SAKURA_OPTIONS_DEFAULTS,saveSakuraDraft,
   sakuraCamera,
   sakuraLight,
   sakuraOption,
   sakuraOptions,
-  setSakuraCamera,
-  setSakuraLight,
-  setSakuraOption,
   type SakuraCamera,
   type SakuraCameraCurve,
   type SakuraLight,
@@ -58,12 +55,6 @@ export function openSakuraSettingsSheet(): void {
 
   const apply = (next: SakuraCamera): void => {
     draft = next;
-    setSakuraCamera({
-      curve: next.curve,
-      dur: next.dur,
-      shakeAmp: next.shakeAmp,
-      shakeRoll: next.shakeRoll,
-    });
     paintPresets();
     // 预览里没有歌词页那种每帧循环，改完立刻推一次，肉眼马上能看到晃动与节奏的差别。
     previewStage?.pushSettings();
@@ -263,7 +254,7 @@ export function openSakuraSettingsSheet(): void {
   const lightRows: Array<{ sync: () => void }> = [];
   const applyLight = (patch: Partial<SakuraLight>): void => {
     lightDraft = { ...lightDraft, ...patch };
-    setSakuraLight(patch);
+
     previewStage?.pushSettings();
   };
   const pct = (value: number): string => Math.round(value * 100) + '%';
@@ -418,10 +409,14 @@ export function openSakuraSettingsSheet(): void {
 
   /* ── 实时预览：真的跑一个樱川舞台，四句歌词循环，拖曲线立刻能看见镜头怎么走 ── */
   const previewRoot = h('div', { class: 'ts-preview-stage sakura-preview-stage' });
-  const previewStage = new SakuraStage();
+  let choices={...SAKURA_OPTIONS_DEFAULTS};
+  for(const k of Object.keys(choices) as SakuraOption[])choices[k]=sakuraOption(k);
+  const snapshot=()=>({options:choices,camera:draft,light:lightDraft});
+  const previewStage = new SakuraStage(snapshot);
+  const timeline=effectPreview({title:'樱川放映局',artist:'',album:'',trackKey:'sakura-demo',lyricOffsetMs:0,durationMs:PREVIEW_LINE_MS*PREVIEW_LINES.length,
+    lines:PREVIEW_LINES.map((text,i)=>({text,timeMs:i*PREVIEW_LINE_MS,durationMs:PREVIEW_LINE_MS,translation:'',words:[]}))},'advance');
   previewRoot.append(previewStage.root);
-  let previewIndex = 0;
-  let previewTimer = 0;
+  let previewText='';
   let previewPulse = 0;
   const previewCol = h('div', { class: 'ts-preview-col shijian-preview-col' },
     h('div', { class: 'ts-preview-head' },
@@ -429,43 +424,38 @@ export function openSakuraSettingsSheet(): void {
       h('div', { class: 'shijian-preview-tag', text: '四句循环' })),
     previewRoot,
     presetRow,
-    h('div', { class: 'ts-preview-hint', text: '这里用的是当前版位、景别与时光；改曲线或时长会立刻作用在预览上，也会同步到正在播的歌词。' }));
+    h('div', { class: 'ts-preview-hint', text: '暂停可固定当前歌词，拖动画面环视，双击复位。' }));
 
   const groupsHost = h('div', { class: 'ts-groups' });
 
   /* ── 版位 / 景别 / 时光 / 帧率 / 微晃开关：和快捷面板一样的分段行，搬进面板里 ── */
   const optionPaints: Array<() => void> = [];
   const optionRow = (key: SakuraOption): HTMLElement => {
-    const [title, ...choices] = sakuraOptions[key];
-    const buttons = choices.map((text, index) => {
-      const button = h('button', { class: 'quick-seg-btn', type: 'button', text }) as HTMLButtonElement;
+    const [title, ...labels] = sakuraOptions[key];
+    const buttons = labels.map((text, index) => {
+      const button = h('button', { class: 'ts-seg-btn', type: 'button', text }) as HTMLButtonElement;
       button.addEventListener('pointerdown', event => event.stopPropagation());
       button.addEventListener('click', () => {
-        setSakuraOption(key, index);
+        choices={...choices,[key]:index};
         paint();
         // 版位 / 景别 / 时光改了，预览这一句立刻按新取景重演，不用等下一句。
-        previewStage.update(PREVIEW_LINES[previewIndex]);
+        previewStage.update(previewText);
       });
       return button;
     });
-    const thumb = h('div', { class: 'quick-seg-thumb' });
     const paint = (): void => {
-      const value = sakuraOption(key);
+      const value = choices[key];
       buttons.forEach((button, i) => {
         const selected = value === i;
         button.classList.toggle('is-on', selected);
         button.setAttribute('aria-pressed', String(selected));
       });
-      const active = buttons[value] ?? buttons[0];
-      if (!active) return;
-      thumb.style.width = `${active.offsetWidth}px`;
-      thumb.style.transform = `translateX(${active.offsetLeft}px)`;
     };
     paint();
     optionPaints.push(paint);
     return h('div', { class: 'ts-row' },
       h('div', { class: 'ts-row-head' }, h('span', { class: 'ts-label', text: title })),
-      h('div', { class: 'quick-seg-slider quick-sakura' }, thumb, ...buttons));
+      h('div', { class: 'ts-seg' }, ...buttons));
   };
   const curveCard = h('div', { class: 'ts-curve-card' },
     h('div', { class: 'ts-curve-title', text: '运镜缓动曲线' }),
@@ -512,18 +502,16 @@ export function openSakuraSettingsSheet(): void {
 
   /* ── 壳子 ── */
   const root = h('div', { class: 'sheet text-sheet shijian-sheet', id: 'sakura-settings' });
-  let stopWatch: (() => void) | null = null;
+
   const close = (): void => {
     if (disposed) return;
     disposed = true;
     document.removeEventListener('keydown', key, true);
-    window.clearInterval(previewTimer);
-    previewTimer = 0;
+    timeline.dispose();
     if (previewPulse) window.cancelAnimationFrame(previewPulse);
     previewPulse = 0;
     previewStage.dispose();
-    stopWatch?.();
-    stopWatch = null;
+
     root.remove();
     opened = null;
     previousFocus?.focus();
@@ -532,24 +520,12 @@ export function openSakuraSettingsSheet(): void {
     if (e.key !== 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
-    restore();
+
     close();
-  };
-  const restore = (): void => {
-    setSakuraCamera({
-      curve: initial.curve,
-      dur: initial.dur,
-      shakeAmp: initial.shakeAmp,
-      shakeRoll: initial.shakeRoll,
-    });
-    lightDraft = { ...initialLight };
-    setSakuraLight({ ...initialLight });
-    lightRows.forEach(row => row.sync());
-    paintReactive();
-    paintMode();
   };
   const reset = h('button', { class: 'ts-btn is-quiet', text: '恢复默认' });
   reset.onclick = () => {
+    choices={...SAKURA_OPTIONS_DEFAULTS};optionPaints.forEach(paint=>paint());previewStage.update(previewText);
     apply({
       curve: [...SAKURA_CAMERA_DEFAULTS.curve],
       dur: SAKURA_CAMERA_DEFAULTS.dur,
@@ -566,11 +542,11 @@ export function openSakuraSettingsSheet(): void {
     draw();
   };
   const cancel = h('button', { class: 'ts-btn', text: '取消' });
-  cancel.onclick = () => { restore(); close(); };
+  cancel.onclick = () => {  close(); };
   const save = h('button', { class: 'ts-btn is-primary', text: '保存' });
-  save.onclick = () => { toast('樱川放映局运镜设置已保存'); close(); };
+  save.onclick = () => { if(!saveSakuraDraft(snapshot())){toast('无法保存设置');return} toast('樱川放映局运镜设置已保存'); close(); };
   const exit = h('button', { class: 'icon-btn', title: '关闭' }, icon('close', 16));
-  exit.onclick = () => { restore(); close(); };
+  exit.onclick = () => {  close(); };
 
   root.append(
     h('div', { class: 'ts-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '樱川放映局设置' },
@@ -581,46 +557,26 @@ export function openSakuraSettingsSheet(): void {
         exit),
       h('div', { class: 'ts-body' }, previewCol, h('div', { class: 'ts-left' }, groupsHost)),
       h('div', { class: 'ts-foot' },
-        h('div', { class: 'ts-foot-status', text: '改动即时生效；取消会回到打开面板时的曲线' }),
+        h('div', { class: 'ts-foot-status', text: '调整仅在预览中生效，保存后应用到播放页' }),
         h('div', { class: 'ts-foot-actions' }, reset, cancel, save))),
   );
-  root.onpointerdown = (e) => { if (e.target === root) { restore(); close(); } };
-
-  // 别的窗口（桌面背景）改了曲线 / 版位时把面板同步过来，不然两处显示不一致。
-  stopWatch = onSakuraChange(() => {
-    if (disposed) return;
-    optionPaints.forEach(paint => paint());
-    lightDraft = sakuraLight();
-    lightRows.forEach(row => row.sync());
-    paintReactive();
-    paintMode();
-    const live = sakuraCamera();
-    const same = live.curve.join(',') === draft.curve.join(',')
-      && live.dur === draft.dur
-      && live.shakeAmp === draft.shakeAmp
-      && live.shakeRoll === draft.shakeRoll;
-    if (same) return;
-    draft = live;
-    durInput.value = String(live.dur);
-    durValue.textContent = `${live.dur.toFixed(2)} s`;
-    shakeRows.forEach(row => row.sync());
-    draw();
-    paintPresets();
-  });
+  root.onpointerdown = (e) => { if (e.target === root) {  close(); } };
 
   draw();
   paintPresets();
+  installSettingsSections(groupsHost,[{"id":"part0","label":"场景","titles":["场景"]},{"id":"part1","label":"光影","titles":["光影"]},{"id":"part2","label":"运镜","titles":["运镜","手持微晃"]},{"id":"part3","label":"性能","titles":["性能"]}]);
   document.body.append(root);
   opened = root;
   // 分段行的滑块要等面板量到真实宽度才能定位。
   window.requestAnimationFrame(() => optionPaints.forEach(paint => paint()));
   // 画布要等面板排版完才有尺寸，先挂上再起舞台：首帧等 three 初始化完才出来。
   previewStage.activate();
-  previewStage.update(PREVIEW_LINES[previewIndex]);
-  previewTimer = window.setInterval(() => {
-    previewIndex = (previewIndex + 1) % PREVIEW_LINES.length;
-    previewStage.update(PREVIEW_LINES[previewIndex]);
-  }, PREVIEW_LINE_MS);
+  timeline.mount(root,()=>{},ms=>{
+    const song=timeline.song;
+    let lo=0,hi=song.lines.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(song.lines[mid].timeMs<=ms+song.lyricOffsetMs)lo=mid+1;else hi=mid}
+    previewText=song.lines[Math.max(0,lo-1)]?.text||song.title;
+  });
   // 律动预览：面板自己跑一条 rAF，把当前低频能量推给预览场景，关面板就停。
   const pulseStep = (): void => {
     if (disposed) return;
@@ -651,7 +607,7 @@ export function openSakuraSettingsSheet(): void {
         }
       }
     }
-    previewStage.pulse(level);
+    previewStage.update(previewText);previewStage.pulse(timeline.playing?level:0);
     previewPulse = window.requestAnimationFrame(pulseStep);
   };
   previewPulse = window.requestAnimationFrame(pulseStep);

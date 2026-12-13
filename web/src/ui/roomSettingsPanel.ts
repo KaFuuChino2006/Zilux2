@@ -1,3 +1,4 @@
+import {effectPreview} from './effectPreview';
 /**
  * 歌词「房间设置」面板：从快捷设置 → 歌词 → 房间设置（房间档）点开。
  *
@@ -7,8 +8,6 @@
  */
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
-import { lyricPreviewSong } from './lyrics';
-import { playerState } from './player';
 
 const ROOM_SECTIONS = [
   {id: 'preset', label: '预设', titles: ['预设']},
@@ -18,7 +17,7 @@ const ROOM_SECTIONS = [
   {id: 'motion', label: '动效', titles: ['动效']},
 ];
 import { applyRoomStyleSettings } from './room';
-import { createRoomScene, type RoomScene, type RoomSceneSong } from './roomScene';
+import { createRoomScene, type RoomScene } from './roomScene';
 import { currentRoomLyricTint } from './room';
 import {
   DEFAULT_ROOM_SETTINGS,
@@ -203,7 +202,7 @@ const MOTION_RANGES: RangeSpec[] = [
 ];
 
 /** 拿不到歌词页的歌词时，给预览一组中英混合的示例句，约 24s 一循环。 */
-function demoPreviewSong(): RoomSceneSong {
+function demoPreviewSong() {
   // 前面留 3.2s 前奏，预览里就能看到「前奏显示歌名」的效果。
   const introMs = 3200;
   const totalMs = 24000;
@@ -262,7 +261,7 @@ export function openRoomSettingsSheet(): void {
   const previewInner = h('div', { style: 'position:absolute;inset:0;overflow:hidden' });
   const previewHint = h('div', {
     class: 'ts-preview-hint',
-    text: '这一格是独立的房间预览，自己按 1x 时钟循环播放：改任何一项都会立刻在这里重绘。',
+    text: '可暂停预览或拖动进度，歌曲播放不受影响。',
   });
   const previewNote = h('div', {
     class: 'ts-preview-note',
@@ -270,7 +269,8 @@ export function openRoomSettingsSheet(): void {
   });
   previewStage.append(previewInner);
 
-  const previewSong = lyricPreviewSong() ?? demoPreviewSong();
+  const timeline=effectPreview(demoPreviewSong(),'advance');
+  const previewSong=timeline.song;
 
   /* ── 预览场景（独立房间舞台） ─────────────────────────────── */
 
@@ -289,33 +289,16 @@ export function openRoomSettingsSheet(): void {
 
   /* ── 自驱时钟：从播放器基准位置开始按 1x 前进，到歌尾取模循环 ── */
 
-  const loopMs = previewSong.durationMs > 1000 ? previewSong.durationMs : 20000;
-  const playerMs = playerState().positionMs;
-  const baseMs = Number.isFinite(playerMs) && playerMs > 0 ? playerMs : 0;
-  const clockStart = performance.now();
-  let raf = 0;
-
-  const frame = (): void => {
-    if (!scene) return;
-    const elapsed = performance.now() - clockStart;
-    const t = elapsed / 1000;
-    const positionMs = (((baseMs + elapsed) % loopMs) + loopMs) % loopMs;
-    scene.update(positionMs, true, 0.55 + Math.sin(t * 0.7) * 0.2);
-    raf = window.requestAnimationFrame(frame);
-  };
-
   const onResize = (): void => {
     scene?.resize();
   };
   window.addEventListener('resize', onResize);
 
   const close = (revert: boolean): void => {
+    if(!openSheet)return;
+    timeline.dispose();
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
-    if (raf) {
-      window.cancelAnimationFrame(raf);
-      raf = 0;
-    }
     if (revert) {
       const persisted = roomStyleSettings();
       scene?.setStyle(persisted);
@@ -341,6 +324,7 @@ export function openRoomSettingsSheet(): void {
   const applyDraft = (): void => {
     const snapshot = normalizeRoomSettings(draft);
     scene?.setStyle(snapshot);
+    timeline.redraw();
   };
 
   /* ── 行构造器（照文字设置面板） ───────────────────────────── */
@@ -664,13 +648,12 @@ export function openRoomSettingsSheet(): void {
   renderRows();
   document.body.append(root);
   openSheet = root;
+  timeline.mount(root,song=>scene?.setSong(song),(ms,playing)=>scene?.update(ms,playing,0.55+Math.sin(ms*.0007)*.2));
   document.addEventListener('keydown', onKey, true);
 
   // 挂进文档后再量尺寸/铺歌词，然后开始跑预览时钟。
   if (scene) {
     scene.resize();
-    scene.setSong(previewSong);
     applyDraft();
-    raf = window.requestAnimationFrame(frame);
   }
 }

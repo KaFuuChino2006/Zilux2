@@ -1,3 +1,4 @@
+import { sodaListen } from './sodaListen';
 /**
  * 首页（基础播放页）：最近播放 + 推荐歌单（导航入口统一放在左侧 rail）。
  *
@@ -17,12 +18,12 @@ import { enableWheelScroll } from './wheelScroll';
 
 /* 首页逐块运动：可变体、可打断的入场 / 出场统一交给 BlockEntrance，这里只定选择器。 */
 /** 逐块目标：今日推荐卡 / 最近播放行 / 歌单封面（区块标题单独走轻量款）。 */
-const HOME_ITEMS = '.daily-card, .recent-item, .ui-tile';
+const HOME_ITEMS = '.daily-card, .recent-item, .ui-tile, .soda-listen button';
 const HOME_HEADS = '.ui-section-head';
 /** 首页的大字：区块标题 + 今日推荐那行大标题，逐字上浮显影。 */
 const HOME_TITLES = '.ui-section-title, .daily-title';
 /** 推荐行换 tab 时，面板内逐块运动的目标（和首页整页同一款引擎，范围缩到这一行）。 */
-const PROVIDER_ITEMS = '.daily-card, .ui-tile, .home-cat-picker';
+const PROVIDER_ITEMS = '.daily-card, .ui-tile, .home-cat-picker, .soda-options button';
 
 /** 热门歌单的播放次数：12345 → 1.2 万次播放。 */
 function formatPlays(value: number): string {
@@ -129,6 +130,7 @@ export class HomeView {
   /** 逐块入场 / 出场 / 打断。 */
   private readonly entrance: BlockEntrance;
   /** 每个推荐行面板自己的逐块运动器：换 tab 时新旧各自开演，规则与整页那套完全相同。 */
+  private readonly swapSodaPanel = this.swapProviderBody.bind(this);
   private readonly panelMotions = new WeakMap<HTMLElement, BlockEntrance>();
   private readonly playerDispose: () => void;
 
@@ -181,6 +183,8 @@ export class HomeView {
       this.root.append(row);
     }
     this.bindRecentScroll();
+    const soda = sodaListen(this.swapSodaPanel);
+    if (soda) this.root.append(soda);
 
     // 推荐行（网易云私人漫游 / 相似歌曲 + QQ 猜你喜欢 / 百万收藏 / 新歌推荐）：
     // 按平台各排一行，有数据才出，卡片沿用收藏卡的放大样式。

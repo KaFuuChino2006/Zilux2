@@ -4,7 +4,8 @@ namespace Zilux2.Online.Account;
 // QR-login providers, and answers the loopback API with already-shaped DTOs.
 internal sealed class AccountService : IDisposable
 {
-    private static readonly string[] AllSources = [AccountSources.Netease, AccountSources.Qq, AccountSources.Kugou];
+    private static readonly string[] AllSources =
+        [AccountSources.Netease, AccountSources.Qq, AccountSources.Kugou, AccountSources.Soda];
 
     private readonly AccountStore _store;
     private readonly NeteaseLoginProvider _netease;
@@ -13,6 +14,7 @@ internal sealed class AccountService : IDisposable
     private readonly KugouLoginProvider _kugou;
     private readonly QqMusicAppLoginProvider _qqMusic;
     private readonly QqMusicWechatLoginProvider _qqWechat;
+    private readonly SodaLoginProvider _soda;
     private readonly AccountImporter _importer;
     private bool _disposed;
 
@@ -26,7 +28,10 @@ internal sealed class AccountService : IDisposable
         _kugou = new KugouLoginProvider(_store);
         _qqMusic = new QqMusicAppLoginProvider(_store, _qq);
         _qqWechat = new QqMusicWechatLoginProvider(_qq);
+        _soda = new SodaLoginProvider(_store);
         _importer = new AccountImporter(_store);
+        // 上次登录保存的汽水 cookie 灌回业务会话（搜索/播放直接可用）。
+        SodaLoginProvider.MirrorFromStore(_store);
         OnlineHttp.Info($"[account] ready sources={string.Join(",", AllSources)} path={_store.FilePath}");
 
         // Best effort, never delays startup: an already logged-in account picks up nickname,
@@ -70,6 +75,7 @@ internal sealed class AccountService : IDisposable
             AccountSources.Qq => await _qq.RefreshAsync(cookies, cancellationToken).ConfigureAwait(false),
             AccountSources.Kugou => await _kugou.RefreshAsync(cookies, cancellationToken).ConfigureAwait(false),
             AccountSources.Netease => await _netease.RefreshAsync(cookies, cancellationToken).ConfigureAwait(false),
+            AccountSources.Soda => await _soda.RefreshAsync(cancellationToken).ConfigureAwait(false),
             _ => null,
         };
         if (refreshed is null)
@@ -115,6 +121,7 @@ internal sealed class AccountService : IDisposable
                 => CreateQqWechatQrAsync(cancellationToken),
             AccountSources.Qq => _qq.CreateQrAsync(cancellationToken),
             AccountSources.Kugou => _kugou.CreateQrAsync(cancellationToken),
+            AccountSources.Soda => _soda.CreateQrAsync(cancellationToken),
             _ => _netease.CreateQrAsync(cancellationToken),
         };
 
@@ -165,6 +172,11 @@ internal sealed class AccountService : IDisposable
         if (normalized == AccountSources.Kugou && key.StartsWith("kg:", StringComparison.Ordinal))
         {
             return _kugou.PollAsync(key, cancellationToken);
+        }
+
+        if (normalized == AccountSources.Soda || key.StartsWith(SodaLoginProvider.KeyPrefix, StringComparison.Ordinal))
+        {
+            return _soda.PollAsync(key, cancellationToken);
         }
 
         if (normalized == AccountSources.Qq && key.StartsWith("wx:", StringComparison.Ordinal))
@@ -221,7 +233,25 @@ internal sealed class AccountService : IDisposable
     // 用户点一下头像即可。宿主只等登录 cookie 出现，再交给对应登录器落库。
     public async Task<AccountListResponse> WebLoginAsync(string source, CancellationToken cancellationToken)
     {
+        return await WebLoginAsync(source, closeSodaClient: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <paramref name="closeSodaClient"/> 只对汽水生效：文件被占用时先关掉客户端再导入。
+    /// 其它平台忽略这个开关。
+    /// </summary>
+    public async Task<AccountListResponse> WebLoginAsync(string source, bool closeSodaClient, CancellationToken cancellationToken)
+    {
         var normalized = NormalizeSource(source);
+
+        // 汽水音乐没有可用的网页登录页：改用「导入本机客户端登录态」（需要先退出汽水音乐）。
+        if (normalized == AccountSources.Soda)
+        {
+            await _soda.ImportFromClientAsync(closeSodaClient, cancellationToken).ConfigureAwait(false);
+            OnlineHttp.Info("[account] soda import from client ok close=" + closeSodaClient);
+            return BuildAccountList();
+        }
+
         var app = System.Windows.Application.Current;
         if (app is null)
         {
@@ -330,13 +360,30 @@ internal sealed class AccountService : IDisposable
         string cookieHeader,
         CancellationToken cancellationToken)
     {
-        await _importer.ImportAsync(NormalizeSource(source), cookieHeader, cancellationToken).ConfigureAwait(false);
+        var normalized = NormalizeSource(source);
+        if (normalized == AccountSources.Soda)
+        {
+            // 汽水的账号库不认外部 cookie 校验，改由 provider 自己问 /luna/pc/me 验证。
+            await _soda.SaveCookiesAsync(SodaLoginProvider.ParseCookieHeader(cookieHeader), cancellationToken)
+                .ConfigureAwait(false);
+            return BuildAccountList();
+        }
+
+        await _importer.ImportAsync(normalized, cookieHeader, cancellationToken).ConfigureAwait(false);
         return BuildAccountList();
     }
 
     public bool Logout(string source)
     {
         var normalized = NormalizeSource(source);
+        if (normalized == AccountSources.Soda)
+        {
+            var wasLoggedIn = _store.GetAccountInfo(AccountSources.Soda) is not null;
+            _soda.Logout();
+            OnlineHttp.Info($"[account] logout source={normalized} wasLoggedIn={wasLoggedIn}");
+            return wasLoggedIn;
+        }
+
         var removed = _store.Remove(normalized);
         OnlineHttp.Info($"[account] logout source={normalized} wasLoggedIn={removed}");
         return removed;
@@ -407,6 +454,11 @@ internal sealed class AccountService : IDisposable
         if (string.Equals(source, AccountSources.Kugou, StringComparison.OrdinalIgnoreCase))
         {
             return AccountSources.Kugou;
+        }
+
+        if (string.Equals(source, AccountSources.Soda, StringComparison.OrdinalIgnoreCase))
+        {
+            return AccountSources.Soda;
         }
 
         return AccountSources.Netease;

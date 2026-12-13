@@ -1,7 +1,7 @@
+import {effectPreview} from './effectPreview';
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
 import type { LumiereSongInput } from './lumiere';
-import { lyricPreviewSong } from './lyrics';
 import { createFlowScene } from './flowScene';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
@@ -66,46 +66,15 @@ export function openOverlapSettingsSheet(): void {
   const rows = h('div', {class: 'ts-groups'});
   // Same shape as the other effect sheets: a small fixed-style scene with its own clock.
   const stage = h('div', {class: 'ts-preview-stage'});
-  const song = lyricPreviewSong() ?? overlapPreviewSong();
-  const start = Math.max(0, (song.lines[0]?.timeMs ?? 0) - 500);
-  const end = Math.max(start + 4000, song.durationMs || 24000);
-  let position = start;
-  let playing = true;
+  const timeline=effectPreview(overlapPreviewSong(),'advance');
   const status = h('div', {class: 'ts-preview-hint', text: '独立预览 · 拖动参数会立刻作用在这里，保存后应用到播放器'});
   let scene: ReturnType<typeof createFlowScene> | null = null;
-  const seek = h('input', {
-    class: 'ts-range', type: 'range', min: String(start), max: String(end), step: '10',
-    value: String(start), 'aria-label': '预览进度',
-  }) as HTMLInputElement;
-  seek.oninput = () => {position = Number(seek.value); paintPreview(position);};
-  const pause = h('button', {class: 'ts-btn', text: '暂停预览'});
-  pause.onclick = () => {playing = !playing; pause.textContent = playing ? '暂停预览' : '继续预览';};
-  const restart = h('button', {class: 'ts-btn is-quiet', text: '从头预览'});
-  restart.onclick = () => {position = start; seek.value = String(start); paintPreview(position);};
-  let raf = 0;
-  let last = performance.now();
-  let lastSeekUpdate = 0;
   const previewStyle = () => ({...overlapStyleOf(draft), textureResolution: 1});
   const paintPreview = (at: number) => {
     if (!scene) return;
     // 面板预览登记成 preview 归属：它读的永远是手里的 draft，不会去动播放器那一份。
     setPreviewFx(draft);
     withOverlapFx(draft, () => scene?.update(at));
-  };
-  const frame = (now: number) => {
-    if (disposed) return;
-    const step = now - last;
-    last = now;
-    if (playing) {
-      position += step;
-      if (position > end) position = start;
-      paintPreview(position);
-      if (now - lastSeekUpdate >= 100) {
-        lastSeekUpdate = now;
-        seek.value = String(Math.round(position));
-      }
-    }
-    raf = requestAnimationFrame(frame);
   };
   const startPreview = () => {
     if (disposed || scene) return;
@@ -126,9 +95,8 @@ export function openOverlapSettingsSheet(): void {
     previewScrim = scrim;
     scene.root.insertBefore(scrim, cover.nextSibling);
     paintBackdrop();
-    scene.setSong(song);
-    paintPreview(position);
-    raf = requestAnimationFrame(frame);
+    scene.resize();
+    timeline.mount(root,song=>scene?.setSong(song),paintPreview);
   };
 
   const curve = h('canvas', {class: 'ts-curve'}) as HTMLCanvasElement;
@@ -256,6 +224,7 @@ export function openOverlapSettingsSheet(): void {
         scene?.setStyle(previewStyle());
         // setStyle 会把 root 底色改回主题色，底色与封面层必须在它之后落。
         paintBackdrop();
+        timeline.redraw();
       });
     }, 90);
   };
@@ -494,7 +463,7 @@ export function openOverlapSettingsSheet(): void {
     disposed = true;
     stopPreviewCoverWatch();
     clearTimeout(pending);
-    cancelAnimationFrame(raf);
+    timeline.dispose();
     setPreviewFx(null);
     scene?.dispose();
     document.removeEventListener('keydown', key, true);
@@ -525,7 +494,7 @@ export function openOverlapSettingsSheet(): void {
       h('div', {class: 'ts-preview-col'},
         h('div', {class: 'ts-preview-label', text: '独立预览'}),
         stage,
-        h('div', {class: 'overlap-preview-controls'}, seek, pause, restart),
+
         status),
       h('div', {class: 'ts-left'}, rows)),
     h('div', {class: 'ts-foot'},

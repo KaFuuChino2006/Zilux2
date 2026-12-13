@@ -21,6 +21,8 @@ import type { OnlineTrack } from './types';
 /* ------------------------------------------------------------------ */
 
 export type DiscoverSource = 'netease' | 'qq';
+/** 推荐歌单这一排还接受汽水音乐（它的 discover/mix 匿名可拉）。 */
+export type RecommendSource = DiscoverSource | 'soda';
 export type DiscoverOrder = 'hot' | 'new';
 export type CollectionKind = 'artist' | 'album' | 'mv' | 'playlist';
 
@@ -286,13 +288,13 @@ function tracksOf(value: unknown, fallbackSource: string): DiscoverTrack[] {
   return recList(value, (item) => trackOf(item, fallbackSource));
 }
 
-function sourceOf(value: unknown, fallback: DiscoverSource = 'netease'): string {
+function sourceOf(value: unknown, fallback: string = 'netease'): string {
   const text = str(value);
   return text || fallback;
 }
 
 /** 歌单列表响应 → DiscoverPlaylists（歌单广场与推荐歌单共用同一份字段）。 */
-function playlistsOf(body: Rec | null, fallbackSource: DiscoverSource, fallbackCat: string): DiscoverPlaylists {
+function playlistsOf(body: Rec | null, fallbackSource: string, fallbackCat: string): DiscoverPlaylists {
   return {
     source: sourceOf(body?.source, fallbackSource),
     cat: str(body?.cat, fallbackCat),
@@ -426,7 +428,7 @@ export async function fetchPlaylists(
 /* ------------------------------------------------------------------ */
 
 export async function fetchRecommendedPlaylists(
-  source: DiscoverSource,
+  source: RecommendSource,
   offset = 0,
   limit = 10,
 ): Promise<DiscoverPlaylists> {

@@ -1,4 +1,4 @@
-import { findRefrains, type Refrain } from './candyPhrasing';
+import { findRefrains, type Refrain, type Mark } from './candyPhrasing';
 import type { LumiereSongInput } from './lumiere';
 
 type Line = LumiereSongInput['lines'][number];
@@ -272,7 +272,7 @@ export function glide(
   lines: readonly Line[],
   ms: number,
   travel: number,
-  path?: readonly { deep: boolean; float?: boolean }[],
+  path?: readonly { deep: boolean; float?: boolean; drop?: boolean }[],
   flightSpeed = 0.8,
 ) {
   let lo = 0,
@@ -297,22 +297,28 @@ export function glide(
   function weight(j: number, age: number) {
     const gap = Math.min(lines[j].timeMs - lines[j - 1].timeMs, (lines[j + 1]?.timeMs ?? Infinity) - lines[j].timeMs);
     const deep = path?.[j - 1]?.deep;
+    const falling = path?.[j - 1]?.drop;
     const airy = path?.[j - 1]?.float;
     const window = Math.max(
       420,
-      Math.min(gap * (airy ? 0.63 : deep ? 0.595 : 0.54), travel * (airy ? 0.94 : deep ? 0.84 / flightSpeed : 0.56)),
+      Math.min(
+        gap * (falling ? 0.56 : airy ? 0.63 : deep ? 0.595 : 0.54),
+        travel * (falling ? 0.97 : airy ? 0.94 : deep ? 0.84 / flightSpeed : 0.56),
+      ),
     );
-    const last = deep || airy ? lines[j - 1].words.at(-1) : null;
+    const last = deep || airy || falling ? lines[j - 1].words.at(-1) : null;
     const late = last ? clamp((last.startMs - lines[j].timeMs + 520) / 360) : 0;
     // A late last syllable shortens the run-up instead of delaying the next line.
     const support = Math.max(335, window * (1 - 0.52 * late));
-    const lead = Math.min(airy ? 172 : deep ? 148 : 96, support * 0.17) - late * support * 0.18;
+    const lead = falling
+      ? Math.min(gap * 0.31, support * (0.56 - 0.34 * late))
+      : Math.min(airy ? 172 : deep ? 148 : 96, support * 0.17) - late * support * 0.18;
     // Keep the residual camera motion in lyric time. It must survive the
     // end of the pan without advancing the boards or starting another cut.
     if (j === lo && gap > 460) {
-      const peak = 0.91 * support - lead;
+      const peak = (falling ? 0.74 : 0.91) * support - lead;
       const rest = Math.min(920, 535 + 0.39 * support, 0.92 * gap - peak);
-      if (age < peak) settling = ease((age + lead - 0.21 * support) / (0.7 * support));
+      if (age < peak) settling = falling ? ease(age / peak) : ease((age + lead - 0.21 * support) / (0.7 * support));
       else if (age < peak + rest) {
         const q = (age - peak) / rest;
         const a = q * 5.25;
@@ -321,6 +327,10 @@ export function glide(
       settling *= ease((rest - 145) / 255) * (0.55 + 0.45 * ease((gap - 840) / 930));
     }
     const drift = Math.max(support, Math.min(3400, gap * 1.13));
+    if (falling) {
+      const t = clamp(0.5 + (age + lead) / (support * 2));
+      return 0.9 * t * t * (3 - 2 * t) + 0.1 * ease(0.5 + (age + lead) / (drift * 2));
+    }
     return 0.85 * ease(0.5 + (age + lead) / (support * 2)) + 0.15 * ease(0.5 + (age + lead) / (drift * 2));
   }
   return { position: Math.max(0, Math.min(lines.length - 1, position)), active: lo, settling };
@@ -361,4 +371,49 @@ export function vocalFocus(anchors: readonly Anchor[], ms: number) {
   }
   const d = Math.sqrt(0.55 + sum * sum);
   return { x: x / d, y: y / d, sustain: sustain / d };
+}
+
+// A close-up has its own timing in the lyric timeline. The lettering still hits
+// exactly on the beat. Pan first, then let the dolly follow and release later.
+type SoloAnchor = { x: number; y: number; mark: Mark };
+export function soloFocus(acts: readonly SoloAnchor[], ms: number, index: number) {
+  let x = 0,
+    y = 0,
+    yaw = 0,
+    pitch = 0,
+    roll = 0,
+    zoom = 0,
+    panWeight = 0,
+    zoomWeight = 0;
+  for (const { x: ax, y: ay, mark } of acts) {
+    const { held, repeat, key } = mark;
+    const age = ms - mark.start;
+    const duration = mark.end - mark.start;
+    const hold = held ? duration : Math.min(repeat ? 400 : 640, Math.max(240, duration));
+    if (age <= -235 || age >= hold + 600) continue;
+    const pan = ease((age + 235) / 530) * (1 - ease((age - hold + 135) / 635));
+    const push = ease((age + 160) / 515) * (1 - ease((age - hold + 85) / 685));
+    // Sweep through the whole phrase, including the tail of short syllables.
+    const arc = Math.PI * ease((age + 180) / (hold + 530));
+    panWeight += pan;
+    zoomWeight += push;
+    x += ax * pan * (repeat ? 0.115 : 0.17);
+    y += ay * pan * 0.21;
+    zoom += push * (held ? 74 : key ? 120 : 52);
+    roll += pan * (repeat ? (repeat.beat % 2 ? -0.028 : 0.028) : 0.036 * Math.sin(arc));
+    pitch += pan * (held ? 0.068 * Math.sin(arc) : repeat ? 0.044 * Math.sin(arc) : -0.028);
+    yaw += pan * (held ? 0.112 * Math.cos(arc) : key ? 0.072 * (index % 2 ? 1 : -1) : 0);
+  }
+  // Overlapping words share a shot. A soft limit avoids the velocity kink
+  // of dividing by max(1, weight) as one word hands off to the next.
+  const scale = (1 + panWeight ** 4) ** -0.25;
+  return {
+    x: x * scale,
+    y: y * scale,
+    yaw: yaw * scale,
+    pitch: pitch * scale,
+    roll: roll * scale,
+    zoom: zoom * (1 + zoomWeight ** 4) ** -0.25,
+    strength: panWeight * scale,
+  };
 }

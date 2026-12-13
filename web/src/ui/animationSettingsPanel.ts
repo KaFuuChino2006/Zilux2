@@ -6,7 +6,7 @@
  * 以后要加参数：在 textbetaSettings.ts 的 TEXTBETA_RANGES / TEXTBETA_SWITCHES 里添一行，
  * 面板会按表自动生成，不用改这里。
  */
-import { h, icon } from './dom';
+import { h, icon,fmtTime } from './dom';
 import {
   CUBIC_EASE_IN,
   CUBIC_EASE_OUT,
@@ -2033,6 +2033,16 @@ export function openAnimationSettings(onClose?: () => void): void {
 
   const previewTotal = previewTexts.length * previewLineMs;
   let previewClock = 0;
+  let demoPlaying=true;
+  const demoSeek=h('input',{class:'ts-range',type:'range',min:0,max:previewTotal-1,step:1,'aria-label':'预览进度'});
+  const demoPause=h('button',{class:'ts-btn',type:'button',text:'暂停预览'});
+  const demoRestart=h('button',{class:'ts-btn is-quiet',type:'button',text:'重播'});
+  const demoPosition=h('span',{class:'ts-value'});
+  const demoBar=h('div',{class:'world-transport'},demoPause,demoRestart,demoSeek,demoPosition);
+  demoSeek.oninput=()=>{previewClock=demoSeek.valueAsNumber};
+  demoPause.onclick=()=>{demoPlaying=!demoPlaying;demoPause.textContent=demoPlaying?'暂停预览':'继续预览'};
+  demoRestart.onclick=()=>{previewClock=0;demoPlaying=true;demoPause.textContent='暂停预览'};
+
   let previewLast = performance.now();
   /*
    * 跟随播放时也别直接用播放器报的位置：它 100ms 才更新一次，直接喂给引擎
@@ -2113,7 +2123,12 @@ export function openAnimationSettings(onClose?: () => void): void {
     const step = Math.min(120, Math.max(0, now - previewLast));
     previewLast = now;
     // 每帧读 draft.previewRate：拖动速度滑杆时立刻生效，不重建预览。
-    previewClock = (previewClock + step * draft.previewRate) % previewTotal;
+    if(demoPlaying)previewClock=(previewClock+step*draft.previewRate)%previewTotal;
+    if(!draft.previewLive){
+      demoSeek.value=String(previewClock);
+      const label=fmtTime(previewClock)+' / '+fmtTime(previewTotal);
+      if(demoPosition.textContent!==label)demoPosition.textContent=label;
+    }
     const playbackMs = draft.previewLive ? liveClock(step) : previewClock;
     lastPlaybackMs = playbackMs;
     if (stageView === 'timeline' && timelineMode === 'line') {
@@ -3415,8 +3430,8 @@ export function openAnimationSettings(onClose?: () => void): void {
     speedValue.textContent = draft.previewRate.toFixed(2) + '×';
     const modeSeg = h('div', { class: 'ts-seg', style: 'flex-wrap:wrap' });
     for (const [live, text, title] of [
-      [false, '演示短句', '循环播放 2~8 字的短句，速度可调，方便盯单套动效'],
-      [true, '跟随播放', '直接拿当前这首歌和播放位置跑，看到的和正片一模一样'],
+      [false, '示例歌词', '循环播放 2~8 字的短句，速度可调，方便盯单套动效'],
+      [true, '当前歌曲', '直接拿当前这首歌和播放位置跑，看到的和正片一模一样'],
     ] as const) {
       const button = h('button', {
         class: `ts-seg-btn${draft.previewLive === live ? ' is-on' : ''}`,
@@ -3456,15 +3471,12 @@ export function openAnimationSettings(onClose?: () => void): void {
       return;
     }
     previewFoot.replaceChildren(
-      h('div', { class: 'ts-row' },
+      demoBar, h('div', { class: 'ts-row' },
         h('div', { class: 'ts-row-head' },
           h('span', { class: 'ts-label', text: '切换速度' }),
           speedValue),
         previewSpeed),
-      h('div', {
-        class: 'ts-preview-hint',
-        text: '速度仅影响演示短句。',
-      }),
+
     );
   };
   paintPreviewHead();

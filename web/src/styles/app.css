@@ -93,6 +93,9 @@ img{display:block}
 .qr-shell{width:168px;height:168px;border-radius:14px;background:#fff;display:grid;place-items:center;overflow:hidden;align-self:center}
 .qr-shell img,.qr-shell canvas{width:152px;height:152px}
 .qr-note{text-align:center;color:var(--muted);font-size:12px;line-height:1.6}
+.qr-fallback{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:0 14px;text-align:center;box-sizing:border-box}
+.qr-fallback-title{font-size:12.5px;font-weight:600;color:var(--text)}
+.qr-fallback-text{font-size:11.5px;line-height:1.55;color:var(--muted);word-break:break-word}
 .login-actions{display:flex;align-items:center;justify-content:space-between;margin-top:26px}
 .btn{height:42px;padding:0 20px;border-radius:var(--radius-pill);display:inline-flex;align-items:center;gap:8px;font-size:14px;background:rgb(var(--overlay-rgb) / .06);border:1px solid var(--line);color:var(--text-soft);transition: background var(--motion-quick) var(--ease),color var(--motion-quick) var(--ease),transform var(--motion-quick) var(--ease)}
 .btn:hover{background:rgb(var(--overlay-rgb) / .12);color:var(--text);transform:translateY(-1px)}
@@ -1204,6 +1207,7 @@ to{opacity:0;transform:translateY(8px) scale(.985)}
 .quick-panel .quick-body{overflow:hidden;transition: height var(--motion-fast) cubic-bezier(.22,1.28,.36,1)}
 .quick-panel .quick-body-inner{display:flex;flex-direction:column;gap:10px}
 .source-dot.kugou{background:#2fb0ff;color:#0b1a24}
+.source-dot.soda{background:#ffd21e;color:#241a00}
 .lyrics-right{overscroll-behavior:contain}
 .lyrics-right .lyric-line{cursor:pointer}
 .lyrics-right .lyrics-lines{transition: transform var(--motion-base) cubic-bezier(.22,1,.36,1)}
@@ -5985,6 +5989,13 @@ body,
   opacity: 0;
 }
 
+.lyrics-view.is-pixel:has(.is-pixel.is-painted) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
+.lyrics-view.is-pixel:has(.is-pixel.is-painted) .lyrics-transbar { display:none; }
+.lyrics-view.is-pixel :is(.lyrics-close,.lyrics-bg-control) { background:#121735a8; color:white; }
+.lyrics-view.is-pixel :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:white !important; text-shadow:0 1px 4px #131536,0 1px 9px #131536;
+}
+.lyrics-stage.is-pixel canvas,.world-sheet.is-pixel .ts-preview-stage canvas { image-rendering: pixelated; }
 /* 摘星。轨道相机只接管舞台，保留上层播放器控件。 */
 .lyrics-view.is-candy:has(.is-candy.is-painted) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
 .lyrics-view.is-candy:has(.is-candy.is-painted) .lyrics-transbar { display:none; }
@@ -6017,6 +6028,14 @@ body,
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+.world-sheet .world-pool { gap: 5px; }
+.world-pool .ts-seg-btn { border: 1px solid var(--line); }
+.world-pool .ts-seg-btn.is-on {
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface-strong));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.world-pool .ts-seg-btn.is-on::after { content: ' ✓'; }
+.world-pool button:disabled, .world-sheet .is-locked { opacity: .42; cursor: not-allowed; }
 .world-sheet .world-choices.is-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .world-choices .ts-seg-btn { min-width: 0; padding: 5px 3px; height: auto; min-height: 30px; }
 .world-swatch { display: block; height: 24px; border-radius: 6px; margin: 0 2px 5px; }
@@ -6569,6 +6588,15 @@ body,
 }
 .disc-lane::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* 同一区块里的第二条泳道（例如「全部」下追加的汽水推荐歌单）用小标题分隔。 */
+.disc-subtitle {
+  margin: 18px 0 2px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
 }
 
 .disc-sections .ui-section:first-child {
@@ -14977,4 +15005,57 @@ body.is-am-open .pb-seamless-hint {
 .ts-paper-chip:hover { border-color: color-mix(in srgb, var(--accent, #e6c184) 34%, transparent); }
 @media (max-width: 420px) {
   .ts-paper-switches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Lyric setting sheets share one viewport and a separately scrolling column. */
+.sheet.text-sheet:is(.effect-sheet,.world-sheet) .ts-panel {
+  width: min(1240px,94vw);
+  height: min(76vh,700px);
+  max-height: calc(100dvh - var(--player-h) - 24px);
+}
+.sheet.text-sheet:is(.effect-sheet,.world-sheet) .ts-body {
+  grid-template-columns:minmax(0,1fr) 372px;
+}
+:is(.effect-sheet,.world-sheet) .ts-preview-col {
+  padding:14px 18px 16px;
+  overflow:hidden;
+}
+.effect-sheet .ts-preview-col > .ts-preview-stage { min-height:0; }
+.effect-sheet .ts-preview-col > .am-set-frame {
+  flex:1 1 0; min-height:0; border:1px solid var(--line); pointer-events:none;
+}
+.effect-sheet .am-set-scale { left:50%; top:50%; translate:-50% -50%; transform-origin:center; }
+:is(.effect-sheet,.world-sheet) .ts-left { padding-top:12px; scrollbar-gutter:stable; overscroll-behavior:contain; }
+:is(.effect-sheet,.world-sheet) .ts-section-nav { flex-wrap:wrap; top:-1px; background:var(--surface-strong); box-shadow:0 0 0 4px var(--surface-strong); }
+:is(.effect-sheet,.world-sheet) .ts-section-btn { padding:0 4px; min-width:max-content; }
+.effect-sheet .shijian-preview-tag { color:var(--muted); border-color:var(--line); }
+@media(max-width:900px){
+  .sheet.text-sheet:is(.effect-sheet,.world-sheet) .ts-body{
+    grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,3fr) minmax(0,2fr);
+  }
+  .effect-sheet .ts-preview-col {padding:8px 14px;gap:6px}
+  .effect-sheet .ts-preview-col > .ts-preview-hint {display:none}
+}
+@media(max-height:690px){
+  .effect-sheet .ts-preview-col > .ts-preview-hint {display:none}
+  .effect-sheet .ts-preview-col {gap:5px;padding-block:6px}
+}
+@media(max-width:540px){
+  .effect-sheet .ts-foot-status {display:none}
+  .effect-sheet .ts-foot{justify-content:flex-end}
+}
+
+.anim-shell .world-transport { width:100%; }
+.anim-shell .ts-preview-foot > .ts-row {flex-direction:row; align-items:center; gap:12px;}
+.anim-shell .ts-preview-foot > .ts-row .ts-range { flex:1; min-width:0; }
+.anim-shell .ts-preview-foot .ts-label {font-size:12px;}
+.anim-shell .ts-preview-foot .ts-value {white-space:nowrap;}
+.anim-shell .ts-preview-foot .ts-btn {background:var(--panel);border-color:var(--line);}
+.anim-shell .anim-top-actions .ts-btn:not(.is-primary) {background:var(--panel);color:var(--text);}
+.anim-shell .anim-preview .ts-preview-label {font-size:11px;letter-spacing:.1em;color:var(--muted);}
+.anim-shell .anim-preview-slot {min-width:0;min-height:0;}
+.anim-shell .anim-preview-slot .ts-preview-stage {min-height:0;}
+@media(max-height:690px),(max-width:900px){
+  .anim-shell .anim-preview .ts-preview-col {gap:5px;padding:7px 12px;}
+  .anim-shell .world-transport .ts-btn {height:24px;padding-inline:8px;font-size:12px}
 }

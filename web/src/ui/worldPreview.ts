@@ -5,13 +5,16 @@ import { onPlayer, playerState } from './player';
 import { onLyricFont } from './lyricFont';
 import { coverColorsOf, coverColorsOfUrl, type CoverColors } from './coverColors';
 import type { LumiereSongInput } from './lumiere';
-import type { CandyOptions } from './candySettings';
+import { usesCover, type CandyOptions } from './candySettings';
+import type { PixelOptions } from './pixelSettings';
 
 import type { GalaxySettings } from './zhaixingSettings';
 
 type Effect =
   | { id: 'zhaixing'; draft: GalaxySettings; sample: LumiereSongInput }
-  | { id: 'candy'; draft: CandyOptions };
+  | { id: 'pixel'; draft: PixelOptions }
+  | { id: 'candy'; draft: CandyOptions }
+;
 interface Preview {
   resize?(w: number, h: number): void;
   invalidate?(): void;
@@ -56,6 +59,15 @@ async function loadScene(effect: Effect): Promise<(canvas: HTMLCanvasElement) =>
       };
     };
   }
+  if (effect.id === 'pixel') {
+    const { pixelWorld } = await import('./pixelWorld');
+    return (canvas) => {
+      const world = pixelWorld(canvas);
+      return { ...world, draw(song, ms, _dt, _cover, quiet, pulse) {
+        world.draw(song, ms, effect.draft, pulse, quiet);
+      }};
+    };
+  }
   if (effect.id === 'candy') {
     const { candyWorld } = await import('./candyWorld');
     return (canvas) => {
@@ -65,20 +77,32 @@ async function loadScene(effect: Effect): Promise<(canvas: HTMLCanvasElement) =>
         invalidate: world.clear,
         dispose: world.dispose,
         draw(song, ms, _dt, cover, quiet, pulse) {
-          world.draw(song, ms, effect.draft, pulse, quiet, effect.draft.palette === 4 ? cover : null);
+          world.draw(song, ms, effect.draft, pulse, quiet, usesCover(effect.draft) ? cover : null);
         },
       };
     };
   }
-  throw new Error('未知的预览效果');
+  throw new Error('未知的歌词预览类型');
 }
 
-function sample(id: 'candy'): LumiereSongInput {
-  const lyrics = ['把|重力|关掉', 'Float |away', '星光|绕着|你|旋转', '慢慢|慢慢|升空', 'Weightless', '我们|悬在|银河里'];
-  const span = 3200;
+function sample(id: 'pixel' | 'candy' | 'zhaixing'): LumiereSongInput {
+  const lyrics =
+    id === 'pixel'
+      ? ['穿|过|橘色|的|海', '风|吹起|小小的|帆', '跳|跳|跳|向云端', '听|森林|轻轻|呼吸', '星星|落在|水面上', 'Run |into |the |night', '雨|点亮了|整座|城市', '让|月光|带我|回家', '我们|追着|风|穿过|天边|最后|一抹|绚烂的|晚霞', '一路|奔向|更远的|星海']
+      : id === 'candy'
+      ? ['把|重力|关掉', 'Float |away', '星光|绕着|你|旋转', '慢慢|慢慢|升空', 'Weightless', '我们|悬在|银河里']
+      : [
+          '沿着|光|走进|远方',
+          '风|穿过|长廊',
+          '旧日|在|水面|倒映',
+          '一束|光|穿过|玻璃',
+          '静静|等待|天亮',
+          '云端|又|升起|白昼',
+        ];
+  const span = id === 'candy' ? 3200 : 4200;
   return {
     trackKey: id + '-settings-demo',
-    title: '糖果飞行',
+    title: id === 'pixel' ? '像素旅途' : id === 'candy' ? '糖果飞行' : '摘星',
     artist: 'Zilux2',
     album: '',
     durationMs: lyrics.length * span,
@@ -86,7 +110,8 @@ function sample(id: 'candy'): LumiereSongInput {
     lines: lyrics.map((line, i) => {
       const parts = line.split('|'),
         timeMs = i * span;
-      const at = (n: number) => timeMs + Math.round((span * 0.77 * n) / parts.length);
+      const at = (n: number) =>
+        timeMs + (id === 'pixel' && i === 0 ? [0, 490, 1560, 2300, 2670, 4020][n] : id === 'candy' && i === 0 ? [0, 360, 1760, 2464][n] : Math.round((span * 0.77 * n) / parts.length));
       return {
         timeMs,
         text: parts.join(''),
@@ -143,7 +168,8 @@ export function worldPreview(effect: Effect) {
       text:
         effect.id === 'zhaixing'
           ? '左键环视，中键或右键平移，滚轮缩放，双击复位。'
-            : '拖动进度条检查换句和文字入场，预览不会改变歌曲进度。',
+          : effect.id === 'pixel' ? '示例歌词约 34 秒处有连续长句。拖动预览不会改变歌曲进度。'
+          : '拖动进度条检查换句和文字入场，预览不会改变歌曲进度。',
     }),
   );
   let world: Preview | undefined,
@@ -161,8 +187,8 @@ export function worldPreview(effect: Effect) {
   const quiet = matchMedia('(prefers-reduced-motion: reduce)');
   function update() {
     dirty = true;
-    if (effect.id === 'zhaixing') return;
-    const needsCover = effect.draft.palette === 4;
+    if (effect.id === 'zhaixing' || effect.id === 'pixel') return;
+    const needsCover = effect.id === 'candy' ? usesCover(effect.draft) : false;
     if (!requested && needsCover) {
       requested = true;
       const load = state.track?.cover ? coverColorsOf(state.track) : coverColorsOfUrl(current?.coverUrl);

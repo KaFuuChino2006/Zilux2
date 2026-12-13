@@ -254,10 +254,12 @@ function withAlpha(color: string, alpha: number): string {
 export interface HuayuStageOptions {
   /** 设置面板预览用：不跟播放器走，直接读这个时钟（毫秒）。 */
   clock?: () => number;
+  settings?: typeof huayuSettings;
 }
 
 export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   const externalClock = options.clock ?? null;
+  const config = options.settings ?? huayuSettings;
   const root = document.createElement('div');
   root.className = 'lyrics-stage is-huayu';
 
@@ -373,7 +375,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const metrics = (): void => {
-    const cfg = huayuSettings();
+    const cfg = config();
     // 字号整体抬一档：原来 19px 封顶，在 1080p 上像备注；现在按视高 2.8% 取，封顶 28。
     const chatFont = Math.max(17, Math.min(28, Math.min(viewWidth, viewHeight) * .028));
     bodySize = Math.max(12, Math.round(chatFont * cfg.fontScale));
@@ -396,7 +398,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     maxTextWidth = Math.max(bodySize, Math.min(maxTextWidth, viewWidth - sideMargin - gutter - avatarSize - avatarGap - 2 * padX));
     // 底部输入条：高度按字号走，气泡落点要抬到它上面，别让最新一条被输入框压住。
     // 关掉输入条时，这块高度直接还给画面：落点跟着下移，不留一条空白。
-    const cfgForBar = huayuSettings();
+    const cfgForBar = config();
     composerH = cfgForBar.showComposer ? Math.round(bodySize * 2.75) : 0;
     composerTop = viewHeight - (cfgForBar.showComposer ? Math.round(bodySize * 1.6) : 0) - composerH;
     baseY = Math.round(viewHeight * cfg.baseRatio);
@@ -411,7 +413,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
   /** 影响排版的设置指纹：变了就重测文字宽度（拖动字号/气泡宽度滑杆时实时跟）。 */
   const layoutKeyOf = (): string => {
-    const cfg = huayuSettings();
+    const cfg = config();
     return `${cfg.sideMode}|${cfg.showContacts}|${cfg.railScale}|${railW}|${cfg.chatWindow}|${cfg.fontScale}|${cfg.widthRatio}|${cfg.showAvatar}|${cfg.showTime}|${cfg.showTicks}|${cfg.showTranslation}|${cfg.bubbleStyle}|${cfg.quoteChance}|${viewWidth}x${viewHeight}`;
   };
   let layoutKey = '';
@@ -467,7 +469,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   function buildPalette(source: Theme | null): Palette {
     // 随曲：颜色跟封面走（封面主色往墨色压一档，白底上不至于飘）。
     const themed = source?.accentColor ?? fallback.accentColor;
-    const accent = huayuSettings().bubbleStyle === 'auto' && coverAccent
+    const accent = config().bubbleStyle === 'auto' && coverAccent
       ? mixHex(coverAccent, '#2b2530', 0.12)
       : themed;
     const primary = source?.primaryColor ?? fallback.primaryColor;
@@ -587,7 +589,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   };
 
   const metaHeightOf = (site: Site): number => {
-    const cfg = huayuSettings();
+    const cfg = config();
     return cfg.showTime || (cfg.showTicks && site === 'right') ? Math.round(bodySize * 0.8) : 0;
   };
 
@@ -618,7 +620,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   /** 这一句在这一刻是否已经被撤回：返回 0–1 的进度，-1 = 没撤回或在等待。
       触发点就是「下一句新歌词出现」那一瞬，正好符合「新歌词出现时撤回上一条旧消息」。 */
   const revokedProgress = (index: number, lyricMs: number): number => {
-    const cfg = huayuSettings();
+    const cfg = config();
     const chance = clamp01(cfg.revokeChance);
     if (index < 0 || chance <= 0) return -1;
     if (revokeDraw(index) >= chance) return -1;
@@ -672,7 +674,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
   /** 引用挑人：跟气泡样式无关（任何皮肤都可能随机带一句引用），按歌名+行号定死抽签。 */
   const quoteSourceOf = (index: number): number => {
-    const cfg = huayuSettings();
+    const cfg = config();
     const chance = clamp01(cfg.quoteChance);
     if (index <= 0 || chance <= 0) return -1;
     if (quoteDraw(index) >= chance) return -1;
@@ -723,7 +725,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     const transSize = empty.transSize;
     let translationRows: LaidRow[] = [];
     const translation = line.translation?.trim();
-    if (translation && huayuSettings().showTranslation) {
+    if (translation && config().showTranslation) {
       ctx.font = fontOf(transSize, 500);
       const glyph: Glyph = { text: translation, width: ctx.measureText(translation).width, startMs: 0, endMs: 0 };
       translationRows = wrapGlyphs([glyph], maxTextWidth);
@@ -901,13 +903,13 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     };
   };
   /** 当前生效的壳色：随曲跟封面，其余用预设色板。 */
-  const skinColors = () => (huayuSettings().bubbleStyle === 'auto' ? coverSkin() : bubbleColors[skinId]);
+  const skinColors = () => (config().bubbleStyle === 'auto' ? coverSkin() : bubbleColors[skinId]);
 
   let shapeSequence: HuayuShape[] = [];
   let sequenceSettings: ReturnType<typeof huayuSettings> | null = null;
   let sequenceSong = '';
   const shapeForLine = (index: number): HuayuShape => {
-    const cfg = huayuSettings();
+    const cfg = config();
     return (cfg.randomShapes && shapeSequence[index]) || cfg.shape;
   };
   const isLinear = (shape: HuayuShape) => lineMotifs.has(shape) || ['underline', 'rail', 'elbow', 'orbit', 'route', 'brackets', 'wave'].includes(shape);
@@ -917,7 +919,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
   const paintChrome = (shape: HuayuShape, x: number, y: number, w: number, h: number, site: Site, alpha: number) => {
     if (!ctx) return;
-    const cfg = huayuSettings();
+    const cfg = config();
     const base = skinColors()[site];
     const unit = Math.min(bodySize, w / 2, h / 2);
     if (drawMessageMotif(ctx, shape, x, y, w, h, site === 'right', unit,
@@ -995,7 +997,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
       return;
     }
     const glaze = ctx.createLinearGradient(x, y, x, y + h);
-    const glazeTop = huayuSettings().bubbleStyle === 'auto' ? .18 : skinId === 'cream' ? .22 : .07;
+    const glazeTop = config().bubbleStyle === 'auto' ? .18 : skinId === 'cream' ? .22 : .07;
     glaze.addColorStop(0, blendColor(base, '#ffffff', glazeTop));
     glaze.addColorStop(1, base);
     ctx.beginPath();
@@ -1087,7 +1089,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     alpha: number,
   ): void => {
     if (!ctx) return;
-    const cfg = huayuSettings();
+    const cfg = config();
     const unlit = cfg.unlitOpacity;
     const body = bodyColor(shape);
     const hot = hotColor(shape);
@@ -1204,7 +1206,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     sent: boolean,
   ): void => {
     if (!ctx || alpha <= 0.004) return;
-    const cfg = huayuSettings();
+    const cfg = config();
     const x = bubbleX(layout, site);
     const centerX = avatarCenterX(site);
     const centerY = avatarCenterY(top);
@@ -1394,7 +1396,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
   const paintBackdrop = (): void => {
     if (!ctx) return;
-    const cfg = huayuSettings();
+    const cfg = config();
     const off = cfg.bgMode === 'off';
     if (bgOffApplied !== off) {
       bgOffApplied = off;
@@ -1411,8 +1413,8 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   };
 
   const paintAvatar = (site: Site, top: number, alpha: number): void => {
-    if (!ctx || !huayuSettings().showAvatar || avatarSize <= 0) return;
-    const cfg = huayuSettings();
+    if (!ctx || !config().showAvatar || avatarSize <= 0) return;
+    const cfg = config();
     const r = avatarSize / 2;
     const cx = avatarCenterX(site);
     const cy = avatarCenterY(top);
@@ -1559,7 +1561,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     1 - (1 - from) * ringResponse(p, w, zeta);
 
   const motionOf = (site: Site, phase: number, kind: EnterKind): Motion => {
-    const cfg = huayuSettings();
+    const cfg = config();
     const p = reducedMotion.matches ? 1 : clamp01(phase);
     const dir = site === 'left' ? -1 : 1;
     const enterElastic = Math.max(0, Math.min(2, cfg.enterElastic));
@@ -1648,12 +1650,12 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   let pieceOwner: number[] = [];
 
   const splitKeyOf = (): string => {
-    const cfg = huayuSettings();
+    const cfg = config();
     return `${cfg.splitWords}|${Math.round(cfg.splitChars)}|${Math.round(cfg.splitChance * 100)}`;
   };
 
   const splitSong = (input: LumiereSongInput | null): LumiereSongInput | null => {
-    const cfg = huayuSettings();
+    const cfg = config();
     pieceOwner = [];
     if (!input) return null;
     if (!cfg.splitWords) {
@@ -1705,7 +1707,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
   const buildSides = (input: LumiereSongInput | null): Site[] => {
     const key = input?.trackKey ?? '';
-    const mode = huayuSettings().sideMode;
+    const mode = config().sideMode;
     const result: Site[] = [];
     let previous: Site | null = null;
     // 交替按「第几条消息」数，不按分段下标数：一句长歌词常被拆成几段，
@@ -1731,7 +1733,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   };
 
   const syncEntries = (index: number): void => {
-    const cfg = huayuSettings();
+    const cfg = config();
     const visible = Math.max(1, Math.round(cfg.visibleCount));
     // 一条聊天记录到底：屏幕上是「当前句往前数若干句」的连续窗口。
     const mine: number[] = [];
@@ -2042,7 +2044,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
       // 点标题那一行＝收起待播栏（和设置里的「待播列表」是同一个开关），
       // 收起来之后这块宽度直接还给画面；想再打开去效果设置里勾回来。
       if (y < Math.max(36, bodySize * 2.8) * 0.72) {
-        saveHuayuSettings({ ...huayuSettings(), showContacts: false });
+        if(!options.settings)saveHuayuSettings({ ...config(), showContacts: false });
         return;
       }
       for (const row of railRows) {
@@ -2162,7 +2164,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     for (const msg of locals) {
       // 只撑开不收回：这条消息属于聊天记录，靠长卷滚出视野正常隐退（上方 fadeTop 规则），
       // 不再按时间让它消失——那样会在它身上出现「到点垮掉」的断点。
-      if (msg.grow < 1) msg.grow = clamp01(msg.grow + dt / Math.max(0.08, huayuSettings().sendGrowMs / 1000));
+      if (msg.grow < 1) msg.grow = clamp01(msg.grow + dt / Math.max(0.08, config().sendGrowMs / 1000));
     }
     if (locals.length === 0) return;
     locals.sort((left, right) => (left.atIndex - right.atIndex) || (left.seq - right.seq));
@@ -2186,7 +2188,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     screenY: (y: number) => number,
   ): void => {
     if (!ctx || locals.length === 0) return;
-    const cfg = huayuSettings();
+    const cfg = config();
     for (const msg of locals) {
       const age = now - msg.bornAt;
       const enter = clamp01(age / Math.max(60, enterMs));
@@ -2232,7 +2234,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
         const from = start - windowMs;
         if (songMs >= from - 120) {
           ownChars = chars;
-          ownShown = huayuSettings().draftTyping
+          ownShown = config().draftTyping
             ? Math.floor(clamp01((songMs - from) / windowMs) * chars.length)
             : chars.length;
         }
@@ -2434,7 +2436,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
         paintBackdrop();
 
         // 整层淡入：切歌 / 跳播 / 刚进页面都从 0 起，避免上一首的句子闪一帧。
-        const cfg = huayuSettings();
+        const cfg = config();
         // 皮肤：auto 时按歌名抽一套，同一首歌每次进来都是同一套外观。
         if (cfg.randomShapes && (cfg !== sequenceSettings || songKey !== sequenceSong)) {
           sequenceSettings = cfg;

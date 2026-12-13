@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -12,6 +12,9 @@ internal static class AccountSources
     public const string Netease = "netease";
     public const string Qq = "qq";
     public const string Kugou = "kugou";
+
+    /// <summary>汽水音乐：cookie 登录（扫码被服务端版本门拦着，见 SodaLogin）。</summary>
+    public const string Soda = MusicSourceCatalog.Soda;
 
     // 平台清单统一登记在 MusicSourceCatalog：新增平台只改那里。
     public static readonly string[] All = MusicSourceCatalog.All.Select(item => item.Id).ToArray();

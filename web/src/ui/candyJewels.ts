@@ -1,3 +1,4 @@
+import type { wordGuide } from './candyGuide';
 import { firstFloat, isFloat } from './candyFloat';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as T from 'three';
@@ -117,6 +118,39 @@ export function confectionery() {
 }
 
 type Kit = ReturnType<typeof confectionery>;
+// One small sugar star leads the eye. Its trail samples the same lyric
+// clock, so it stays attached when the preview is paused or scrubbed.
+export function guidingStar(
+  kit: Kit,
+  group: T.Group,
+  guide: ReturnType<typeof wordGuide>,
+  colors: string[],
+  em: number,
+) {
+  const beads = Array.from({ length: 5 }, (_, k) =>
+    kit.make(group, k ? 'pearl' : 'star', k % 2 ? '#fffaf1' : colors[6], 188 - k),
+  );
+  for (const bead of beads) bead.material.depthWrite = false;
+  return {
+    update(ms: number, opacity: number) {
+      beads.forEach((bead, k) => {
+        const tip = opacity > 0.001 ? guide.tip(ms - k * 29) : null;
+        bead.visible = !!tip && tip.alpha > 0.005;
+        if (!tip || !bead.visible) return;
+        const scale = 1 - tip.z / 1292;
+        bead.position.set(tip.x * scale, tip.y * scale, tip.z);
+        bead.rotation.set(0.21 * Math.sin(ms * 0.006), 0.32 * tip.jump, ms * 0.0028 + tip.jump);
+        const size = Math.max(10, Math.min(32, em * 0.142));
+        bead.scale.setScalar(scale * size * (k ? 0.47 - 0.068 * k : 1 + 0.19 * tip.jump));
+        bead.material.uniforms.alpha.value =
+          opacity * tip.alpha * (k ? (0.9 - 0.14 * k) * (0.15 + 0.85 * tip.jump) : 1);
+      });
+    },
+    dispose() {
+      for (const bead of beads) bead.material.dispose();
+    },
+  };
+}
 export function sculpt(
   kit: Kit,
   group: T.Group,

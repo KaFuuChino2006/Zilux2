@@ -734,3 +734,53 @@
     animation-play-state: running;
   }
 }
+
+/* Four libraries share the space left by Recent. Size the decks against
+   the card, since the same window can have several sidebar widths. */
+.home-host .home .home-row[data-collection-count="4"] > .home-collections {
+  container: libraries / inline-size;
+  flex: 1 1 0;
+  display: flex;
+  flex-flow: row wrap;
+  gap: 14px;
+}
+.home-host .home .home-row[data-collection-count="4"] .home-collections > .home-liked {
+  container: library / inline-size;
+  flex: 1 1 calc(25% - 11px);
+}
+@container libraries (width < 1066px) {
+  .home-host .home .home-row[data-collection-count="4"] .home-collections > .home-liked {
+    flex-basis: calc(50% - 7px);
+  }
+}
+@container libraries (width < 526px) {
+  .home-host .home .home-row[data-collection-count="4"] .home-collections > .home-liked {
+    flex-basis: 100%;
+  }
+}
+@container library (width < 350px) {
+  .home-host .home .home-row .home-collections > .home-liked .daily-card {
+    gap: 10px;
+    padding: 14px 12px;
+  }
+  .home-host .home .home-row .home-collections > .home-liked .daily-card > .daily-deck {
+    width: clamp(66px, 29cqi, 96px);
+    margin-right: 27px;
+  }
+  .home-host .home .home-row .home-collections > .home-liked .daily-title {
+    font-size: clamp(15px, 5.8cqi, 18px);
+    white-space: nowrap;
+  }
+  .home-host .home .home-row .home-collections > .home-liked .daily-meta {
+    max-width: 100%;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .home-host .home .home-row .home-collections > .home-liked .daily-actions {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+@container library (width < 250px) {
+  .home-host .home .home-row .home-collections > .home-liked .daily-card { flex-direction: column; }
+}

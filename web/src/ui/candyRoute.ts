@@ -1,3 +1,4 @@
+import { PLUNGE, DROP_MIX, isDrop, dropNames, dropSpan, descent, dropProgress } from './candyDrop';
 import {
   floatNames,
   FLOAT_MIX,
@@ -57,6 +58,7 @@ export const routes = [
   '八字绕行',
   '蓄力甩镜',
   ...floatNames,
+  ...dropNames,
 ];
 export function trackSeed(key: string) {
   let s = 101;
@@ -88,42 +90,100 @@ export function deck(count: number, seed: number, family: (k: number) => number,
     }
     const id = pool.splice(best, 1)[0];
     recent.unshift(id);
-    recent.length = Math.min(recent.length, Math.floor(count / 3));
+    recent.length = Math.min(recent.length, Math.max(1, Math.floor(count / 3)));
     return id;
   };
 }
+export const depthRoute = (id: number) => id === DIVE || id === DEEP_MIX || isDeep(id);
+export function rotationPool(items: readonly number[], seed: number) {
+  const ids = [...new Set(items)];
+  const draw = deck(ids.length, seed, (k) => k);
+  return () => (ids.length === 0 ? 0 : ids.length === 1 ? ids[0] : ids[draw() - 1]);
+}
 const families = [0, 1, 2, 3, 4, 5, 1, 4, 3, 2, 4, 2, 5, 1, 4, 1];
-export function itinerary(lines: readonly { timeMs: number }[], seed: number, choice: number, depth = 1) {
+export function itinerary(
+  lines: readonly { timeMs: number }[],
+  seed: number,
+  choice: number,
+  depth = 1,
+  enabled = true,
+  selected: readonly number[] = [],
+  drops = true,
+  height = 1,
+) {
   let x = 0,
     y = 0,
     z = 0,
     roll = 0;
-  const normal = (n: number) => (n <= MATCH ? n : n + DEEP_MIX - MATCH);
-  const draw = deck(MATCH + 4, seed, (k) => families[k] ?? [1, 3, 5, 4][k - MATCH - 1]);
+  const normal = (n: number) => {
+    const k = enabled ? n : n + 1;
+    return k <= MATCH ? k : k + DEEP_MIX - MATCH;
+  };
+  const pool = (selected.length ? selected : [choice]).filter(
+    (id) => id > 0 && (enabled || !depthRoute(id)) && (drops || !(isDrop(id) || id === DROP_MIX)),
+  );
+  const pick = rotationPool(
+    pool.flatMap((id) =>
+      id === DEEP_MIX
+        ? Array.from({ length: VALLEY - HALO + 1 }, (_, i) => HALO + i)
+        : id === FLOAT_MIX
+          ? Array.from({ length: FLOAT_MIX - LIFT }, (_, i) => LIFT + i)
+          : id === DROP_MIX
+            ? Array.from({ length: DROP_MIX - PLUNGE }, (_, i) => PLUNGE + i)
+            : [id],
+    ),
+    seed ^ 0x58bb,
+  );
+  const fixed = pool.length === 1 ? pool[0] : 0;
+  const draw = deck(MATCH + (enabled ? 4 : 3), seed, (k) => families[normal(k)] ?? [1, 3, 5, 4][normal(k) - DOLLY]);
   const deep = deck(VALLEY - HALO + 1, seed ^ 0x43afd1, (k) => k, 1);
   const floats = deck(FLOAT_MIX - LIFT, seed ^ 0xb64c9, (k) => k);
-  let lastFlight = -4,
+  const falls = deck(DROP_MIX - PLUNGE, seed ^ 0x79e36, (k) => k, 1);
+  let lastDrop = -5,
+    lastFlight = -4,
     lastFloat = -3;
   return Array.from({ length: lines.length + 1 }, (_, i) => {
     const gap = (lines[i + 1]?.timeMs ?? Infinity) - (lines[i]?.timeMs ?? 0);
     // Leave a gentler move between long runs. Prefer longer musical phrases,
     // but keep occasional depth moves in a fast verse.
-    const due = i - lastFlight >= 4 || (i - lastFlight >= 3 && gap > 1750);
+    const due = enabled && i - lastDrop >= 2 && (i - lastFlight >= 4 || (i - lastFlight >= 3 && gap > 1750));
+    const selectedRoute = pool.length > 1 ? pick() : fixed;
+    const falling =
+      selectedRoute === DROP_MIX ||
+      (!selectedRoute && drops && !due && i - lastFlight >= 2 && i - lastDrop >= 7 && gap >= 1580);
     const drift =
-      choice === FLOAT_MIX || (!choice && !due && i - lastFloat >= 5 && (gap >= 1520 || i - lastFloat >= 7));
-    const route = drift
-      ? LIFT - 1 + floats()
-      : choice === DEEP_MIX || (!choice && due)
-        ? HALO - 1 + deep()
-        : choice ||
-          normal(
-            draw((k) =>
-              gap < 1450 ? ([SLIDE, SWING, REVEAL, MATCH, DROP].includes(k) ? 0.55 : -0.27) : k > MATCH ? 0.54 : 0,
-            ),
-          );
+      selectedRoute === FLOAT_MIX ||
+      (!selectedRoute && !due && i - lastFloat >= 5 && (gap >= 1520 || i - lastFloat >= 7));
+    const route = falling
+      ? PLUNGE - 1 + falls()
+      : drift
+        ? LIFT - 1 + floats()
+        : selectedRoute === DEEP_MIX || (!selectedRoute && due)
+          ? HALO - 1 + deep()
+          : selectedRoute ||
+            normal(
+              draw((k) =>
+                gap < 1450
+                  ? [SLIDE, SWING, REVEAL, MATCH, DROP].includes(normal(k))
+                    ? 0.55
+                    : -0.27
+                  : normal(k) > MATCH
+                    ? 0.54
+                    : 0,
+              ),
+            );
     if (isDeep(route)) lastFlight = i;
     const dir = trackSeed(seed + '|' + i) % 7 < 3 ? 1 : -1;
-    const key = { x, y, z, roll, route, dir, deep: isDeep(route), float: isFloat(route) };
+    const key = { x, y, z, roll, route, dir, deep: isDeep(route), float: isFloat(route), drop: isDrop(route) };
+    if (key.drop) {
+      lastDrop = i;
+      const [dx, dy, dz] = dropSpan(route, gap);
+      x += dir * dx;
+      y += dy * height;
+      z += dz;
+      roll = 0;
+      return key;
+    }
     if (key.float) {
       lastFloat = i;
       const [dx, dy, dz] = floatSpan(route);
@@ -271,6 +331,22 @@ export function lens(path: Path, p: number, width: number, spacing: number, bank
   const a = stop(path, i, width, spacing, bank),
     b = stop(path, i + 1, width, spacing, bank);
   const { route, dir } = a;
+  if (a.drop) {
+    const f = descent(route, dir, t, width);
+    return {
+      x: mix(a.x, b.x, f.u) + f.x,
+      y: mix(a.y, b.y, f.u) + f.y,
+      z: mix(a.z, b.z, f.u) + f.z,
+      roll: mix(a.roll, b.roll, f.u) + bank * f.bank,
+      swivel: f.swivel,
+      tilt: f.tilt,
+      free: f.free,
+      pull: f.pull,
+      focus: 0,
+      u: f.u,
+      wide: f.wide,
+    };
+  }
   if (a.deep) {
     const f = flight(route, dir, t, b.z - a.z);
     return {
@@ -435,7 +511,7 @@ export function followThrough(
   const incoming = lens(path, active - 0.17, width, spacing, bank);
   const carry = (delta: number, limit: number, gain = 0.33) => strength * limit * Math.tanh((gain * delta) / limit);
   pose.x += carry(end.x - incoming.x, width * 0.034);
-  pose.y += carry(end.y - incoming.y, 35);
+  pose.y += carry(end.y - incoming.y, path[active - 1].drop ? 83 : 35);
   pose.roll += carry(end.roll - incoming.roll, 0.029, 0.27);
   pose.swivel += carry(-incoming.swivel, 0.035, 0.31);
   pose.tilt += carry(-incoming.tilt, 0.031, 0.31);
@@ -460,6 +536,15 @@ export function boardPose(path: Path, i: number, phase: number, bank: number) {
     rz = 0,
     scale = 1,
     opacity = 1 - (leaving ? fade : ease((t - 0.28) / 0.62));
+  if (key.drop) {
+    const u = dropProgress(route, leaving ? t : 1 - t);
+    const peel = leaving ? ease(u / 0.24) : ease((1 - u) / 0.32);
+    opacity = 1 - ease(((leaving ? u : 1 - u) - 0.12) / 0.26);
+    rx = side * 0.56 * peel;
+    rz = side * dir * 0.18 * peel * bank;
+    z = -119 * peel;
+    scale = 1 - 0.13 * peel;
+  }
   if (key.deep) {
     if (route === BACK) {
       opacity = leaving ? 1 - ease((t - 0.43) / 0.31) : 1 - ease((t - 0.16) / 0.195);

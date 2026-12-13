@@ -93,6 +93,23 @@ const DEFAULT_SOURCES: SourceDescriptor[] = [
       { id: '320', label: '高', detail: '320 kbps · MP3' },
     ],
   },
+  {
+    id: 'soda',
+    label: '汽水音乐',
+    short: '汽',
+    accent: '#ffd21e',
+    loginMode: 'code',
+    loginHint: '用汽水音乐 App 扫码；接口被风控时从本机汽水客户端导入登录态',
+    feedKinds: ['daily'],
+    supportsWordLyrics: true,
+    supportsLikedWrite: true,
+    hasDaily30: false,
+    qualities: [
+      { id: 'standard', label: '标准', detail: 'AAC · 64 kbps' },
+      { id: 'high', label: '高', detail: 'AAC · 128 kbps' },
+      { id: 'lossless', label: '无损', detail: '需会员' },
+    ],
+  },
 ];
 
 /** 显示名映射：`SOURCE_LABEL[source]` 兼容旧写法，宿主返回后会被重填。 */
@@ -100,6 +117,7 @@ export const SOURCE_LABEL: Record<string, string> = {
   netease: '网易云',
   qq: 'QQ 音乐',
   kugou: '酷狗',
+  soda: '汽水',
   local: '本地',
 };
 

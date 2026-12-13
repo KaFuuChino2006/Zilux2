@@ -1,4 +1,4 @@
-﻿using Zilux2.Online.Account;
+using Zilux2.Online.Account;
 
 namespace Zilux2.Online.Library;
 
@@ -18,6 +18,7 @@ internal sealed class LibraryService : IDisposable
     private readonly NeteaseLibraryProvider _netease;
     private readonly QqLibraryProvider _qq;
     private readonly KugouLibraryProvider _kugou;
+    private readonly SodaLibraryProvider _soda;
     private readonly object _gate = new();
     private readonly Dictionary<string, SnapshotEntry> _snapshots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DetailEntry> _details = new(StringComparer.Ordinal);
@@ -29,9 +30,12 @@ internal sealed class LibraryService : IDisposable
         _netease = new NeteaseLibraryProvider(accounts);
         _qq = new QqLibraryProvider(accounts);
         _kugou = new KugouLibraryProvider(accounts);
+        _soda = new SodaLibraryProvider(accounts);
     }
 
-    public static string[] Sources => [AccountSources.Netease, AccountSources.Qq, AccountSources.Kugou];
+    // 汽水音乐排在最后：它的歌单详情匿名可读，但个人曲库要等登录态打通，overview 里会显示「未登录」。
+    public static string[] Sources =>
+        [AccountSources.Netease, AccountSources.Qq, AccountSources.Kugou, AccountSources.Soda];
 
     public void Dispose() => _disposed = true;
 
@@ -67,7 +71,8 @@ internal sealed class LibraryService : IDisposable
 
         limit = limit <= 0 ? DefaultPlaylistPageSize : Math.Min(limit, MaxPlaylistPageSize);
 
-        if (_accounts?.IsLoggedIn(source) != true)
+        // 汽水音乐的歌单是公开资源（playlist/detail 匿名可用），不需要登录也能打开。
+        if (_accounts?.IsLoggedIn(source) != true && !string.Equals(source, AccountSources.Soda, StringComparison.Ordinal))
         {
             throw new OnlineUpstreamException("该音源尚未登录，请先登录", 401);
         }
@@ -249,6 +254,7 @@ internal sealed class LibraryService : IDisposable
         AccountSources.Netease => _netease.GetSnapshotAsync(cancellationToken),
         AccountSources.Qq => _qq.GetSnapshotAsync(cancellationToken),
         AccountSources.Kugou => _kugou.GetSnapshotAsync(cancellationToken),
+        AccountSources.Soda => _soda.GetSnapshotAsync(cancellationToken),
         _ => throw new OnlineUpstreamException("暂不支持该音乐平台的该能力", 400),
     };
 
@@ -257,6 +263,7 @@ internal sealed class LibraryService : IDisposable
         AccountSources.Netease => _netease.GetPlaylistAsync(id, offset, limit, cancellationToken),
         AccountSources.Qq => _qq.GetPlaylistAsync(id, offset, limit, cancellationToken),
         AccountSources.Kugou => _kugou.GetPlaylistAsync(id, offset, limit, cancellationToken),
+        AccountSources.Soda => _soda.GetPlaylistAsync(id, offset, limit, cancellationToken),
         _ => throw new OnlineUpstreamException("暂不支持该音乐平台的该能力", 400),
     };
 
@@ -290,7 +297,9 @@ internal sealed class LibraryService : IDisposable
     {
         ThrowIfDisposed();
         source = NormalizeSource(source);
-        if (string.IsNullOrWhiteSpace(trackId) || trackId.Length > 64)
+        // 汽水/酷狗的 id 是复合标识（mediaId|vid|mediaType、hash|时长|专辑|MixSongID），
+        // 上限放到 200 才装得下；之前 64 会把汽水曲目直接判成非法 id。
+        if (string.IsNullOrWhiteSpace(trackId) || trackId.Length > 200)
         {
             throw new OnlineUpstreamException("缺少或非法的歌曲 id 参数", 400);
         }
@@ -305,6 +314,7 @@ internal sealed class LibraryService : IDisposable
             AccountSources.Netease => await _netease.CheckLikedAsync(trackId, cancellationToken).ConfigureAwait(false),
             AccountSources.Qq => await _qq.CheckLikedAsync(trackId, cancellationToken).ConfigureAwait(false),
             AccountSources.Kugou => await _kugou.CheckLikedAsync(trackId, cancellationToken).ConfigureAwait(false),
+            AccountSources.Soda => await _soda.CheckLikedAsync(trackId, cancellationToken).ConfigureAwait(false),
             _ => false,
         };
     }
@@ -334,6 +344,9 @@ internal sealed class LibraryService : IDisposable
                 break;
             case AccountSources.Kugou:
                 await _kugou.AddLikedAsync(trackId, title, artist, cancellationToken).ConfigureAwait(false);
+                break;
+            case AccountSources.Soda:
+                await _soda.AddLikedAsync(trackId, cancellationToken).ConfigureAwait(false);
                 break;
             default:
                 throw new OnlineUpstreamException("未知音源", 400);
@@ -370,6 +383,7 @@ internal sealed class LibraryService : IDisposable
             AccountSources.Netease => await _netease.CheckLikedManyAsync(ids, cancellationToken).ConfigureAwait(false),
             AccountSources.Qq => await _qq.CheckLikedManyAsync(ids, cancellationToken).ConfigureAwait(false),
             AccountSources.Kugou => await _kugou.CheckLikedManyAsync(ids, cancellationToken).ConfigureAwait(false),
+            AccountSources.Soda => await _soda.CheckLikedManyAsync(ids, cancellationToken).ConfigureAwait(false),
             _ => new Dictionary<string, bool>(StringComparer.Ordinal),
         };
     }
@@ -399,6 +413,9 @@ internal sealed class LibraryService : IDisposable
                 break;
             case AccountSources.Kugou:
                 await _kugou.RemoveLikedAsync(trackId, cancellationToken).ConfigureAwait(false);
+                break;
+            case AccountSources.Soda:
+                await _soda.RemoveLikedAsync(trackId, cancellationToken).ConfigureAwait(false);
                 break;
             default:
                 throw new OnlineUpstreamException("未知音源", 400);
@@ -456,6 +473,8 @@ internal sealed class LibraryService : IDisposable
                 .ConfigureAwait(false),
             AccountSources.Qq => await _qq.GetFeedAsync(kind, limit, cancellationToken).ConfigureAwait(false),
             AccountSources.Kugou when kind == "recent" => await _kugou.GetRecentAsync(limit, cancellationToken).ConfigureAwait(false),
+            AccountSources.Soda when kind == "daily" => await Soda.SodaProvider.DailyAsync(
+                _accounts.GetUserId(source), limit, cancellationToken).ConfigureAwait(false),
             AccountSources.Kugou when kind == "daily" => await _kugou.GetDailyAsync(limit, cancellationToken).ConfigureAwait(false),
             _ => throw new OnlineUpstreamException("暂不支持该音乐平台的该能力", 400),
         };

@@ -129,7 +129,9 @@ test('静默重铺不许把整页再演一遍，只有新并进来的才落地',
 test('切页先铺这一页的空壳，不让旧一屏挂在台上等网络', () => {
   const liked = app.slice(app.indexOf('private async showLiked('), app.indexOf('private async loadLikedMerged('));
   assert.doesNotMatch(liked, /void this\.switchStageLayer\(this\.wallHost\);/, '点击时就要换页，不能等 load 完');
-  assert.match(liked, /this\.renderWall\(\);\s*\n\s*if \(!anyOnline\) return;/, '先铺壳再等数据');
+  // 现在铺壳会显式告诉 renderWall「有没有在线数据」（决定空壳要不要入场动画），
+  // 断言只要求：先铺壳，紧接着在没登录时提前返回。
+  assert.match(liked, /this\.renderWall\([^)]*\);\s*\n\s*if \(!anyOnline\) return;/, '先铺壳再等数据');
 });
 
 // 2026-11-22 维护者：「用鼠标侧键前进后退的时候这个动画和我直接点击触发的是不一样的」

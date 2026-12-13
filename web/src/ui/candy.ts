@@ -3,7 +3,7 @@ import type { LumiereSongInput, LumiereStage } from './lumiere';
 import { onPlayer, type PlayerState } from './player';
 import { onLyricFont } from './lyricFont';
 import { playbackPulse } from '../core/audioTap';
-import { candyKey, candyOptions, type CandyOptions } from './candySettings';
+import { usesCover, candyKey, candyOptions, type CandyOptions } from './candySettings';
 import type { candyWorld } from './candyWorld';
 
 export function createCandyStage(): LumiereStage {
@@ -27,7 +27,7 @@ export function createCandyStage(): LumiereStage {
   let cover: CoverColors | null = null,
     coverKey = '';
   function updateCover(song: LumiereSongInput, state: PlayerState) {
-    if (options.palette !== 4) return;
+    if (!usesCover(options)) return;
     const url = state.track?.cover || song.coverUrl;
     const key = song.trackKey + '|' + (url ?? '');
     if (coverKey === key) return;
@@ -87,14 +87,7 @@ export function createCandyStage(): LumiereStage {
     dirty = false;
     if (rate) energy = Math.max(playbackPulse()?.level ?? 0, energy * Math.exp(-dt * 0.009));
     try {
-      world.draw(
-        song,
-        clock + song.lyricOffsetMs,
-        options,
-        energy,
-        reduced.matches,
-        options.palette === 4 ? cover : null,
-      );
+      world.draw(song, clock + song.lyricOffsetMs, options, energy, reduced.matches, usesCover(options) ? cover : null);
       if (!root.classList.contains('is-painted')) root.classList.add('is-painted', 'is-ready', 'is-content');
     } catch (error) {
       fail(error);

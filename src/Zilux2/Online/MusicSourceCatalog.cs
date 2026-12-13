@@ -1,4 +1,4 @@
-﻿using System.Text.Json.Serialization;
+using System.Text.Json.Serialization;
 
 namespace Zilux2.Online;
 
@@ -73,6 +73,7 @@ internal static class MusicSourceCatalog
     public const string Qq = "qq";
     public const string Kugou = "kugou";
     public const string Mvmp3 = "mvmp3";
+    public const string Soda = "soda";
 
     public static readonly IReadOnlyList<MusicSourceDescriptor> All =
     [
@@ -149,6 +150,29 @@ internal static class MusicSourceCatalog
             Qualities =
             [
                 new SourceQuality { Id = "high", Label = "高", Detail = "320 kbps · MP3" },
+            ],
+        },
+        new MusicSourceDescriptor
+        {
+            Id = Soda,
+            Label = "汽水音乐",
+            Short = "汽",
+            Accent = "#ffd21e",
+            // 协议来自汽水音乐桌面端 3.9.0 实测（_qishui/docs/）。这是第四个正式登录选项，
+            // 不做实验开关。播放依赖本机 node + bdms.node 签名侧车（缺依赖时搜索回空、不崩）；
+            Experimental = false,
+            Hidden = false,
+            LoginMode = "code",
+            LoginHint = "用汽水音乐 App 扫码；接口被风控时从本机汽水客户端导入登录态",
+            FeedKinds = ["daily"],
+            SupportsWordLyrics = true,
+            SupportsLikedWrite = true,
+            HasDaily30 = false,
+            Qualities =
+            [
+                new SourceQuality { Id = "standard", Label = "标准", Detail = "AAC · 约 64 kbps" },
+                new SourceQuality { Id = "high", Label = "高", Detail = "AAC · 约 128 kbps" },
+                new SourceQuality { Id = "lossless", Label = "无损", Detail = "需会员" },
             ],
         },
     ];

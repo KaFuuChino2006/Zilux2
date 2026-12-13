@@ -33,6 +33,7 @@ import { createHuayuStage, type HuayuStage } from './huayu';
 import { createShijianStage } from './shijian';
 import { createTextBetaStage } from './textbeta';
 import { createZhiyeStage } from './zhiye';
+import { createPixelStage } from './pixel';
 import { createCandyStage } from './candy';
 import { createZhaixingStage } from './zhaixing';
 import { createFlowStage, type FlowStage } from './flow';
@@ -1549,6 +1550,7 @@ export class LyricsView {
   private zhiyeStage: LumiereStage | null = null;
   /** 播放效果（摘星）舞台：歌词星群与银盘共用轨道相机。 */
   private zhaixingStage: LumiereStage | null = null;
+  private pixelStage: LumiereStage | null = null;
   private candyStage: LumiereStage | null = null;
   private poemStage: PoemStage | null = null;
   private pressureStage: PressureStage | null = null;
@@ -2295,6 +2297,7 @@ export class LyricsView {
       this.textBetaStage?.root,
       this.zhiyeStage?.root,
       this.zhaixingStage?.root,
+      this.pixelStage?.root,
       this.candyStage?.root,
       this.poemStage?.root,
       this.pressureStage?.root,
@@ -2325,11 +2328,12 @@ export class LyricsView {
     const shijianOn = mode === 'shijian';
     const textbetaOn = mode === 'textbeta';
     const zhiyeOn = mode === 'zhiye';
+    const pixelOn = mode === 'pixel';
     const candyOn = mode === 'candy';
     const zhaixingOn = mode === 'zhaixing';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = candyOn || textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || zhaixingOn || amOn;
+    const anyOn = pixelOn || candyOn || textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || textbetaOn || zhiyeOn || zhaixingOn || amOn;
     // 纯字 / 房间 / 唱片都由 canvas 画歌词，DOM 歌词与封面栏让位；什么时候藏由 CSS 的 is-painted 门槛决定，
     // 画布还没出像时默认歌词页仍然可见，不会闪灰。
     // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
@@ -2391,6 +2395,12 @@ export class LyricsView {
       stage.setTheme(lumiereThemeNow, lumierePaletteNow);
       createdStage = true;
     }
+    if (pixelOn && !this.pixelStage) {
+      const stage = createPixelStage();
+      this.mountStage(stage.root);
+      this.pixelStage = stage;
+      createdStage = true;
+    }
     if (candyOn && !this.candyStage) {
       const stage = createCandyStage();
       this.mountStage(stage.root);
@@ -2439,6 +2449,7 @@ export class LyricsView {
     this.root.classList.toggle('is-shijian', shijianOn);
     this.root.classList.toggle('is-textbeta', textbetaOn);
     this.root.classList.toggle('is-zhiye', zhiyeOn);
+    this.root.classList.toggle('is-pixel', pixelOn);
     this.root.classList.toggle('is-candy', candyOn);
     this.root.classList.toggle('is-zhaixing', zhaixingOn);
     // 重合单独一个类：壁纸在背后时它要保留纸底（不能走 screen 混合，否则纸和字一起被滤掉）。
@@ -2459,6 +2470,7 @@ export class LyricsView {
       : mode === 'shijian' ? '时之狭间'
       : mode === 'textbeta' ? 'BETA'
       : mode === 'zhiye' ? '零散'
+      : mode === 'pixel' ? '像素旅途'
       : mode === 'candy' ? '糖果飞行'
       : mode === 'zhaixing' ? '摘星'
       : mode === 'am' ? 'AM'
@@ -2523,6 +2535,8 @@ export class LyricsView {
       if (zhiyeOn) zhiye.activate();
       else zhiye.deactivate();
     }
+    if (pixelOn) this.pixelStage?.activate();
+    else this.pixelStage?.deactivate();
     if (candyOn) this.candyStage?.activate();
     else this.candyStage?.deactivate();
     const zhaixing = this.zhaixingStage;
@@ -2537,7 +2551,7 @@ export class LyricsView {
     const am = this.amStage;
     if (amOn) am?.activate();
     else am?.deactivate();
-    const stageRoot = candyOn ? this.candyStage?.root : sakuraOn ? this.sakuraStage?.root : amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : zhaixingOn ? zhaixing?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
+    const stageRoot = pixelOn ? this.pixelStage?.root : candyOn ? this.candyStage?.root : sakuraOn ? this.sakuraStage?.root : amOn ? am?.root : pressureOn ? pressure?.root : poemOn ? poem?.root : huayuOn ? huayu?.root : shijianOn ? shijian?.root : textbetaOn ? textbeta?.root : zhiyeOn ? zhiye?.root : zhaixingOn ? zhaixing?.root : flowOn ? flow?.root : roomOn ? room?.root : vinylOn ? vinyl?.root : stage?.root;
     const painted = stageRoot ? stageRoot.classList.contains('is-painted') : false;
     const failed = stageRoot ? stageRoot.classList.contains('is-failed') : false;
     if (anyOn && stageRoot && !painted && !failed) {
@@ -2713,6 +2727,7 @@ export class LyricsView {
     this.shijianStage?.setSong(input);
     this.textBetaStage?.setSong(input);
     this.zhiyeStage?.setSong(input);
+    this.pixelStage?.setSong(input);
     this.candyStage?.setSong(input);
     this.zhaixingStage?.setSong(input);
     this.poemStage?.setSong(input);
@@ -3463,7 +3478,7 @@ export class LyricsView {
   private lumiereCoversLyrics(): boolean {
     const mode = lumiereMode();
     if (mode === 'off') return false;
-    const stage = mode === 'candy' ? this.candyStage : mode === 'sakura' ? this.sakuraStage : mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : mode === 'zhaixing' ? this.zhaixingStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
+    const stage = mode === 'pixel' ? this.pixelStage : mode === 'candy' ? this.candyStage : mode === 'sakura' ? this.sakuraStage : mode === 'am' ? this.amStage : mode === 'pressure' ? this.pressureStage : mode === 'poem' ? this.poemStage : mode === 'zhiye' ? this.zhiyeStage : mode === 'zhaixing' ? this.zhaixingStage : (mode === 'flow' || mode === 'overlap' || mode === 'wenflash') ? this.flowStage : mode === 'room' ? this.roomStage : mode === 'vinyl' ? this.vinylStage : this.lumiereText;
     if (!stage) return false;
     const classes = stage.root.classList;
     return classes.contains('is-on') && classes.contains('is-ready')
@@ -4059,7 +4074,9 @@ export class LyricsView {
     this.textBetaStage = null;
     this.zhiyeStage?.dispose();
     this.zhiyeStage = null;
+    this.pixelStage?.dispose();
     this.candyStage?.dispose();
+    this.pixelStage = null;
     this.candyStage = null;
     this.zhaixingStage?.dispose();
     this.zhaixingStage = null;

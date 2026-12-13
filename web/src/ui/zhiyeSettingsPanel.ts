@@ -1,9 +1,9 @@
+import {effectPreview} from './effectPreview';
+import {installSettingsSections} from './settingsSections';
 /**
  * 「零散」设置面板。
  *
  * 左边用真实的零散舞台跑一段合成歌词做实时预览；右边按「运镜 / 散字 / 排版」分组。
- * 拖动滑杆时不是等保存才生效：草稿通过 previewZhiyeSettings 换掉活设置对象，
- * 预览与正在播放的画面都会立刻跟着变；取消则 restoreZhiyeSettings 读回存档。
  *
  * 以后加参数：在 zhiyeSettings.ts 的 ZHIYE_RANGES 里添一行，再到下面 GROUPS 里决定归组；
  * 不归组也不会丢，会落到「其它」。
@@ -17,8 +17,6 @@ import {
   ZHIYE_DEFAULTS,
   ZHIYE_RANGES,
   normalizeZhiyeSettings,
-  previewZhiyeSettings,
-  restoreZhiyeSettings,
   saveZhiyeSettings,
   zhiyeSettings,
   ZHIYE_TEXT_MODES,
@@ -135,17 +133,17 @@ export function openZhiyeSettingsSheet(): void {
   const presetButtons: HTMLButtonElement[] = [];
   const groupsHost = h('div', { class: 'ts-groups' });
 
-  const previewStarted = performance.now();
+  const timeline=effectPreview(previewSongForTrack());
   const previewRoot = h('div', { class: 'ts-preview-stage shijian-preview-stage zhiye-preview-stage' });
   const previewStage = createZhiyeStage({
-    preview: { clock: (now) => (now - previewStarted) % PREVIEW_CYCLE_MS },
+    preview: { clock: () => timeline.position,settings:()=>draft },
   });
   previewRoot.append(previewStage.root);
 
   const apply = (next: ZhiyeSettings): void => {
     draft = next;
-    // 立刻生效：预览舞台与背后正在播的画面都读同一个活对象。
-    previewZhiyeSettings(draft);
+
+    previewStage.applyTextSettings();
     activePreset = null;
     updatePresetState();
   };
@@ -483,6 +481,7 @@ export function openZhiyeSettingsSheet(): void {
       groupsHost.append(box);
     }
 
+    installSettingsSections(groupsHost,[{"id":"part0","label":"外观","titles":["背景","文字颜色","纸面"]},{"id":"part1","label":"运镜","titles":["运镜"]},{"id":"part2","label":"散字","titles":["散字"]},{"id":"part3","label":"排版","titles":["排版"]}]);
     // replaceChildren 会把高度清零，滚动位置跟着回到顶部；这里补回去。
     if (scrollHost) scrollHost.scrollTop = keepScroll;
     updatePresetState();
@@ -501,7 +500,7 @@ export function openZhiyeSettingsSheet(): void {
     btn.onclick = () => {
       const next = normalizeZhiyeSettings({ ...ZHIYE_DEFAULTS, ...preset.values });
       draft = next;
-      previewZhiyeSettings(next);
+      previewStage.applyTextSettings();
       activePreset = preset.id;
       render();
     };
@@ -535,7 +534,7 @@ export function openZhiyeSettingsSheet(): void {
     document.removeEventListener('keydown', key, true);
     stopCoverWatch?.();
     stopCoverWatch = null;
-    previewStage.dispose();
+    timeline.dispose();previewStage.dispose();
     root.remove();
     opened = null;
     previousFocus?.focus();
@@ -545,22 +544,19 @@ export function openZhiyeSettingsSheet(): void {
       e.preventDefault();
       e.stopPropagation();
       // 关窗 ≠ 接受：草稿没有保存，Esc 要和「取消」一样回到存档里的值。
-      restoreZhiyeSettings();
+
       close();
     }
   };
   const reset = h('button', { class: 'ts-btn is-quiet', text: '恢复默认' });
   reset.onclick = () => {
     draft = { ...ZHIYE_DEFAULTS };
-    previewZhiyeSettings(draft);
+    previewStage.applyTextSettings();
     activePreset = 'original';
     render();
   };
   const cancel = h('button', { class: 'ts-btn', text: '取消' });
-  cancel.onclick = () => {
-    restoreZhiyeSettings();
-    close();
-  };
+  cancel.onclick = close;
   const save = h('button', { class: 'ts-btn is-primary', text: '保存' });
   save.onclick = () => {
     saveZhiyeSettings(draft);
@@ -568,10 +564,7 @@ export function openZhiyeSettingsSheet(): void {
     close();
   };
   const exit = h('button', { class: 'icon-btn', title: '关闭' }, icon('close', 16));
-  exit.onclick = () => {
-    restoreZhiyeSettings();
-    close();
-  };
+  exit.onclick = close;
 
   root.append(
     h(
@@ -603,14 +596,15 @@ export function openZhiyeSettingsSheet(): void {
 
   root.onpointerdown = (e) => {
     if (e.target === root) {
-      restoreZhiyeSettings();
+
       close();
     }
   };
+  installSettingsSections(groupsHost,[{"id":"part0","label":"外观","titles":["背景","文字颜色","纸面"]},{"id":"part1","label":"运镜","titles":["运镜"]},{"id":"part2","label":"散字","titles":["散字"]},{"id":"part3","label":"排版","titles":["排版"]}]);
   document.body.append(root);
   opened = root;
   coverSeen = coverSignature();
-  previewStage.setSong(previewSongForTrack());
+  timeline.mount(root,song=>previewStage.setSong(song));
   previewStage.activate();
   // 换歌才重建：同一首的位置更新不动预览，避免整页重排卡顿。
   stopCoverWatch = onPlayer(() => {
@@ -618,7 +612,7 @@ export function openZhiyeSettingsSheet(): void {
     const next = coverSignature();
     if (next === coverSeen) return;
     coverSeen = next;
-    previewStage.setSong(previewSongForTrack());
+    if(timeline.song.trackKey===PREVIEW_SONG.trackKey)previewStage.setSong(previewSongForTrack());
   });
   document.addEventListener('keydown', key, true);
   exit.focus();

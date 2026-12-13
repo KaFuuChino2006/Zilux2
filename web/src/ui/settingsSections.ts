@@ -51,10 +51,10 @@ export function installSettingsSections(groupsHost: HTMLElement, defs: SettingsS
     state.buttons.delete(id);
   }
 
-  const byTitle = new Map<string, HTMLElement>();
-  for (const group of Array.from(groupsHost.querySelectorAll<HTMLElement>('.ts-group'))) {
+  const byTitle = new Map<string, HTMLElement[]>();
+  for (const group of Array.from(groupsHost.querySelectorAll<HTMLElement>(':scope > .ts-group, :scope > .ts-section > .ts-group'))) {
     const title = group.querySelector('.ts-group-title')?.textContent?.trim() ?? '';
-    if (title) byTitle.set(title, group);
+    byTitle.set(title,[...(byTitle.get(title)??[]),group]);
   }
 
   const sections = new Map<string, HTMLElement>();
@@ -63,7 +63,7 @@ export function installSettingsSections(groupsHost: HTMLElement, defs: SettingsS
     for (const title of def.titles) {
       const group = byTitle.get(title);
       if (group) {
-        section.append(group);
+        section.append(...group);
         byTitle.delete(title);
       }
     }
@@ -71,7 +71,7 @@ export function installSettingsSections(groupsHost: HTMLElement, defs: SettingsS
   }
   // 以后新增但还没归类的分组放到第一段，避免设置项从界面上消失。
   const first = sections.get(defs[0]!.id);
-  if (first) first.append(...byTitle.values());
+  if (first) first.append(...Array.from(byTitle.values()).flat());
   groupsHost.replaceChildren(...sections.values());
   state.sections = sections;
 
@@ -80,7 +80,7 @@ export function installSettingsSections(groupsHost: HTMLElement, defs: SettingsS
   activate(state, active, false);
   // 面板初次挂载时还没有布局，下一帧再校正一次滚动位置。
   requestAnimationFrame(() => {
-    if (state!.sections === sections) activate(state!, active, false);
+    if (state!.sections === sections && column.dataset.settingsSection===active) activate(state!, active, false);
   });
 }
 

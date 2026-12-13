@@ -1,5 +1,5 @@
+import {effectPreview} from './effectPreview';
 import { h, icon, toast } from './dom';
-import { lyricPreviewSong } from './lyrics';
 import { overlapPreviewSong } from './overlapSettingsPanel';
 import { createWenflashScene } from './overlapScene';
 import { flowCoverPalette } from './flow';
@@ -182,27 +182,16 @@ export function openWenflashSettingsSheet() {
   if (document.getElementById('wenflash-settings')) return;
   const previousFocus = document.activeElement;
   const draft = currentWenflashSettings();
-  const song = lyricPreviewSong() ?? overlapPreviewSong();
-  const start = Math.max(0, (song.lines[0]?.timeMs ?? 0) - 500);
-  const end = Math.max(start + 4000, song.durationMs || 24000);
-  let position = start, playing = true, frameId = 0, last = 0;
+  const timeline=effectPreview(overlapPreviewSong());
   const stage = h('div', {class:'ts-preview-stage'});
   const hint = h('div', {class:'ts-preview-hint', text:'拖动进度可查看逐字入场与闪烁。'});
   const scene = createWenflashScene(() => {}, () => { hint.textContent = '预览加载失败'; });
   stage.append(scene.root);
-  scene.setSong(song);
-  scene.setPalette(flowCoverPalette());
-  const seek = h('input', {type:'range', class:'ts-range', min:String(start), max:String(end), value:String(start), 'aria-label':'预览进度'});
-  function paint() {
-    withWenflashSettings(draft, () => scene.update(position));
-    seek.value = String(position);
-  }
-  seek.oninput = () => { position = Number(seek.value); paint(); };
-  const pause = h('button', {class:'ts-btn', text:'暂停预览'});
-  pause.onclick = () => { playing = !playing; pause.textContent = playing ? '暂停预览' : '继续预览'; };
-  const replay = h('button', {class:'ts-btn is-quiet', text:'从头预览'});
-  replay.onclick = () => { position = start; paint(); };
 
+  scene.setPalette(flowCoverPalette());
+  function paint() {
+    withWenflashSettings(draft, () => scene.update(timeline.position));
+  }
   const numberRows: NumberRow[] = [];
   const colorRows: ColorRow[] = [];
   const colorRow = (key: GlowColorKey, label: string) => {
@@ -858,7 +847,7 @@ export function openWenflashSettingsSheet() {
   reset.onclick = () => { Object.assign(draft, defaultWenflashSettings()); sync(); };
   const root = h('div', {class:'sheet text-sheet vinyl-sheet flow-sheet overlap-sheet', id:'wenflash-settings'});
   function close() {
-    cancelAnimationFrame(frameId);
+    timeline.dispose();
     scene.dispose();
     restoreWenflashSettings();
     document.removeEventListener('keydown', keydown, true);
@@ -874,10 +863,10 @@ export function openWenflashSettingsSheet() {
   exit.onclick = close;
   root.append(h('div', {class:'ts-panel', role:'dialog', 'aria-modal':'true', 'aria-label':'文闪设置'},
     h('div', {class:'sheet-head lp-head ts-head'}, h('div', {class:'lp-head-text'},
-      h('div', {class:'sheet-title', text:'文闪设置'}), h('div', {class:'lp-head-song', text:'文闪 · '+song.title})), exit),
+      h('div', {class:'sheet-title', text:'文闪设置'}), h('div', {class:'lp-head-song', text:'文闪'})), exit),
     h('div', {class:'ts-body'},
       h('div', {class:'ts-preview-col'}, h('div', {class:'ts-preview-label', text:'实时预览'}), stage,
-        h('div', {class:'overlap-preview-controls'}, seek, pause, replay), hint),
+        hint),
       h('div', {class:'ts-left'}, h('div', {class:'ts-groups'},
         presetGroup,
         h('div', {class:'ts-group'},
@@ -1180,11 +1169,6 @@ export function openWenflashSettingsSheet() {
   document.body.append(root);
   document.addEventListener('keydown', keydown, true);
   exit.focus();
+  timeline.mount(root,song=>scene.setSong(song),paint);
   sync();
-  function frame(now: number) {
-    if (playing) { position = start + (position - start + (last ? now - last : 0)) % (end - start); paint(); }
-    last = now;
-    frameId = requestAnimationFrame(frame);
-  }
-  frameId = requestAnimationFrame(frame);
 }

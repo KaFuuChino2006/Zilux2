@@ -73,6 +73,7 @@ import {
   refreshAccounts,
   requestQr,
   verifyAccounts,
+  webLogin,
   type AccountSource,
   type LoginSession,
 } from '../core/account';
@@ -490,7 +491,7 @@ import { openTextSettingsSheet } from './textSettingsPanel';
 import { openHuayuSettingsSheet } from './huayuSettingsPanel';
 import { openShijianSettingsSheet } from './shijianSettingsPanel';
 import { openZhiyeSettingsSheet } from './zhiyeSettingsPanel';
-import { openCandySettings } from './worldSettingsPanel';
+import { openCandySettings, openPixelSettings } from './worldSettingsPanel';
 import { openZhaixingSettingsSheet } from './zhaixingSettingsPanel';
 import { openAnimationSettings } from './animationSettingsPanel';
 import { textBetaSettings } from './textbetaSettings';
@@ -3491,16 +3492,18 @@ export class App {
     } catch (err) {
       console.warn('[app] netease hot playlists failed', err);
     }
-    // 每日推荐歌单：双平台各取一页，按顺序交错合并，一排里两个平台都有。
+    // 每日推荐歌单：三个来源各取一页，按顺序交错合并（汽水未登录时返回空，不影响另外两家）。
     const recommendPlaylists: LibraryPlaylist[] = [];
     try {
-      const [neteaseRecommend, qqRecommend] = await Promise.all([
+      const [neteaseRecommend, qqRecommend, sodaRecommend] = await Promise.all([
         fetchRecommendedPlaylists('netease', 0, 10).catch(() => null),
         fetchRecommendedPlaylists('qq', 0, 10).catch(() => null),
+        fetchRecommendedPlaylists('soda', 0, 10).catch(() => null),
       ]);
-      const max = Math.max(neteaseRecommend?.playlists.length ?? 0, qqRecommend?.playlists.length ?? 0);
+      const recommendLists = [neteaseRecommend, qqRecommend, sodaRecommend];
+      const max = Math.max(...recommendLists.map((list) => list?.playlists.length ?? 0));
       for (let index = 0; index < max; index += 1) {
-        for (const list of [neteaseRecommend, qqRecommend]) {
+        for (const list of recommendLists) {
           const item = list?.playlists[index];
           if (!item) continue;
           recommendPlaylists.push({
@@ -9895,7 +9898,7 @@ export class App {
       this.accountBtn.append(icon('user', 18));
       this.accountBtn.title = '账号';
     } else {
-      for (const account of accounts.slice(0, 3)) {
+      for (const account of accounts) {
         this.accountBtn.append(
           account.avatarDataUrl
             ? h('img', { src: account.avatarDataUrl, alt: SOURCE_LABEL[account.source] ?? account.source })
@@ -10086,7 +10089,7 @@ export class App {
             'div',
             {},
             h('h1', { class: 'login-title', text: '登录音乐平台' }),
-            h('p', { class: 'login-sub', text: '选择平台后扫码，或点击本机 QQ 头像直接登录；两个平台可分别登录。' }),
+            h('p', { class: 'login-sub', text: '选择平台后扫码登录；网易云、QQ 音乐还支持点击本机 QQ 头像直接登录。' }),
           ),
           closeBtn,
         ),
@@ -10154,7 +10157,9 @@ export class App {
         ? '支持手机 QQ、微信、QQ 音乐 App 扫码登录'
         : source === 'kugou'
           ? '使用酷狗 App 扫一扫登录'
-          : '使用手机 QQ 扫码登录网易云音乐',
+          : source === 'soda'
+            ? '用汽水音乐 App 扫一扫；扫码接口被风控时改用下方「从本机客户端导入」'
+            : '使用手机 QQ 扫码登录网易云音乐',
     });
     const action = h('button', { class: 'btn is-primary', text: '刷新二维码' }) as HTMLButtonElement;
     let session: LoginSession | null = null;
@@ -10178,9 +10183,11 @@ export class App {
         ? ['手机 QQ 扫码', '微信扫一扫', 'QQ 音乐 App 扫码']
         : source === 'kugou'
           ? ['酷狗 App 扫一扫']
-          : neteaseChannel === 'ptlogin'
-            ? ['手机 QQ 扫一扫', '在手机上确认登录网易云']
-            : ['网易云音乐 App 扫一扫'];
+          : source === 'soda'
+            ? ['汽水音乐 App 扫一扫']
+            : neteaseChannel === 'ptlogin'
+              ? ['手机 QQ 扫一扫', '在手机上确认登录网易云']
+              : ['网易云音乐 App 扫一扫'];
       hints.append(...labels.map(text => h('span', { class: 'login-scan-hint', text })));
     };
     const pollRequests = new Set<string>();
@@ -10272,9 +10279,11 @@ export class App {
             ? '支持手机 QQ、微信、QQ 音乐 App 扫码登录'
             : source === 'kugou'
               ? '使用酷狗 App 扫一扫登录'
-              : primaryChannel === 'ptlogin'
-                ? '使用手机 QQ 扫码登录网易云音乐'
-                : '使用网易云音乐 App 扫一扫登录';
+              : source === 'soda'
+                ? '用汽水音乐 App 扫一扫；扫码接口被风控时改用下方「从本机客户端导入」'
+                : primaryChannel === 'ptlogin'
+                  ? '使用手机 QQ 扫码登录网易云音乐'
+                  : '使用网易云音乐 App 扫一扫登录';
           timer = window.setInterval(() => void poll(), 2000);
         })
         .catch(async (err: unknown) => {
@@ -10294,7 +10303,25 @@ export class App {
           }
           console.warn('[app] request qr failed', err);
           qrHost.classList.remove('is-loading');
-          if (!quickBusy) note.textContent = '获取二维码失败，点刷新重试';
+          const reason = err instanceof Error ? err.message : '';
+          // 拿不到码时不要留一个空白方块：直接把原因写在二维码位置，别让人以为界面卡住。
+          qrHost.textContent = '';
+          qrHost.append(
+            h(
+              'div',
+              { class: 'qr-fallback' },
+              h('div', { class: 'qr-fallback-title', text: '暂时取不到二维码' }),
+              h('div', { class: 'qr-fallback-text', text: reason || '点下面的按钮重试' }),
+              ...(source === 'soda'
+                ? [h('div', { class: 'qr-fallback-text', text: '可以先退出汽水音乐客户端，用下面的「从本机客户端导入」登录' })]
+                : []),
+            ),
+          );
+          if (!quickBusy) {
+            note.textContent = source === 'soda' && reason
+              ? `扫码接口暂不可用（${reason}），请改用下方「从本机客户端导入」或「粘贴 Cookie」`
+              : '获取二维码失败，点刷新重试';
+          }
           action.textContent = '重新生成';
         })
         .finally(() => {
@@ -10393,7 +10420,8 @@ export class App {
       }
     };
     quickRefresh.addEventListener('click', () => void detectQuickAccounts());
-    void detectQuickAccounts();
+    // 汽水音乐没有网页/QQ 快捷登录，只有 App 扫码与本机客户端导入两条路，别在它下面探测本机 QQ。
+    if (source !== 'soda') void detectQuickAccounts();
     const cookieBtn = source === 'kugou'
       ? h('button', { class: 'login-quick-refresh', type: 'button', text: '导入 Cookie' })
       : null;
@@ -10409,12 +10437,96 @@ export class App {
           toast(`导入失败：${error instanceof Error ? error.message : String(error)}`, 'error');
         });
     });
+    const sodaImportBtn = source === 'soda'
+      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '从本机客户端导入' })
+      : null;
+    sodaImportBtn?.addEventListener('click', () => {
+      if (sodaImportBtn.disabled) return;
+      sodaImportBtn.disabled = true;
+      note.textContent = '正在读取本机汽水登录态（需要先退出汽水音乐客户端）…';
+      void webLogin('soda' as AccountSource)
+        .then(async () => {
+          await refreshAccounts();
+          if (cancelled) return;
+          toast('已导入汽水音乐登录态');
+          this.refreshAccountDependentViews();
+          onAccountChanged();
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          note.textContent = `导入失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          sodaImportBtn.disabled = false;
+        });
+    });
+    const sodaCookieBtn = source === 'soda'
+      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '粘贴 Cookie' })
+      : null;
+    sodaCookieBtn?.addEventListener('click', () => {
+      const cookie = window.prompt('粘贴 api.qishui.com 的 Cookie（至少包含 sessionid）', '');
+      if (!cookie || !cookie.trim()) return;
+      void importCookie('soda' as AccountSource, cookie.trim())
+        .then(async () => {
+          await refreshAccounts();
+          if (cancelled) return;
+          toast('汽水音乐 Cookie 已导入');
+          this.refreshAccountDependentViews();
+          onAccountChanged();
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          toast(`导入失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+        });
+    });
+    // 客户端在跑时 cookie 库被独占。「关闭客户端并导入」把用户从托盘里找退出的活儿也省了。
+    const sodaForceBtn = source === 'soda'
+      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '关闭汽水音乐并导入' })
+      : null;
+    sodaForceBtn?.addEventListener('click', () => {
+      if (sodaForceBtn.disabled) return;
+      if (typeof window.confirm === 'function'
+        && !window.confirm('会先关闭正在运行的汽水音乐客户端，再导入它的登录态。继续？')) {
+        return;
+      }
+      sodaForceBtn.disabled = true;
+      sodaImportBtn && (sodaImportBtn.disabled = true);
+      note.textContent = '正在关闭汽水音乐并读取登录态…';
+      void webLogin('soda' as AccountSource, true)
+        .then(async () => {
+          await refreshAccounts();
+          if (cancelled) return;
+          toast('已导入汽水音乐登录态');
+          this.refreshAccountDependentViews();
+          onAccountChanged();
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          note.textContent = `导入失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          sodaForceBtn.disabled = false;
+          sodaImportBtn && (sodaImportBtn.disabled = false);
+        });
+    });
+    const sodaActions = sodaImportBtn || sodaCookieBtn
+      ? h(
+        'div',
+        { class: 'login-qr-channels', role: 'group', 'aria-label': '汽水登录兜底' },
+        ...(sodaImportBtn ? [sodaImportBtn] : []),
+        ...(sodaCookieBtn ? [sodaCookieBtn] : []),
+        ...(sodaForceBtn ? [sodaForceBtn] : []),
+      )
+      : null;
     const root = h(
       'div',
       { class: 'login-panel' },
       ...(source === 'netease' ? [channels] : []),
       ...(cookieBtn ? [cookieBtn] : []),
-      h('div', { class: 'login-qr-row' }, qrHost, quickRow),
+      ...(sodaActions ? [sodaActions] : []),
+      // 汽水只有 App 扫码这一条扫码路，QQ 头像快捷登录在它这儿没有意义：
+      // 整行不挂进 DOM（hidden 属性会被 .login-quick 的 display:flex 盖掉）。
+      h('div', { class: 'login-qr-row' }, qrHost, ...(source === 'soda' ? [] : [quickRow])),
       note,
       action,
       hints,
@@ -12789,6 +12901,7 @@ export class App {
         overlap: {action:'重合设置…',hint:'配色、字号、跟随运镜、旋转概率与角度、落点散开、旧句消散、括号/轨迹/弧线/刻度尺'},
         huayu: {action:'话语设置…',hint:'布局（字号/同屏条数/落点/气泡宽度/圆角/分侧）、外观（气泡外观/贴纸歪斜/浓度/未唱亮度/辉光/译文/双勾/时间戳/头像）、动效（入场/出场/入场时长与位移/回弹/跟随/正在输入）'},
         zhiye: {action:'零散设置…',hint:'运镜（跟随幅度/换句时长/贝塞尔曲线）、散字（密度/寿命/漂移/自转）、排版（字号/景深）'},
+        pixel: {action:'像素旅途设置…',hint:'选择旅途风景、踩字冒险、像素爆破和世界漫游，调整歌词与画质'},
         candy: {action:'糖果飞行设置…',hint:'设置封面配色、镜头路线、文字弹性、唱词互动与自动拆句'},
         zhaixing: {action:'摘星设置…',hint:'调整银河色彩、倾角、转速、亮度和星尘聚字节奏，预览歌词与译文'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
@@ -12810,6 +12923,7 @@ export class App {
         const open =
           mode === 'am' ? openAmSettingsSheet
             : mode === 'zhiye' ? openZhiyeSettingsSheet
+            : mode === 'pixel' ? openPixelSettings
             : mode === 'candy' ? openCandySettings
             : mode === 'zhaixing' ? openZhaixingSettingsSheet
             : mode === 'shijian' ? openShijianSettingsSheet

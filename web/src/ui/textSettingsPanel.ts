@@ -1,3 +1,4 @@
+import {effectPreview} from './effectPreview';
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
@@ -22,7 +23,7 @@ const TEXT_SECTIONS = [
   {id: 'layout', label: '排版', titles: ['排版与动效']},
   {id: 'light', label: '光感', titles: ['光柱与光感']},
 ];
-import { applyLyricTextSettings, lyricPreviewSong, lyricsLumierePalette, lyricsLumiereTheme } from './lyrics';
+import { applyLyricTextSettings, lyricsLumierePalette, lyricsLumiereTheme } from './lyrics';
 import { playerState } from './player';
 import {
   DEFAULT_TEXT_SETTINGS,
@@ -147,20 +148,22 @@ export function openTextSettingsSheet(scope = 'default'): void {
   const previewLabel = h('div', { class: 'ts-preview-label', text: '实时预览' });
   const previewHint = h('div', {
     class: 'ts-preview-hint',
-    text: '这一格是独立的预览画面，跟着当前播放进度走：改任何一项都会立刻在这里重绘。',
+    text: '可暂停预览或拖动进度，歌曲播放不受影响。',
   });
 
-  const previewSong = lyricPreviewSong() ?? demoPreviewSong();
+  const timeline=effectPreview(demoPreviewSong());
+  const previewSong=timeline.song;
   let previewStage: LumiereStage | null = null;
   try {
     previewStage = createLumiereStage({
       textOnly: true,
+      preview:timeline,
       theme: lyricsLumiereTheme(),
       palette: lyricsLumierePalette(),
     });
     // 舞台默认 mode 是 'off'：创建完成后若仍是 off 会把刚建好的运行时直接销毁，必须先置为 text。
     previewStage.setMode('text');
-    previewStage.setSong(previewSong);
+    previewStage.applyTextSettings({...draft});
     previewHost.append(previewStage.root);
     previewStage.activate();
   } catch (err) {
@@ -175,6 +178,8 @@ export function openTextSettingsSheet(scope = 'default'): void {
   };
 
   const close = (revert: boolean): void => {
+    if(!openSheet)return;
+    timeline.dispose();
     document.removeEventListener('keydown', onKey, true);
     if (revert) applyLyricTextSettings();
     previewStage?.dispose();
@@ -481,5 +486,6 @@ export function openTextSettingsSheet(scope = 'default'): void {
   renderRows();
   document.body.append(root);
   openSheet = root;
+  timeline.mount(root,song=>previewStage?.setSong(song));
   document.addEventListener('keydown', onKey, true);
 }
