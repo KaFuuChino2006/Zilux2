@@ -1,11 +1,3 @@
-/*
- * SPDX-License-Identifier: AGPL-3.0-only
- * Copyright (c) 2026 chthollyphile (Folia, https://github.com/chthollyphile/folia-major)
- * 本文件中的 pairByTime 改编自 Folia v0.7.21 的
- * src/utils/lyrics/parserCore.ts（findTranslationsForSortedStartTimes）。
- * 修改：适配 Zilux2 的 LyricLine 模型（2026-11-06）。
- * 本文件按 AGPL-3.0 发布，详见仓库根目录 LICENSE 与 THIRD-PARTY-NOTICES.md。
- */
 /** LRC 解析与时间轴查找（网易云 / QQ 的歌词都是 LRC 文本）。 */
 
 export interface LyricLine {
@@ -137,41 +129,46 @@ export function parseLrc(raw: string, baseOffsetMs = 0): LyricLine[] {
   return lines;
 }
 
-/**
- * 把两组按时间排好序的行配对：每条主行最多配一条、每条译文最多用一次。
- * 先收齐所有「时间差 ≤ windowMs」的候选对，再按「时间差 → 主行序 → 译行序」排序后贪心分配；
- * 精确同时间戳会优先配上。这是 Folia 的做法，比旧的「游标只前进」稳：
- * 译文整体晚 100ms 时，旧实现从第二行起全部配不上（候选永远落后于游标）。
- */
+/** 对齐两个已排序的时间轴。相同时间的和声行共用一个队列，按原顺序消费。
+ * 按时间差从小到大处理各组，等距时优先较早的主行、再优先较早的译行。
+ * 重复时间戳不会产生行数乘积那么多的候选。 */
 export function pairByTime(mainTimes: number[], otherTimes: number[], windowMs: number): Array<number | null> {
-  const result: Array<number | null> = new Array(mainTimes.length).fill(null);
-  if (!mainTimes.length || !otherTimes.length) return result;
-  interface Pair {
-    main: number;
-    other: number;
-    delta: number;
+  const matches = Array<number | null>(mainTimes.length).fill(null);
+  if (!(windowMs >= 0) || !otherTimes.length) return matches;
+  function groups(times: number[]) {
+    const runs: { time: number; cursor: number; limit: number }[] = [];
+    times.forEach((time, index) => {
+      const tail = runs.at(-1);
+      if (tail?.time === time) tail.limit++;
+      else runs.push({ time, cursor: index, limit: index + 1 });
+    });
+    return runs;
   }
-  const pairs: Pair[] = [];
-  let lo = 0;
-  for (let i = 0; i < mainTimes.length; i += 1) {
-    const t = mainTimes[i]!;
-    while (lo < otherTimes.length && (otherTimes[lo] ?? 0) < t - windowMs) lo += 1;
-    for (let j = lo; j < otherTimes.length; j += 1) {
-      const tj = otherTimes[j]!;
-      if (tj > t + windowMs) break;
-      pairs.push({ main: i, other: j, delta: Math.abs(tj - t) });
+  const target = groups(otherTimes);
+  type Run = typeof target[number];
+  const offsets = new Map<number, [Run, Run][]>();
+  for (const line of groups(mainTimes)) {
+    let left = 0, right = target.length;
+    while (left < right) {
+      const mid = (left + right) >>> 1;
+      if (line.time - target[mid].time > windowMs) left = mid + 1;
+      else right = mid;
+    }
+    for (let k = left; k < target.length; k++) {
+      const translation = target[k];
+      const gap = Math.abs(translation.time - line.time);
+      if (gap > windowMs) break;
+      const bucket = offsets.get(gap);
+      if (bucket) bucket.push([line, translation]);
+      else offsets.set(gap, [[line, translation]]);
     }
   }
-  pairs.sort((a, b) => a.delta - b.delta || a.main - b.main || a.other - b.other);
-  const mainUsed = new Uint8Array(mainTimes.length);
-  const otherUsed = new Uint8Array(otherTimes.length);
-  for (const pair of pairs) {
-    if (mainUsed[pair.main] || otherUsed[pair.other]) continue;
-    mainUsed[pair.main] = 1;
-    otherUsed[pair.other] = 1;
-    result[pair.main] = pair.other;
+  for (const gap of [...offsets.keys()].sort((a, b) => a - b)) {
+    for (const [a, b] of offsets.get(gap)!) {
+      while (a.cursor < a.limit && b.cursor < b.limit) matches[a.cursor++] = b.cursor++;
+    }
   }
-  return result;
+  return matches;
 }
 
 /** 纯符号 / 纯标点的「译文」其实是占位（`//`、`···`、`—` 之类），不要显示。 */

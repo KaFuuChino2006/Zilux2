@@ -23,7 +23,7 @@ function load(file){
  return exports;
 }
 const endCard=()=>load(path.join(uiRoot,'wenflashEndCard.ts'));
-const program=()=>load(path.join(uiRoot,'lumiere-folia/components/visualizer/tempera/temperaProgram.ts'));
+const program=()=>load(path.join(uiRoot,'letterStage/score.ts'));
 
 const line=(text,start,end,extra={})=>({startTime:start,endTime:end,fullText:text,words:[],...extra});
 const lyrics=()=>[line('第一句',1,3),line('第二句',4,6),line('最后一句',7,9)];
@@ -64,19 +64,14 @@ test('片尾卡靠 blockIndex 独占一段，不动已经带分段标记的歌�
  assert.equal(marked[3].blockIndex,8);
 });
 
-test('编译成节目后片尾卡是独立的 outro 段落，歌词段落不被侵占',()=>{
- const lines=lyrics();
- const cardLineStart=endCard().appendWenflashEndCard(lines,'夜に駆ける','YOASOBI');
- for(const options of [{wholeLineLyrics:true},{wholeLineLyrics:false,shortPhrases:true,phraseSize:3}]){
-  const built=program().compileTemperaProgram(lines,'track',options);
-  const tail=built.paragraphs.at(-1);
-  assert.equal(tail.kind,'outro');
-  assert.equal(tail.boundary,'metadata');
-  const cardShots=tail.shots.filter(shot=>shot.slices.length&&shot.slices.every(slice=>slice.lineIndex>=cardLineStart));
-  assert.ok(cardShots.length>=2,'片尾卡每一行至少一个镜头');
-  const lyricParagraphs=built.paragraphs.slice(0,-1);
-  assert.ok(lyricParagraphs.every(paragraph=>paragraph.shots.every(shot=>shot.slices.every(slice=>slice.lineIndex<cardLineStart))));
-  // 卡片的每一行都在自己写完的时刻收尾，不再等下一句歌词
-  assert.ok(Math.abs(cardShots.at(-1).lyricEndTime-13.82)<1e-6);
+test('片尾独占一页，整句和拆句均保留每一行的演唱时长',()=>{
+ const lines=lyrics().map(l=>({text:l.fullText,words:[],timeMs:l.startTime*1000,durationMs:(l.endTime-l.startTime)*1000}));
+ for(const layout of ['whole','split','mixed']){
+  const built=program().scoreSong({trackKey:'track',lines,title:'夜に駆ける',artist:'YOASOBI'},[],true,layout,3);
+  const card=built.filter(p=>p.card);
+  assert.equal(card.length,2);
+  assert.ok(card.every(p=>p.page===card[0].page&&p.holdUntil===Infinity));
+  assert.ok(built.filter(p=>!p.card).every(p=>p.page<card[0].page&&p.holdUntil<card[0].startTime));
+  assert.ok(Math.abs(card.at(-1).lyricEndTime-13.82)<1e-6);
  }
 });

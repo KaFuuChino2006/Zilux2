@@ -1,5 +1,5 @@
 import { openWorldSheet } from './worldSettingsPanel';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { controls, defaults, readGalaxySettings, saveGalaxySettings, spectra } from './zhaixingSettings';
 
 const sample = ['我从银河摘下一颗星', '让它沿着夜色飞向你', '千万光年以外的回声', '银河在你眼里亮了一瞬'];

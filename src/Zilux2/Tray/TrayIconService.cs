@@ -70,7 +70,8 @@ internal sealed class TrayIconService : IDisposable
                     try
                     {
                         var menu = EnsureMenu();
-                        menu.SyncShellVisibility(!_window.IsVisible);
+                        menu.SetIslandEnabled(_window.IsIslandAvailable);
+            menu.SyncShellVisibility(!_window.IsVisible);
                         menu.SyncPlayback(_playing);
                         menu.SyncWallpaper(_wallpaperTitle, _wallpaperPaused, _wallpaperRunning);
                         menu.ToggleAtCursor();
@@ -109,6 +110,12 @@ internal sealed class TrayIconService : IDisposable
 
     private void OnIconMouseClick(object? sender, Forms.MouseEventArgs e)
     {
+        if (!_disposed && e.Button == Forms.MouseButtons.Middle)
+        {
+            _window.OpenAudioIsland();
+            return;
+        }
+
         if (_disposed || e.Button != Forms.MouseButtons.Left)
         {
             return;
@@ -137,6 +144,7 @@ internal sealed class TrayIconService : IDisposable
         try
         {
             var menu = EnsureMenu();
+            menu.SetIslandEnabled(_window.IsIslandAvailable);
             menu.SyncShellVisibility(!_window.IsVisible);
             menu.SyncPlayback(_playing);
             menu.SyncWallpaper(_wallpaperTitle, _wallpaperPaused, _wallpaperRunning);
@@ -157,6 +165,7 @@ internal sealed class TrayIconService : IDisposable
 
         var menu = new TrayMenuWindow
         {
+            OpenIslandRequested = _window.OpenAudioIsland,
             ShowMainRequested = () => _window.ShowFromTray(),
             TogglePlayRequested = () => _window.SendCommand("togglePlay"),
             PreviousRequested = () => _window.SendCommand("prev"),

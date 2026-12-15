@@ -1,4 +1,10 @@
-import type { Line } from './lumiere-folia/types';
+export interface CardLine {
+  startTime: number;
+  endTime: number;
+  fullText: string;
+  blockIndex?: number;
+  words: { text: string; startTime: number; endTime: number; spaceBefore?:boolean }[];
+}
 
 /** 片尾卡一行的书写时长：0.16 秒一个字，1.1–3.2 秒封顶，和短句出字的节奏对得上。 */
 const cardSpanSeconds = (text: string) => Math.max(1.1, Math.min(3.2, [...text].length * 0.16));
@@ -13,7 +19,7 @@ const CARD_GAP_SECONDS = 0.6;
  * 行长均匀铺开，和普通歌词走同一套分段/绘制）。返回卡片第一行的下标，没有卡片时返回 -1，
  * 绘制阶段据此判断哪些镜头属于片尾卡。
  */
-export function appendWenflashEndCard(lines: Line[], title?: string | null, artist?: string | null): number {
+export function appendWenflashEndCard(lines: CardLine[], title?: string | null, artist?: string | null): number {
   const texts = [(title ?? '').trim(), (artist ?? '').trim()].filter(text => text.length > 0);
   const last = lines[lines.length - 1];
   if (!texts.length || !last) return -1;

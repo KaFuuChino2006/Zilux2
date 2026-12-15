@@ -61,15 +61,23 @@
 
     if (scenario === 'patch') {
       setTimeout(() => {
-        const patch = { appearance: { reduceMotion: true, theme: 'midnight' }, playback: { volume: 0.5 }, general: { startMaximized: false, uiTemplate: 'fx' } };
+        const patch = { appearance: { reduceMotion: true, theme: 'midnight', colorMode: 'schedule', dayStartTime: '08:30', nightStartTime: '20:30' }, playback: { volume: 0.5 }, general: { startMaximized: false, uiTemplate: 'fx' } };
         log('settingsprobe patch sent ' + JSON.stringify(patch));
+        bridge.postMessage({ v: 1, type: 'settings', action: 'patch', patch: patch });
+      }, 400);
+    }
+
+    if (scenario === 'schedule-update') {
+      setTimeout(() => {
+        const patch = { appearance: { dayStartTime: '06:15', nightStartTime: '21:45' } };
+        log('settingsprobe schedule update sent ' + JSON.stringify(patch));
         bridge.postMessage({ v: 1, type: 'settings', action: 'patch', patch: patch });
       }, 400);
     }
 
     if (scenario === 'invalid') {
       setTimeout(() => {
-        const patch = { playback: { volume: 'loud', searchLimit: 999 }, appearance: { theme: 'neon', lyricsSize: 'huge' } };
+        const patch = { playback: { volume: 'loud', searchLimit: 999 }, appearance: { theme: 'neon', lyricsSize: 'huge', colorMode: 'midnight', dayStartTime: '25:99', nightStartTime: 'banana' } };
         log('settingsprobe invalid patch sent ' + JSON.stringify(patch));
         bridge.postMessage({ v: 1, type: 'settings', action: 'patch', patch: patch });
       }, 400);

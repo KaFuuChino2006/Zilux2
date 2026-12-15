@@ -23,17 +23,20 @@ function pickPreset(presets: WallpaperPreset[], dark: boolean): number | null {
 
 let started = false;
 let lastTheme = '';
-let busy = false;
+let queuedTheme = '';
+let handledTheme = '';
+let draining = false;
 
 async function applyForTheme(theme: string): Promise<void> {
-  if (busy) return;
-  busy = true;
   try {
     const state = await fetchOptions();
     const options = state.options as WallpaperOptions;
     if (options.appearanceLink !== true) return;
+    // 取选项期间又切了主题：这次请求已经过时，交给队列直接处理最新主题。
+    if (theme !== queuedTheme) return;
 
     const { items } = await fetchPresets();
+    if (theme !== queuedTheme) return;
     const presets = items;
     const presetId = pickPreset(presets, theme === 'dark');
     if (!presetId) return;
@@ -47,11 +50,27 @@ async function applyForTheme(theme: string): Promise<void> {
       patch[key] = value;
     }
     if (Object.keys(patch).length === 0) return;
+    // 已经拿到预设、只差提交时再次核对，避免把旧主题的预设发给刚切过去的界面。
+    if (theme !== queuedTheme) return;
     await patchOptions(patch);
   } catch {
     /* 联动失败不影响主流程 */
+  }
+}
+
+async function drainThemeQueue(): Promise<void> {
+  if (draining) return;
+  draining = true;
+  try {
+    // 不丢弃切换期间的请求：同一时间只跑一条链路，每次完成后若主题又变了，继续收敛到最新主题。
+    // 写请求已经发出后才发生切换的情况，也会由下一轮最新主题覆盖，不会被旧响应留在错误状态。
+    while (handledTheme !== queuedTheme) {
+      const target = queuedTheme;
+      await applyForTheme(target);
+      handledTheme = target;
+    }
   } finally {
-    busy = false;
+    draining = false;
   }
 }
 
@@ -60,11 +79,14 @@ export function startAppearanceLink(): void {
   if (started) return;
   started = true;
   lastTheme = currentTheme();
+  queuedTheme = lastTheme;
+  handledTheme = lastTheme;
 
   new MutationObserver(() => {
     const theme = currentTheme();
     if (theme === lastTheme) return;
     lastTheme = theme;
-    void applyForTheme(theme);
+    queuedTheme = theme;
+    void drainThemeQueue();
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }

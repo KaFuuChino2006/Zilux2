@@ -42,7 +42,9 @@ test('召唤态不跟指针，点别处 / Esc 才收；首页右键也是召唤'
 });
 
 test('常驻才居中，且每帧校正只在校正态里跑', () => {
-  assert.match(app, /if \(mode !== 'pinned'\) return;\s*restPlace\(\);/, '离开常驻就停校正');
+  // restPlace 改成几个时间点各校一次（不再每帧强制布局），只在 pinned 态下校正。
+  assert.match(app, /window\.setTimeout\(\(\) => \{ if \(mode === 'pinned'\) restPlace\(\); \}, 120\);/, '离开常驻就停校正');
+  assert.match(app, /document\.fonts\?\.ready\.then\(\(\) => \{[\s\S]{0,80}if \(mode === 'pinned'\) restPlace\(\);/, '字体就绪也只在常驻态校正');
   assert.match(app, /if \(this\.dockPinned\) restPlace\(\);/, '观察器统一走 restPlace');
 });
 

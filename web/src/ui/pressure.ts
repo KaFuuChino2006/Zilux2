@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { playbackAnalyser } from '../core/audioTap';
 import { getSettings } from '../core/settings';
 import { onPlayer, playerState } from './player';

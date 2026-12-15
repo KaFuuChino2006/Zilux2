@@ -207,6 +207,10 @@ internal sealed class RemoteService : IDisposable
                          "或临时用「允许应用通过防火墙」为 Zilux2 勾选专用网络。服务本身不改防火墙规则。");
         }
 
+        // 开关刚打开时页面早已就绪：立刻补上脚本注入，不用等下一次定时器轮询。
+        _injected = false;
+        _lastInjectAt = 0;
+        Tick();
         PushCard();
     }
 
@@ -299,6 +303,13 @@ internal sealed class RemoteService : IDisposable
 
     private void Tick()
     {
+        // 未开启手机遥控时不需要挂 WebView2，更不需要注入 17KB 的 agent 脚本：
+        // 之前每 1.2 秒都会在 UI 线程遍历视觉树并重新注入，启动阶段还会与首屏抢时间。
+        if (_disposed || !_settings.RemoteOptions.Enabled)
+        {
+            return;
+        }
+
         // 定时器回调在 ThreadPool 线程上：视觉树遍历与 CoreWebView2 取用都必须回到 UI 线程。
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is null)
@@ -430,12 +441,16 @@ internal sealed class RemoteService : IDisposable
     {
         _injected = false;
         _lastInjectAt = 0;
+        if (!_settings.RemoteOptions.Enabled)
+        {
+            return;
+        }
         Inject(force: true);
     }
 
     private void Inject(bool force)
     {
-        if (_core is null)
+        if (_core is null || !_settings.RemoteOptions.Enabled)
         {
             return;
         }

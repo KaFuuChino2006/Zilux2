@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 type Line = LumiereSongInput['lines'][number];
 const segmenter =

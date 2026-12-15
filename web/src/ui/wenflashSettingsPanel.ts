@@ -1,7 +1,8 @@
+import { lensLabel } from './letterStage/print';
 import {effectPreview} from './effectPreview';
 import { h, icon, toast } from './dom';
 import { overlapPreviewSong } from './overlapSettingsPanel';
-import { createWenflashScene } from './overlapScene';
+import { createOverlapScene } from './overlapScene';
 import { flowCoverPalette } from './flow';
 import {
   currentWenflashSettings,
@@ -185,12 +186,13 @@ export function openWenflashSettingsSheet() {
   const timeline=effectPreview(overlapPreviewSong());
   const stage = h('div', {class:'ts-preview-stage'});
   const hint = h('div', {class:'ts-preview-hint', text:'拖动进度可查看逐字入场与闪烁。'});
-  const scene = createWenflashScene(() => {}, () => { hint.textContent = '预览加载失败'; });
+  const scene = createOverlapScene(() => {}, () => { hint.textContent = '预览加载失败'; },
+    false, true, render => withWenflashSettings(draft, render));
   stage.append(scene.root);
 
   scene.setPalette(flowCoverPalette());
   function paint() {
-    withWenflashSettings(draft, () => scene.update(timeline.position));
+    scene.update(timeline.position);
   }
   const numberRows: NumberRow[] = [];
   const colorRows: ColorRow[] = [];
@@ -747,6 +749,7 @@ export function openWenflashSettingsSheet() {
       if (marqueeKeys.includes(row.key)) row.slider.disabled = !draft.marquee;
       if (bottomLineKeys.includes(row.key)) row.slider.disabled = !draft.bottomLine;
     }
+    scene.refreshStyle();
     paint();
   }
 
@@ -878,8 +881,8 @@ export function openWenflashSettingsSheet() {
           h('div', {class:'ts-row'}, h('span', {class:'ts-label', text:'歌词显示'}), layout),
           numberRow('phraseSize', '拆分粒度', 1, 8, 1, v => Math.round(v) + ' 字/词', '中日泰等无空格文字按字计；英文、韩文、阿拉伯文等按词计；1 最碎，8 接近长句。'),
           h('div', {class:'ts-row'}, h('div', {class:'ts-row-head'}, h('span', {class:'ts-label', text:'入场动作'})), entryStyle,
-            h('div', {class:'ts-hint', text:'只用缩放：保留 1.3–1.8 倍收束；重合逐字：使用重合的 7 种逐字入场，不再额外放大；叠加两者：原始逐字动作 + 倍率。'})),
-          numberRow('entryDelay', '入场延后', 0, 1.5, 0.05, v => v.toFixed(2) + 's', '字形出现后先等这么久，再开始放大收束；默认 0.30s，正好接在入场闪烁之后。'),
+            h('div', {class:'ts-hint', text:'只用缩放按上方倍率收束，重合逐字会交替使用盖印、侧滑、上浮、弹出、折展、摆入和旋入。叠加两者可同时使用逐字动作和倍率。'})),
+          numberRow('entryDelay', '入场延后', 0, 1.5, 0.05, v => v.toFixed(2) + 's', '字形出现后等待这段时间，再开始逐字动作和倍率收束。'),
           numberRow('entryZoom', '收束时长', 0.2, 3, 0.05, v => v.toFixed(2) + 's', '从起始倍率收到 1 倍所用的时间；越长越容易看清这段动画。'),
           numberRow('entryRotation', '入场随机角度', 0, 360, 1, v => Math.round(v) + '°', '每个字在原有入场角上再随机偏转这么多（左右各一半），落位时转正；0° 关闭。'),
           numberRow('lineRotation', '整句随机角度', 0, 360, 1, v => Math.round(v) + '°', '每一整句额外随机倾斜一个角度，同一句所有字共用；落位时转正，镜头会反向抵消这句的倾斜；0° 关闭。'),
@@ -1011,7 +1014,7 @@ export function openWenflashSettingsSheet() {
           h('div', {class:'ts-hint', text:'这是文闪自己的撞击参数，不读取重合效果的运镜设置。曲线实时显示包络与纵向位移。'})),
         h('div', {class:'ts-group'},
           h('div', {class:'ts-group-title', text:'印刷与画质'}),
-          numberRow('lensDistortion', '镜头畸变', 0, 2, 0.05, v => v.toFixed(2), '中心不动，边缘像透过广角玻璃。'),
+          numberRow('lensDistortion', '镜头畸变', -2, 2, 0.05, lensLabel, '向左凸出，向右凹入，居中关闭畸变。'),
           numberRow('rgbShift', '色版偏移', 0, 1, 0.05, v => v.toFixed(2), '红蓝分开一点点，像套印没对准。'),
           numberRow('grain', '纸面颗粒', 0, 1, 0.05, v => v.toFixed(2), '纸纤维的细颗粒，0 关闭。'),
           numberRow('contrast', '对比度', 0, 1, 0.05, v => v.toFixed(2)),

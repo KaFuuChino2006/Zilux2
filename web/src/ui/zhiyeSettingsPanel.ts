@@ -12,7 +12,7 @@ import { h, icon, toast } from './dom';
 import { createZhiyeStage } from './zhiye';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import {
   ZHIYE_DEFAULTS,
   ZHIYE_RANGES,

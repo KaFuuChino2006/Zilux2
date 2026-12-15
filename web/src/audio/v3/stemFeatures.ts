@@ -92,6 +92,37 @@ function profileBuffer(buffer: AudioBuffer): StemProfile {
 }
 
 /** 分析一整段六轨窗口。任何一条轨读失败都退回静音特征，不阻塞过渡。 */
+/** 从实际分轨提取约 50ms 的双声道 RMS。先按声道累积能量，避免反相抵消。 */
+export function stemActivity(span: SixStemSpan, startSec: number, durationSec: number, rate = 1) {
+  const count = Math.max(1, Math.ceil(durationSec / 0.05));
+  const activity = {} as Record<SixStem, number[]>;
+  let peak = 0;
+  for (const stem of SIX_STEMS) {
+    const buf = span.stems[stem];
+    const channels = Array.from({length: Math.min(2, buf.numberOfChannels)}, (_, i) => buf.getChannelData(i));
+    const step = Math.max(1, Math.floor(buf.sampleRate / 6000));
+    const frame = (i: number) => Math.max(0, Math.min(buf.length,
+      Math.round((startSec - span.startSec + i * durationSec * rate / count) * buf.sampleRate)));
+    const rms = Array.from({length: count}, (_, i) => {
+      let energy = 0, n = 0;
+      const end = frame(i + 1);
+      for (let j = frame(i); j < end; j += step) {
+        for (const channel of channels) {
+          energy += channel[j]! ** 2;
+          n++;
+        }
+      }
+      return Math.sqrt(energy / Math.max(1, n));
+    });
+    const max = Math.max(...rms);
+    peak = Math.max(peak, max);
+    // 以本轨峰值为参照，保留弱乐器，忽略分离串音和底噪。
+    const floor = Math.max(0.0001, max * 0.03);
+    activity[stem] = rms.map(v => clamp01((v / floor - 1) / 3));
+  }
+  return { activity, peak };
+}
+
 export function analyzeSixStemSpan(span: SixStemSpan): SixStemProfiles {
   const profiles = {} as SixStemProfiles;
   for (const stem of SIX_STEMS) {

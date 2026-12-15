@@ -1,4 +1,4 @@
-﻿# Zilux2 Release CI
+# Zilux2 Release CI
 #
 # 触发方式：
 #   1) push 形如 v1.0.1 的 tag（推荐，正常发版路径）；
@@ -118,6 +118,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "pnpm install 失败（退出码 $LASTEXITCODE）" }
           pnpm run build
           if ($LASTEXITCODE -ne 0) { throw "pnpm run build 失败（退出码 $LASTEXITCODE）" }
+
+      - name: 运行前端测试（node --test）
+        shell: pwsh
+        working-directory: web
+        run: |
+          node --test tests/
+          if ($LASTEXITCODE -ne 0) { throw "node --test 失败（退出码 $LASTEXITCODE）" }
 
       # -SkipWebBuild：前端已在上一步构建好，避免 publish.ps1 再跑一遍。
       # -UpdateRepo：把实际仓库名编译进 exe，替换 Directory.Build.props 里的占位

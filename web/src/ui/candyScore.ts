@@ -1,5 +1,5 @@
 import { findRefrains, type Refrain, type Mark } from './candyPhrasing';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 type Line = LumiereSongInput['lines'][number];
 export const clamp = (x: number) => Math.max(0, Math.min(1, x));

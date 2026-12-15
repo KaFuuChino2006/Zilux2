@@ -7,7 +7,7 @@ const ts=require('typescript');
 
 function load(){
   const exports={};
-  const source=fs.readFileSync(path.join(__dirname,'../src/ui/lumiere-folia/components/visualizer/tempera/impactSpeedDamping.ts'),'utf8');
+  const source=fs.readFileSync(path.join(__dirname,'../src/ui/letterStage/impactSpeedDamping.ts'),'utf8');
   vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports});
   return exports;
 }

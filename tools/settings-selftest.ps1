@@ -332,6 +332,7 @@ New-Item -ItemType Directory -Force -Path $script:ProfilesDir | Out-Null
 
 $baselinePage = New-ScenarioPage 'baseline'
 $patchPage = New-ScenarioPage 'patch'
+$scheduleUpdatePage = New-ScenarioPage 'schedule-update'
 $invalidPage = New-ScenarioPage 'invalid'
 $resetPage = New-ScenarioPage 'reset'
 $startMaxPage = New-ScenarioPage 'startmax'
@@ -405,6 +406,7 @@ if ($s1Text) {
     $snap1 = Get-SnapshotJson $s1Text 1
     Assert 'S1 snapshot #1 present' ($null -ne $snap1)
     Assert 'S1 snapshot #1 has defaults' ($snap1 -match '"volume":0\.72' -and $snap1 -match '"theme":"dark"' -and $snap1 -match '"version":1')
+    Assert 'S1 auto schedule defaults present' ($null -ne $snap1 -and $snap1 -match '"colorMode":"system"' -and $snap1 -match '"dayStartTime":"07:00"' -and $snap1 -match '"nightStartTime":"19:00"')
 
     $snapPos = $s1Text.IndexOf('settingsprobe snapshot #1')
     $readyPos = $s1Text.IndexOf('] page.ready')
@@ -450,6 +452,7 @@ if ($s2Text) {
     $snap2 = Get-SnapshotState $s2Text 3
     Assert 'S2 patch ACK snapshot present' ($null -ne $snap2)
     Assert 'S2 patch ACK has new values' ($null -ne $snap2 -and [double]$snap2.playback.volume -eq 0.5 -and $snap2.appearance.reduceMotion -eq $true -and $snap2.appearance.theme -eq 'midnight')
+    Assert 'S2 patch ACK has auto schedule' ($null -ne $snap2 -and $snap2.appearance.colorMode -eq 'schedule' -and $snap2.appearance.dayStartTime -eq '08:30' -and $snap2.appearance.nightStartTime -eq '20:30')
     Assert 'S2 patch keys logged' ($s2Text -match '\[settings\] patch keys=')
     # 界面模板：新键的最小闭环（patch ACK → 落盘 → 重启后还在），宿主少一处白名单就会在这里红。
     Assert 'S2 patch ACK has uiTemplate' ($null -ne $snap2 -and $snap2.general.uiTemplate -eq 'fx')
@@ -466,6 +469,7 @@ if (Test-Path -LiteralPath $s2Settings) {
     Assert 'S2 file keeps patched volume' ([double]$s2File.Json.playback.volume -eq 0.5)
     Assert 'S2 file keeps patched reduceMotion' ($s2File.Json.appearance.reduceMotion -eq $true)
     Assert 'S2 file keeps patched theme' ($s2File.Json.appearance.theme -eq 'midnight')
+    Assert 'S2 file keeps auto schedule' ($s2File.Json.appearance.colorMode -eq 'schedule' -and $s2File.Json.appearance.dayStartTime -eq '08:30' -and $s2File.Json.appearance.nightStartTime -eq '20:30')
     Assert 'S2 file keeps patched uiTemplate' ($s2File.Json.general.uiTemplate -eq 'fx')
     Assert 'S2 file keeps unpatched default' ([double]$s2File.Json.playback.searchLimit -eq 20)
 } else {
@@ -483,12 +487,35 @@ if (Test-Path -LiteralPath $s2Settings) {
         Assert 'S3 volume persisted' ($null -ne $snap3 -and [double]$snap3.playback.volume -eq 0.5)
         Assert 'S3 reduceMotion persisted' ($null -ne $snap3 -and $snap3.appearance.reduceMotion -eq $true)
         Assert 'S3 theme persisted' ($null -ne $snap3 -and $snap3.appearance.theme -eq 'midnight')
+        Assert 'S3 auto schedule persisted' ($null -ne $snap3 -and $snap3.appearance.colorMode -eq 'schedule' -and $snap3.appearance.dayStartTime -eq '08:30' -and $snap3.appearance.nightStartTime -eq '20:30')
         Assert 'S3 uiTemplate persisted' ($null -ne $snap3 -and $snap3.general.uiTemplate -eq 'fx')
     }
     $s3Exit = Close-SettingsHost $s3 'S3'
     Assert 'S3 exit code 0' ($s3Exit -eq 0)
 } else {
     Fail 'S3 restart' 'S2 profile missing, skipped'
+}
+
+# ------------------------------------- S3b: after a real restart, updating saved times must survive saving
+Write-Host '--- S3b restart + schedule edit: new times are not replaced by the previously saved times'
+if (Test-Path -LiteralPath $s2Settings) {
+    $s3b = Start-SettingsHost $scheduleUpdatePage $s2Settings
+    $s3bAck = Wait-LogMatch $s3b.Offset 'settingsprobe snapshot #3' 40 'S3b schedule update ACK'
+    if ($s3bAck) {
+        $s3bText = Read-LogFrom $s3b.Offset
+        $snap3b = Get-SnapshotState $s3bText 3
+        Assert 'S3b schedule update ACK' ($null -ne $snap3b -and $snap3b.appearance.dayStartTime -eq '06:15' -and $snap3b.appearance.nightStartTime -eq '21:45')
+        $s3bExit = Close-SettingsHost $s3b 'S3b'
+        Assert 'S3b exit code 0' ($s3bExit -eq 0)
+        $s3bFile = Read-SettingsFile $s2Settings
+        Assert 'S3b updated schedule survives save after restart' ($s3bFile.Json.appearance.colorMode -eq 'schedule' -and $s3bFile.Json.appearance.dayStartTime -eq '06:15' -and $s3bFile.Json.appearance.nightStartTime -eq '21:45')
+        Assert 'S3b unrelated saved appearance remains' ($s3bFile.Json.appearance.theme -eq 'midnight' -and [double]$s3bFile.Json.playback.volume -eq 0.5)
+    } else {
+        Fail 'S3b schedule update ACK' 'snapshot #3 missing'
+        $s3bExit = Close-SettingsHost $s3b 'S3b'
+    }
+} else {
+    Fail 'S3b restart + schedule edit' 'S2 profile missing, skipped'
 }
 
 # ------------------------------------------------------ S4: invalid value types
@@ -504,6 +531,7 @@ if ($s4Text) {
     Assert 'S4 searchLimit fell back to 20' ($null -ne $snap4 -and $snap4.playback.searchLimit -eq 20)
     Assert 'S4 theme fell back to dark' ($null -ne $snap4 -and $snap4.appearance.theme -eq 'dark')
     Assert 'S4 lyricsSize fell back to medium' ($null -ne $snap4 -and $snap4.appearance.lyricsSize -eq 'medium')
+    Assert 'S4 invalid schedule fell back to safe defaults' ($null -ne $snap4 -and $snap4.appearance.colorMode -eq 'system' -and $snap4.appearance.dayStartTime -eq '07:00' -and $snap4.appearance.nightStartTime -eq '19:00')
 }
 $s4Wait = Wait-LogMatch $s4.Offset '\[settings\] invalid key=' 20 'S4 invalid key log'
 Assert 'S4 invalid values logged' ($null -ne $s4Wait)

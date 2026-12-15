@@ -293,6 +293,19 @@ test('人声让位：收尾前自己放平，不留「过渡完成瞬间突然�
   assert.ok(Math.abs(got[got.length - 1].db) < 0.2, `末尾未归零：${got[got.length - 1].db}`);
 });
 
+test('自动过渡的三个频段各自等功率，不因交接时间错开而抽空', () => {
+  for (const fadeMs of [1200, 6000, 18000]) {
+    const plan = mod.buildV2Plan({ fadeMs, barMs: 2000, swapShare: 0.25, bEntry: true, equalPower: true });
+    for (const band of ['low', 'mid', 'high']) {
+      for (let i = 0; i <= 500; i++) {
+        const a = mod.sampleCurve(plan.a[band], i / 500);
+        const b = mod.sampleCurve(plan.b[band], i / 500);
+        assert.ok(Math.abs(a*a + b*b - 1) < 0.01, [fadeMs, band, i].join('/'));
+      }
+    }
+  }
+});
+
 test('18 秒前奏：前 30% 保留 A，30–50% 只换低频，80% 后才动人声', () => {
   const plan = mod.buildV2Plan({ fadeMs: 18000, barMs: 2000, swapShare: 4/18, bEntry: true });
   // 进入过渡时 B 的未触发频段必须是绝对静音，不再有 −18 dB 的前奏垫音

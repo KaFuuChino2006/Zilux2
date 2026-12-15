@@ -24,7 +24,7 @@
  */
 
 import { onPlayer, playerState } from './player';
-import type { LumiereSongInput, LumiereStage } from './lumiere';
+import type { LumiereSongInput, LumiereStage } from './lyricStage';
 import { lyricFontStack, onLyricFont } from './lyricFont';
 import { extractLyricKeywords, type LyricKeyword } from './keywords';
 

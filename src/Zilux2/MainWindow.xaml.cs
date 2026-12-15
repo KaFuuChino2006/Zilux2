@@ -37,6 +37,12 @@ public partial class MainWindow : Window
     private readonly AirPlayService? _airplay;
     private WebViewHost? _host;
     private SystemAudioOsdWindow? _systemAudioOsd;
+    private VolumeKeyHookService? _volumeKeyHook;
+    private DispatcherTimer? _mixerRefresh;
+    private DispatcherTimer? _osdFullscreenWatch;
+    private OsdSettings _osdSettings = new();
+    private bool _osdFullscreenSuppressed;
+    private string _osdLyricLine = string.Empty;
     private string _lastTrackKey = string.Empty;
 
     // 动态壁纸 v2：软件内画布挂在 RootGrid 最底层，WebView2 透明后透出来。
@@ -48,6 +54,7 @@ public partial class MainWindow : Window
     // 上一次弹的是不是「过渡中」形态：过渡收尾的同一首不再重复弹胶囊。
     private bool _lastShownAsTransition;
     private DispatcherTimer? _systemAudioWatch;
+    private DispatcherTimer? _colorScheduleWatch;
     private SystemAudioOutputDevice? _lastSystemAudioDevice;
     private string? _lastSystemAudioDeviceId;
     private IntPtr _hwnd;
@@ -223,9 +230,12 @@ public partial class MainWindow : Window
             // 设置面板 patch/reset 改到 shortcuts 段时重新注册全局热键（回调在 UI 线程附近，
             // OnShortcutsChanged 内部再做一次 Dispatcher 兜底）。
             _settings.ShortcutsChanged += OnShortcutsChanged;
+            _settings.OsdChanged += OnOsdSettingsChanged;
+            _settings.AppearanceChanged += OnAppearanceSettingsChanged;
         }
 
         InitializeComponent();
+        ApplyInitialWindowTheme();
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
         StateChanged += OnStateChanged;
@@ -235,6 +245,28 @@ public partial class MainWindow : Window
     }
 
     public bool IsMaximized => WindowState == WindowState.Maximized;
+
+    /// <summary>首帧前把 WPF 窗口底色与启动遮罩一并切到当前明暗，避免深色模式下闪白。</summary>
+    private void ApplyInitialWindowTheme()
+    {
+        var dark = _settings?.IsAppDarkNow()
+            ?? AppearanceSettings.IsColorModeDark(AppearanceSettings.ColorModeSystem);
+        var background = SolidBrush(dark ? "#08090C" : "#FFFFFF");
+        Background = background;
+        RootGrid.Background = background;
+        StartupVeil.Background = background;
+        SplashTitleText.Foreground = SolidBrush(dark ? "#F3F1EE" : "#171A21");
+        SplashSubtitleText.Foreground = SolidBrush(dark ? "#9AA0AB" : "#8B8F99");
+        SplashBarTrack.Background = SolidBrush(dark ? "#262A33" : "#E3DFD4");
+        SplashBar.Background = SolidBrush(dark ? "#B5A2FF" : "#8F7AE8");
+    }
+
+    private static SolidColorBrush SolidBrush(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)!);
+        brush.Freeze();
+        return brush;
+    }
 
     private static bool IsWindows11 => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
@@ -258,6 +290,7 @@ public partial class MainWindow : Window
         // StartMouseNavigationHook();
         ApplyShortcutSettings("startup");
         InstallMediaKeyHook();
+        ApplyOsdSettings("startup");
     }
 
     /// <summary>
@@ -552,7 +585,7 @@ public partial class MainWindow : Window
     /// <summary>显示系统音频切换 OSD；同一个设备不重复弹。</summary>
     private void ShowSystemAudioOsd(SystemAudioOutputDevice? from, SystemAudioOutputDevice to)
     {
-        if (to is null || Dispatcher.HasShutdownStarted)
+        if (to is null || Dispatcher.HasShutdownStarted || !_osdSettings.Enabled)
         {
             return;
         }
@@ -568,9 +601,9 @@ public partial class MainWindow : Window
         HostLog.Info($"[audioOsd] show from={from?.Name ?? "?"} to={to.Name}");
         try
         {
-            _systemAudioOsd ??= new SystemAudioOsdWindow();
-            _systemAudioOsd.SetWorkArea(MonitorWorkAreaDip());
-            _systemAudioOsd.ShowTransition(from, to);
+            var osd = EnsureSystemAudioOsd();
+            osd.SetWorkArea(MonitorWorkAreaDip());
+            osd.ShowTransition(from, to);
         }
         catch (Exception exception)
         {
@@ -651,9 +684,113 @@ public partial class MainWindow : Window
     /// </summary>
     internal void ShowAppVolume(int percent, bool muted)
     {
-        _systemAudioOsd ??= new SystemAudioOsdWindow();
-        _systemAudioOsd.SetWorkArea(MonitorWorkAreaDip());
-        _systemAudioOsd.ShowVolume(percent, muted);
+        if (!_osdSettings.Enabled)
+        {
+            return;
+        }
+
+        var osd = EnsureSystemAudioOsd();
+        osd.SetWorkArea(MonitorWorkAreaDip());
+        osd.ShowVolume(percent, muted);
+    }
+
+    /// <summary>全局系统主音量变化（由音量键钩子或混音面板触发），与软件内音量胶囊分开。</summary>
+    internal void ShowSystemVolume(int percent, bool muted)
+    {
+        if (Dispatcher.HasShutdownStarted || !_osdSettings.Enabled || !_osdSettings.SystemVolumeKeys)
+        {
+            return;
+        }
+
+        try
+        {
+            var osd = EnsureSystemAudioOsd();
+            osd.SetWorkArea(MonitorWorkAreaDip());
+            osd.ShowSystemVolume(percent, muted);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[audioOsd] system volume show failed: {exception.Message}");
+        }
+    }
+
+    internal bool IsIslandAvailable => _osdSettings.Enabled && !_osdFullscreenSuppressed && !Dispatcher.HasShutdownStarted;
+
+    internal void OpenAudioIsland()
+    {
+        if (IsIslandAvailable)
+        {
+            EnsureSystemAudioOsd().OpenIsland();
+        }
+    }
+
+    private SystemAudioOsdWindow EnsureSystemAudioOsd()
+    {
+        if (_systemAudioOsd is not null)
+        {
+            return _systemAudioOsd;
+        }
+
+        var osd = new SystemAudioOsdWindow();
+        osd.SetThemeDark(ResolveNativeDark());
+        osd.PlaybackCommandRequested += action =>
+        {
+            if (action is "prev" or "toggle" or "next")
+            {
+                HostLog.Info($"[osd] playback action={action}");
+                _host?.SendPlaybackCommand(action, null);
+            }
+        };
+        osd.SeekRequested += fraction =>
+        {
+            if (_lastMediaState is { DurationMs: > 0 } state)
+            {
+                var position = Math.Clamp(fraction, 0, 1) * state.DurationMs;
+                _host?.SendPlaybackCommand("seek", position);
+            }
+        };
+        osd.OpenMainRequested += () => Dispatcher.BeginInvoke(new Action(ShowFromTray));
+        osd.MixerOpened += StartMixerRefresh;
+        osd.PlaybackPanelRequested += () =>
+        {
+            var media = _lastMediaState;
+            osd.ShowTrack(media?.Title ?? "暂无播放", media?.Artist ?? "Zilux2", media?.Playing ?? false,
+                media?.CoverUrl, media?.Transitioning ?? false, media?.PositionMs ?? 0, media?.DurationMs ?? 0, _osdLyricLine);
+        };
+        osd.AppVolumeRequested = () => _settings?.PlaybackVolume;
+        osd.AppCommandRequested += SendCommand;
+        osd.OutputChanged += () =>
+        {
+            _lastSystemAudioDevice = SystemAudioOutputService.CurrentDefault();
+            _host?.PostAudioOutputState();
+        };
+        osd.ApplySettings(_osdSettings);
+        osd.SetFullscreenSuppressed(_osdFullscreenSuppressed);
+        _systemAudioOsd = osd;
+        return osd;
+    }
+
+    private void StartMixerRefresh()
+    {
+        if (_mixerRefresh is null)
+        {
+            _mixerRefresh = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(120),
+            };
+            _mixerRefresh.Tick += (_, _) =>
+            {
+                if (_systemAudioOsd is not { IsMixerShown: true })
+                {
+                    _mixerRefresh?.Stop();
+                    return;
+                }
+
+                _ = _systemAudioOsd.RefreshMixerAsync();
+            };
+        }
+
+        _mixerRefresh.Start();
     }
 
     /// <summary>
@@ -710,22 +847,38 @@ public partial class MainWindow : Window
         var playbackChanged = _lastMediaState is { } last && last.Playing != state.Playing
             && !string.IsNullOrWhiteSpace(state.Title);
         // 已显示的同一首曲目，即使主窗恢复前台，也必须收到暂停/过渡结束。
-        if (_lastMediaState is { } previous && previous.Title == state.Title && previous.Artist == state.Artist)
+        var sameTrack = _lastMediaState is { } previous && previous.Title == state.Title && previous.Artist == state.Artist;
+        if (sameTrack)
         {
-            _systemAudioOsd?.UpdatePlayback(state.Playing, state.Transitioning, state.TransitionProgress, state.TransitionRemainingMs);
+            _systemAudioOsd?.UpdateTrackPosition(state.PositionMs, state.DurationMs, state.Playing, state.Transitioning);
         }
+
+        var previousBaseKey = _lastMediaState is { } previousBase
+            ? (previousBase.Title ?? string.Empty) + "|" + (previousBase.Artist ?? string.Empty)
+            : null;
         // 记下最近一次曲目：前台时先不弹，等用户最小化再补上这一条。
         _lastMediaState = state;
         var baseKey = (state.Title ?? string.Empty) + "|" + (state.Artist ?? string.Empty);
+        if (!string.Equals(previousBaseKey, baseKey, StringComparison.Ordinal))
+        {
+            _osdLyricLine = string.Empty;
+        }
         _lastTrackKey = baseKey + (state.Transitioning ? "|t" : string.Empty);
 
         // 只用「窗口是不是当前前台窗口」来判断：WPF 的 IsActive 在窗口被别的程序盖住时
         // 仍可能是 true，那样后台切歌就永远不弹。
         var foreground = WindowState != WindowState.Minimized && IsForegroundWindow();
-        if (foreground && !playbackChanged)
+        if (foreground && !playbackChanged && _systemAudioOsd?.IsTrackShown != true)
         {
             // 前台时用户看得见主界面，不弹；清掉「已弹过」标记，等最小化时再补这一首。
             _lastShownKey = null;
+            return;
+        }
+
+        if (!_osdSettings.Enabled)
+        {
+            _lastShownKey = null;
+            _lastShownAsTransition = false;
             return;
         }
 
@@ -738,17 +891,24 @@ public partial class MainWindow : Window
             _lastShownKey = _lastTrackKey;
             _lastShownAsTransition = false;
             _systemAudioOsd?.ConfirmTransition();
-            _systemAudioOsd?.UpdatePlayback(state.Playing, state.Transitioning, state.TransitionProgress, state.TransitionRemainingMs);
+            _systemAudioOsd?.UpdateTrackPosition(state.PositionMs, state.DurationMs, state.Playing, state.Transitioning);
             return;
         }
 
         HostLog.Info($"[osd] track show title={state.Title} active={IsActive} state={WindowState}");
         _lastShownKey = _lastTrackKey;
         _lastShownAsTransition = state.Transitioning;
-        _systemAudioOsd ??= new SystemAudioOsdWindow();
-        _systemAudioOsd.SetWorkArea(MonitorWorkAreaDip());
-        _systemAudioOsd.ShowTrack(state.Title ?? string.Empty, state.Artist ?? string.Empty, state.Playing, state.CoverUrl, state.Transitioning);
-        _systemAudioOsd.UpdatePlayback(state.Playing, state.Transitioning, state.TransitionProgress, state.TransitionRemainingMs);
+        var osd = EnsureSystemAudioOsd();
+        osd.SetWorkArea(MonitorWorkAreaDip());
+        osd.ShowTrack(
+            state.Title ?? string.Empty,
+            state.Artist ?? string.Empty,
+            state.Playing,
+            state.CoverUrl,
+            state.Transitioning,
+            state.PositionMs,
+            state.DurationMs,
+            _osdLyricLine);
     }
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
@@ -779,6 +939,21 @@ public partial class MainWindow : Window
             HostLog.Warn($"[bgLyrics] display watcher failed: {exception.Message}");
         }
 
+        // 灵动岛跟随系统明暗：页面隐藏或在托盘时，由原生偏好变化事件兜底。
+        try
+        {
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+            // 手动校时/时区变化、睡眠唤醒后，按当前现实时间重新判明暗并重排下一次定时。
+            Microsoft.Win32.SystemEvents.TimeChanged += OnSystemClockChanged;
+            Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[theme] system preference watcher failed: {exception.Message}");
+        }
+
+        // 自动定时由页面负责整页过渡；原生侧同时守好托盘/隐藏时的灵动岛与首帧底色。
+        ArmColorScheduleWatch();
         StartWallpaperHost();
         // 启动时就是最大化（设置项 startMaximized）时，StateChanged 发生在 _hwnd 赋值之前，
         // 那一次 Snap 会被守卫挡掉；这里补一次。
@@ -1072,6 +1247,10 @@ public partial class MainWindow : Window
     internal void UpdateDesktopLyrics(DesktopLyricsFrame frame)
     {
         _desktopLyricsSurface?.UpdateLines(frame);
+        _osdLyricLine = string.IsNullOrWhiteSpace(frame.Translation)
+            ? frame.Now ?? string.Empty
+            : $"{frame.Now}  ·  {frame.Translation}";
+        _systemAudioOsd?.UpdateTrackLyric(_osdLyricLine);
     }
 
     /// <summary>
@@ -1562,10 +1741,10 @@ public partial class MainWindow : Window
             {
                 _lastShownKey = _lastTrackKey;
                 _lastShownAsTransition = media.Transitioning;
-                _systemAudioOsd ??= new SystemAudioOsdWindow();
-                _systemAudioOsd.SetWorkArea(MonitorWorkAreaDip());
-                _systemAudioOsd.ShowTrack(media.Title, media.Artist, media.Playing, media.CoverUrl, media.Transitioning);
-                _systemAudioOsd.UpdatePlayback(media.Playing, media.Transitioning, media.TransitionProgress, media.TransitionRemainingMs);
+                var osd = EnsureSystemAudioOsd();
+                osd.SetWorkArea(MonitorWorkAreaDip());
+                osd.ShowTrack(media.Title, media.Artist, media.Playing, media.CoverUrl, media.Transitioning,
+                    media.PositionMs, media.DurationMs, _osdLyricLine);
             }
         }
         else if (wasMinimized)
@@ -1653,6 +1832,26 @@ public partial class MainWindow : Window
 
         _systemAudioWatch?.Stop();
         _systemAudioWatch = null;
+        _mixerRefresh?.Stop();
+        _mixerRefresh = null;
+        _osdFullscreenWatch?.Stop();
+        _osdFullscreenWatch = null;
+        _colorScheduleWatch?.Stop();
+        _colorScheduleWatch = null;
+        try
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            Microsoft.Win32.SystemEvents.TimeChanged -= OnSystemClockChanged;
+            Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
+        }
+        catch
+        {
+            // 系统事件服务可能已在关机阶段停止，退订失败不影响关闭流程。
+        }
+
+        _volumeKeyHook?.Dispose();
+        _volumeKeyHook = null;
         if (_systemAudioOsd is not null)
         {
             _systemAudioOsd.Close();
@@ -1662,6 +1861,8 @@ public partial class MainWindow : Window
         if (_settings is not null)
         {
             _settings.ShortcutsChanged -= OnShortcutsChanged;
+            _settings.OsdChanged -= OnOsdSettingsChanged;
+            _settings.AppearanceChanged -= OnAppearanceSettingsChanged;
         }
 
         App.ArmShutdownWatchdog();
@@ -1713,6 +1914,136 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             HostLog.Warn($"window.chromeColor ignored: {hex} ({exception.GetType().Name})");
+        }
+    }
+
+    /// <summary>
+    /// 页面已按设置与 Windows 实际偏好解析出明暗；用它即时同步原生灵动岛，
+    /// 包括只改了 Zilux2 的「浅色 / 深色」而系统主题未变化的场景。
+    /// </summary>
+    public void SyncThemeFromPage(bool dark)
+    {
+        _systemAudioOsd?.SetThemeDark(dark);
+    }
+
+    /// <summary>原生侧（灵动岛、启动底色）按当前设置解析此刻明暗，含自动定时与日出日落时段。</summary>
+    private bool ResolveNativeDark()
+    {
+        return _settings?.IsAppDarkNow()
+            ?? AppearanceSettings.IsColorModeDark(AppearanceSettings.ColorModeSystem);
+    }
+
+    /// <summary>外观设置变化后重排下一次定时切换；非定时模式不保留计时器。</summary>
+    private void OnAppearanceSettingsChanged()
+    {
+        if (_isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(OnAppearanceSettingsChanged));
+            return;
+        }
+
+        _systemAudioOsd?.SetThemeDark(ResolveNativeDark());
+        ArmColorScheduleWatch();
+    }
+
+    private void ArmColorScheduleWatch()
+    {
+        _colorScheduleWatch?.Stop();
+        if (_settings is null ||
+            (_settings.ColorMode != AppearanceSettings.ColorModeSchedule &&
+             _settings.ColorMode != AppearanceSettings.ColorModeSun) ||
+            _isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        var now = DateTime.Now;
+        var mode = _settings.ColorMode;
+        var dayStart = mode == AppearanceSettings.ColorModeSun ? _settings.SunriseTime : _settings.DayStartTime;
+        var nightStart = mode == AppearanceSettings.ColorModeSun ? _settings.SunsetTime : _settings.NightStartTime;
+        if (mode == AppearanceSettings.ColorModeSun)
+        {
+            // 与界面及 IsAppDarkNow 一致：缓存缺失/非法时按默认 07:00–19:00 排程。
+            var effective = ColorSchedule.ResolveSunSchedule(dayStart, nightStart);
+            dayStart = effective.DayStartTime;
+            nightStart = effective.NightStartTime;
+        }
+
+        var next = ColorSchedule.NextTransition(now, dayStart, nightStart);
+        var delay = next.At - now;
+        if (delay < TimeSpan.FromMilliseconds(20))
+        {
+            delay = TimeSpan.FromMilliseconds(20);
+        }
+
+        if (_colorScheduleWatch is null)
+        {
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = delay };
+            timer.Tick += OnColorScheduleTick;
+            _colorScheduleWatch = timer;
+        }
+        else
+        {
+            _colorScheduleWatch.Interval = delay;
+        }
+
+        _colorScheduleWatch.Start();
+        HostLog.Info($"[theme] schedule armed dark={next.Dark} at={next.At:yyyy-MM-dd HH:mm:ss} waitMs={(long)delay.TotalMilliseconds}");
+    }
+
+    private void OnColorScheduleTick(object? sender, EventArgs e)
+    {
+        _colorScheduleWatch?.Stop();
+        if (_settings is null || _isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        var dark = ResolveNativeDark();
+        _systemAudioOsd?.SetThemeDark(dark);
+        HostLog.Info($"[theme] schedule fired dark={(dark ? 1 : 0)}");
+        ArmColorScheduleWatch();
+    }
+
+    private void OnSystemClockChanged(object? sender, EventArgs e)
+    {
+        // 时间可能往前/往后跳，原计时器的相对时长已经不可信；统一回到 UI 线程重算。
+        OnAppearanceSettingsChanged();
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume) OnAppearanceSettingsChanged();
+    }
+
+    /// <summary>
+    /// 「跟随系统」时，Windows 的“应用使用深色模式”变化可能发生在窗口隐藏到托盘、页面未激活时。
+    /// 由原生事件兜底重新读取同一偏好；手动浅色 / 深色模式忽略系统变化。
+    /// </summary>
+    private void OnUserPreferenceChanged(object? sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if (_settings is null || _settings.ColorMode != AppearanceSettings.ColorModeSystem ||
+            Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        try
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (_settings.ColorMode != AppearanceSettings.ColorModeSystem) return;
+                _systemAudioOsd?.SetThemeDark(AppearanceSettings.IsColorModeDark(AppearanceSettings.ColorModeSystem));
+            }));
+        }
+        catch (TaskCanceledException)
+        {
+            // 窗口关闭时调度器可能已停止。
         }
     }
 
@@ -2882,6 +3213,225 @@ public partial class MainWindow : Window
         HostLog.Warn($"[mediakey] hook unavailable error={Marshal.GetLastWin32Error()}");
         _mediaKeyHook.Dispose();
         _mediaKeyHook = null;
+    }
+
+    private void OnOsdSettingsChanged()
+    {
+        if (_isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(OnOsdSettingsChanged));
+            return;
+        }
+
+        ApplyOsdSettings("settings");
+    }
+
+    /// <summary>即时应用胶囊设置；关闭总开关或音量键接管时恢复 Windows 原生行为。</summary>
+    private void ApplyOsdSettings(string reason)
+    {
+        if (_isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        var previous = _osdSettings;
+        var next = _settings?.OsdSnapshot ?? new OsdSettings();
+        next.HoldMs = Math.Clamp(next.HoldMs, 1500, 6000);
+        _osdSettings = next;
+
+        if (next.Enabled && next.SystemVolumeKeys)
+        {
+            InstallVolumeKeyHook();
+        }
+        else
+        {
+            UninstallVolumeKeyHook();
+        }
+
+        if (next.Enabled && !previous.Enabled)
+        {
+            _lastShownKey = null;
+            _lastShownAsTransition = false;
+        }
+
+        if (!next.Enabled)
+        {
+            _osdFullscreenSuppressed = false;
+            StopOsdFullscreenWatch();
+            _mixerRefresh?.Stop();
+        }
+        else if (next.AvoidFullscreen)
+        {
+            StartOsdFullscreenWatch();
+        }
+        else
+        {
+            _osdFullscreenSuppressed = false;
+            StopOsdFullscreenWatch();
+        }
+
+        if (_systemAudioOsd is { } osd)
+        {
+            osd.SetThemeDark(ResolveNativeDark());
+            osd.ApplySettings(next);
+            osd.SetFullscreenSuppressed(_osdFullscreenSuppressed);
+        }
+
+        HostLog.Info($"[osd] settings reason={reason} enabled={next.Enabled} hover={next.HoverControls} " +
+            $"lyrics={next.ShowLyrics} spectrum={next.ShowSpectrum} volumeKeys={next.SystemVolumeKeys} " +
+            $"avoidFullscreen={next.AvoidFullscreen} holdMs={next.HoldMs} hook={_volumeKeyHook is not null} fullscreen={_osdFullscreenSuppressed}");
+    }
+
+    private void StartOsdFullscreenWatch()
+    {
+        if (_osdFullscreenWatch is null)
+        {
+            _osdFullscreenWatch = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(350),
+            };
+            _osdFullscreenWatch.Tick += (_, _) => UpdateOsdFullscreenSuppression();
+        }
+
+        _osdFullscreenWatch.Start();
+        UpdateOsdFullscreenSuppression();
+    }
+
+    private void StopOsdFullscreenWatch()
+    {
+        _osdFullscreenWatch?.Stop();
+    }
+
+    private void UpdateOsdFullscreenSuppression()
+    {
+        if (!_osdSettings.Enabled || !_osdSettings.AvoidFullscreen)
+        {
+            if (_osdFullscreenSuppressed)
+            {
+                _osdFullscreenSuppressed = false;
+                _systemAudioOsd?.SetFullscreenSuppressed(false);
+            }
+
+            return;
+        }
+
+        bool fullscreen;
+        try
+        {
+            // 只认盖住整块屏幕的外部前台窗口；最大化的 Zilux2 和桌面/任务栏不算。
+            fullscreen = Zilux2.Wallpaper.FullscreenWatcher.IsFullscreenForeground();
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[osd] fullscreen probe failed: {exception.Message}");
+            _osdFullscreenWatch?.Stop();
+            if (_osdFullscreenSuppressed)
+            {
+                // 探测失败后本轮不再轮询，必须解除上一帧留下的抑制，不能让胶囊一直隐形。
+                _osdFullscreenSuppressed = false;
+                _systemAudioOsd?.SetFullscreenSuppressed(false);
+                HostLog.Info("[osd] fullscreen suppress=False reason=probe-failed");
+            }
+            return;
+        }
+
+        if (fullscreen == _osdFullscreenSuppressed)
+        {
+            return;
+        }
+
+        _osdFullscreenSuppressed = fullscreen;
+        _systemAudioOsd?.SetFullscreenSuppressed(fullscreen);
+        HostLog.Info($"[osd] fullscreen suppress={fullscreen}");
+    }
+
+    private void UninstallVolumeKeyHook()
+    {
+        _volumeKeyHook?.Dispose();
+        _volumeKeyHook = null;
+    }
+
+    /// <summary>
+    /// 音量键接管：直接调整系统默认输出端点的音量，并用 Zilux2 的胶囊显示反馈。
+    /// 设置关闭或钩子安装失败时不吞键，仍由 Windows 原生音量 OSD 接管。
+    /// </summary>
+    private void InstallVolumeKeyHook()
+    {
+        if (!_osdSettings.Enabled || !_osdSettings.SystemVolumeKeys)
+        {
+            UninstallVolumeKeyHook();
+            return;
+        }
+
+        if (_volumeKeyHook is not null)
+        {
+            return;
+        }
+
+        var hook = new VolumeKeyHookService(action =>
+        {
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            {
+                return;
+            }
+
+            Dispatcher.BeginInvoke(new Action(() => HandleVolumeKey(action)));
+        });
+        if (hook.Install())
+        {
+            _volumeKeyHook = hook;
+            return;
+        }
+
+        HostLog.Warn($"[volumekey] hook unavailable error={Marshal.GetLastWin32Error()}");
+        hook.Dispose();
+    }
+
+    private void HandleVolumeKey(string action)
+    {
+        if (!_osdSettings.Enabled || !_osdSettings.SystemVolumeKeys)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!SystemAudioOutputService.TryGetDefaultVolume(out var volume, out var muted))
+            {
+                return;
+            }
+
+            if (action == "mute")
+            {
+                var nextMuted = !muted;
+                if (SystemAudioOutputService.TrySetDefaultVolume(volume, nextMuted))
+                {
+                    ShowSystemVolume((int)Math.Round(volume * 100), nextMuted);
+                }
+
+                return;
+            }
+
+            if (action is not ("up" or "down"))
+            {
+                return;
+            }
+
+            var next = Math.Clamp(volume + (action == "up" ? 0.02f : -0.02f), 0f, 1f);
+            if (SystemAudioOutputService.TrySetDefaultVolume(next, false))
+            {
+                ShowSystemVolume((int)Math.Round(next * 100), false);
+            }
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[volumekey] apply failed: {exception.Message}");
+        }
     }
 
     /// <summary>

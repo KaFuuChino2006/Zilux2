@@ -19,7 +19,7 @@ import { applyStemFitToPlan, compilePlan } from './plan';
 import { SixStemDeck } from './deck';
 import { stretchSixStems } from './tempo';
 import { loadSixStemSpan } from './stemSource';
-import { analyzeSixStemSpan, sixTrackMatchDb, stemFitMap, stemTimingMap } from './stemFeatures';
+import { analyzeSixStemSpan, sixTrackMatchDb, stemActivity, stemFitMap, stemTimingMap } from './stemFeatures';
 import { refineAdaptiveForFit } from './adaptive';
 import {
   attachDeckToGraph,
@@ -169,6 +169,17 @@ export class V3Engine {
       if (!spanA || !spanB) return false;
       if (this.options.signal?.aborted || this.disposed) return false;
 
+      if ('exchange' in plan && plan.exchange) {
+        const a = stemActivity(spanA, planStartA, duration);
+        const b = stemActivity(spanB, planStartB, duration, tempoRate);
+        if (!(a.peak > 0.00003 && b.peak > 0.00003)) {
+          report(this.options.onError, new Error('过渡窗口内六轨无有效音频，保留原声'));
+          return false;
+        }
+        plan.stemActivity = Object.fromEntries(SIX_STEMS.map(stem =>
+          [stem, { a: a.activity[stem], b: b.activity[stem] }]));
+      }
+
       // 轨道级音色匹配：低匹配的轨加混响、延长重叠；高匹配才允许干净硬换。
       // 只对 recipe 计划生效；lab 传进来的 CompiledPlan 已经编译过，不再二次改。
       if ('automations' in plan) {
@@ -246,18 +257,17 @@ export class V3Engine {
       if (!ctx) return false;
       const when = Math.max(ctx.currentTime + 0.02, Number.isFinite(clock) ? clock : ctx.currentTime);
 
-      // 等分轨真正发声再交接，避免在调度提前量内把 A 淡到静音。
-      setDeckMixGain(active, 0, 20, when);
-      setDeckStemGain(active, 0);
-      setDeckStemGain(active, 1, 20, when);
-      // 备用 deck 的图增益随后会打开，必须先关原声，避免首拍透过来。
-      setDeckMixGain(standby, 0);
-      setDeckStemGain(standby, 1, 20);
-
       const baseRate = this.options.baseRate ?? 1;
       const lead = when - ctx.currentTime;
       const offsetA = Number.isFinite(active.currentTime) ? active.currentTime + lead * active.playbackRate : this.options.aStartSec;
       const offsetB = Number.isFinite(standby.currentTime) ? standby.currentTime + lead * standby.playbackRate : this.options.bStartSec;
+      // 实际 seek / play 完成后再校验覆盖范围，B 还需留足交还原声的尾音。
+      if (!this.deckA!.covers(offsetA, Math.max(0.05, compiled.durationSec - 0.15)) ||
+          !this.deckB!.covers(offsetB, compiled.durationSec + 0.15 * baseRate)) {
+        report(this.options.onError, new Error('分轨未覆盖实际播放窗口'));
+        this.restore();
+        return false;
+      }
       this.deckA!.start(when, offsetA);
       this.deckB!.start(when, offsetB);
       const matchDbRaw = 'matchDb' in plan && typeof plan.matchDb === 'number' ? plan.matchDb : 0;
@@ -307,6 +317,14 @@ export class V3Engine {
         this.restore();
         return false;
       }
+      // 等分轨真正发声再交接，避免在调度提前量内把 A 淡到静音。
+      setDeckMixGain(active, 0, 20, when);
+      setDeckStemGain(active, 0);
+      setDeckStemGain(active, 1, 20, when);
+      // 备用 deck 的图增益随后会打开，必须先关原声，避免首拍透过来。
+      setDeckMixGain(standby, 0);
+      setDeckStemGain(standby, 1, 20);
+
       setSixTrackHeadroom(true);
       this.started = true;
       return true;

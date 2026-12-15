@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -526,6 +526,7 @@ internal sealed class QqLibraryProvider
         var uin = _accounts?.GetUserId(Name) ?? "0";
         var tracks = new List<OnlineTrack>();
         const int batches = 4;
+        // 并发发 3 批会被上游按 code=700000 拒掉，这里必须保持串行。
         for (var round = 0; round < batches && tracks.Count < limit; round++)
         {
             var body = new JsonObject

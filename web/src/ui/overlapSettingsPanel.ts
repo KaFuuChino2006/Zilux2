@@ -1,8 +1,9 @@
+import { lensLabel } from './letterStage/print';
 import {effectPreview} from './effectPreview';
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
-import type { LumiereSongInput } from './lumiere';
-import { createFlowScene } from './flowScene';
+import type { LumiereSongInput } from './lyricStage';
+import { createLetterScene } from './letterStage/scene';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
 import {
@@ -68,7 +69,7 @@ export function openOverlapSettingsSheet(): void {
   const stage = h('div', {class: 'ts-preview-stage'});
   const timeline=effectPreview(overlapPreviewSong(),'advance');
   const status = h('div', {class: 'ts-preview-hint', text: '独立预览 · 拖动参数会立刻作用在这里，保存后应用到播放器'});
-  let scene: ReturnType<typeof createFlowScene> | null = null;
+  let scene: ReturnType<typeof createLetterScene> | null = null;
   const previewStyle = () => ({...overlapStyleOf(draft), textureResolution: 1});
   const paintPreview = (at: number) => {
     if (!scene) return;
@@ -80,9 +81,9 @@ export function openOverlapSettingsSheet(): void {
     if (disposed || scene) return;
     // Build only once the stage is laid out; otherwise Pixi sizes its canvas from a zero box.
     setPreviewFx(draft);
-    scene = withOverlapFx(draft, () => createFlowScene(undefined, error => {
+    scene = withOverlapFx(draft, () => createLetterScene(undefined, error => {
       status.textContent = `预览不可用：${error instanceof Error ? error.message : String(error)}`;
-    }, false, previewStyle(), false, 'preview'));
+    }, previewStyle(), false, 'preview'));
     stage.append(scene.root);
     const cover = document.createElement('div');
     cover.className = 'flow-cover-backdrop is-lyrics-sync';
@@ -391,7 +392,7 @@ export function openOverlapSettingsSheet(): void {
       }
       for (const [key, label, min, max, step, sectionName, hint] of OVERLAP_RANGES) {
         if (sectionName !== category) continue;
-        const value = h('span', {class: 'ts-value', text: Number(draft[key]).toFixed(step >= 1 ? 0 : 2)});
+        const value = h('span', {class: 'ts-value', text: key === 'lensDistortion' ? lensLabel(draft[key]) : Number(draft[key]).toFixed(step >= 1 ? 0 : 2)});
         const input = h('input', {
           class: 'ts-range', type: 'range',
           min: String(min), max: String(max), step: String(step),
@@ -399,7 +400,7 @@ export function openOverlapSettingsSheet(): void {
         }) as HTMLInputElement;
         input.oninput = () => {
           draft[key] = Number(input.value) as never;
-          value.textContent = Number(draft[key]).toFixed(step >= 1 ? 0 : 2);
+          value.textContent = key === 'lensDistortion' ? lensLabel(draft[key]) : Number(draft[key]).toFixed(step >= 1 ? 0 : 2);
           if (String(key).startsWith('shake')) drawCurve();
           update();
         };

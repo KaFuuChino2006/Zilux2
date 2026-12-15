@@ -7,7 +7,7 @@ import { scenery } from './pixelLand';
 import { compose, printer, type Layout } from './pixelPrint';
 import { cueAt, leadOut, locate, plan, type Verse } from './pixelScore';
 import { acts, journeys, type PixelOptions } from './pixelSettings';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { lyricFontStack } from './lyricFont';
 
 const indices = (labels: string[], mask: number) => labels.map((_, i) => i).filter((i) => !mask || mask & (1 << i));

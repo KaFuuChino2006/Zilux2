@@ -89,7 +89,7 @@ export function extractLyricKeywords(
   }));
 }
 
-/** 判断一个词条是不是重点词；中文按片段包含（和纯字档 folia 的口径一致），英文按整词。 */
+/** 判断一个词条是不是重点词；中文按片段包含，英文按整词。 */
 export function keywordForWord(word: string, keywords: readonly LyricKeyword[]): LyricKeyword | null {
   if (keywords.length === 0) return null;
   // 逐词时间来自 QRC/YRC，词条常带标点（"baby，"、"（我）"），先剥掉首尾非文字字符再比。

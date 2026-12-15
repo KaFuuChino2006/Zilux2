@@ -16,7 +16,7 @@
 import { playbackAnalyser } from '../core/audioTap';
 import { getSettings } from '../core/settings';
 import { onPlayer, playerState } from './player';
-import type { LumiereMode, LumiereSongInput } from './lumiere';
+import type { LumiereMode, LumiereSongInput } from './lyricStage';
 import { createRoomScene } from './roomScene';
 import type { RoomLyricTint, RoomScene, RoomSceneSong } from './roomScene';
 import { normalizeRoomSettings, roomStyleSettings, type RoomStyleSettings } from './roomSettings';

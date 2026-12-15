@@ -500,6 +500,60 @@ internal static class SystemAudioOutputService
     }
 
     /// <summary>
+    /// 修改系统默认播放端点的主音量，可选同时设置静音。只改默认端点，不影响其它设备。
+    /// </summary>
+    public static bool TrySetDefaultVolume(float volume, bool? muted = null)
+    {
+        LoopbackCapture.IMMDeviceEnumerator? enumerator = null;
+        LoopbackCapture.IMMDevice? device = null;
+        IAudioEndpointVolume? endpoint = null;
+        try
+        {
+            enumerator = (LoopbackCapture.IMMDeviceEnumerator)new LoopbackCapture.MMDeviceEnumeratorComObject();
+            if (enumerator.GetDefaultAudioEndpoint(DataFlowRender, RoleConsole, out device) < 0 || device is null)
+            {
+                return false;
+            }
+
+            var iid = typeof(IAudioEndpointVolume).GUID;
+            if (device.Activate(ref iid, 23, IntPtr.Zero, out var activated) < 0 ||
+                activated is not IAudioEndpointVolume endpointVolume)
+            {
+                return false;
+            }
+
+            endpoint = endpointVolume;
+            if (endpoint.SetMasterVolumeLevelScalar(Math.Clamp(volume, 0f, 1f), Guid.Empty) < 0)
+            {
+                return false;
+            }
+
+            return muted is not { } mute || endpoint.SetMute(mute, Guid.Empty) >= 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (endpoint is not null)
+            {
+                Marshal.ReleaseComObject(endpoint);
+            }
+
+            if (device is not null)
+            {
+                Marshal.ReleaseComObject(device);
+            }
+
+            if (enumerator is not null)
+            {
+                Marshal.ReleaseComObject(enumerator);
+            }
+        }
+    }
+
+    /// <summary>
     /// 按友好名设置播放端点音量。页面拿到的是 Chromium 的 deviceId（哈希），不是 WASAPI 端点 ID，
     /// 所以麦克风混音用标签匹配 CABLE Input / VoiceMeeter Input。
     /// </summary>
@@ -797,5 +851,4 @@ internal interface IMMDeviceCollection
     [PreserveSig]
     int Item(uint index, out LoopbackCapture.IMMDevice? device);
 }
-
 

@@ -2,7 +2,9 @@
 
 import { host, hostAvailable, onWallpaperState, postMessage, type UpdateSnapshot } from './core/bridge';
 import { initAccount } from './core/account';
-import { loadSettings } from './core/settings';
+import { loadSettings, onSettingsChange, type Settings } from './core/settings';
+import { DEFAULT_COLOR_SCHEDULE } from './core/colorSchedule';
+import { initSunSchedule } from './core/sunSchedule';
 import { initAppAudioOutput, initSystemAudioOutput } from './core/audioOutput';
 import { initOnline, onlineReady, setStreamQuality } from './online/client';
 import { App } from './ui/app';
@@ -10,7 +12,7 @@ import { restoreLastPlayback, setVolume } from './ui/player';
 import { installGuides } from './ui/guides';
 import { startAutoPlayOnBoot } from './ui/autoPlay';
 import { h, toast } from './ui/dom';
-import { initTheme } from './ui/theme';
+import { currentBackground, getThemeState, initTheme, onThemeChange, setColorMode } from './ui/theme';
 import { installCoverFallback } from './ui/coverFallback';
 import { installAppTooltips } from './ui/tooltip';
 import { installChorusPreview } from './ui/chorusPreview';
@@ -21,13 +23,23 @@ import { ignoreUpdateVersion, shouldPromptUpdate } from './ui/updateReminders';
 import { startWallpaperLayer } from './ui/wallpaperLayer';
 import { refreshPageWallpaperSwitches } from './wallpaper/client';
 import { startLyricVisualizer } from './ui/lyricsVisualizer';
-import { loadPixi } from './ui/lumiere-folia/components/visualizer/pixi/loadPixi';
 import { startAppearanceLink } from './ui/wallpaperAutoPreset';
 import { bootWallpaperScene, isWallpaperScene } from './ui/wallpaperScene';
 import { initAudio } from './core/audio';
 import { bootBackgroundLyricsScene, installBackgroundLyricsPublisher, isBackgroundLyricsScene } from './ui/backgroundLyrics';
 import { installGpuStarvationGuard } from './core/gpuGuard';
 import { seedMixTransitionModeDefault } from './core/mixTransitionMode';
+
+/** 主题模块只认一对起止时刻：自动定时用用户时段；跟随日出日落用预报缓存，尚无缓存时用默认时段并在界面说明。 */
+function scheduleForTheme(appearance: Settings['appearance']): { dayStartTime: string; nightStartTime: string } {
+  if (appearance.colorMode === 'sun') {
+    return {
+      dayStartTime: appearance.sunriseTime || DEFAULT_COLOR_SCHEDULE.dayStartTime,
+      nightStartTime: appearance.sunsetTime || DEFAULT_COLOR_SCHEDULE.nightStartTime,
+    };
+  }
+  return { dayStartTime: appearance.dayStartTime, nightStartTime: appearance.nightStartTime };
+}
 
 // 更新提示去重：同一个版本只提示一次，宿主重复推送也不会反复弹窗。
 let availablePromptedVersion: string | null = null;
@@ -211,7 +223,17 @@ async function main(): Promise<void> {
   initUpdates();
   const settings = await loadSettings();
   bootMark('settings');
-  initTheme();
+  // 外观五态由设置驱动；system 实时跟随 Windows，sun 使用日出日落缓存换算出的起止时刻。
+  onThemeChange((state) => host.setChromeColor(currentBackground(), state.theme));
+  window.addEventListener('zilux:accent-applied', () => host.setChromeColor(currentBackground(), getThemeState().theme));
+  initTheme(settings.appearance.colorMode, scheduleForTheme(settings.appearance));
+  // 设置页切换模式、修改定时时段、日出日落预报更新、宿主回推或恢复默认时，都从同一份设置重新解析；
+  // 实际明暗变化由主题模块负责整页过渡。
+  onSettingsChange((next) => {
+    setColorMode(next.appearance.colorMode, scheduleForTheme(next.appearance));
+  });
+  // 日出日落预报的联网刷新与设置/窗口唤醒同步；拿到新时间后经 patchSettings → 上面的回调自动应用过渡。
+  initSunSchedule();
   // 音频输出：本软件通道（setSinkId）与系统默认设备（宿主 WASAPI）各一条，互不影响。
   initAppAudioOutput();
   initSystemAudioOutput();
@@ -233,7 +255,7 @@ async function main(): Promise<void> {
   installBackgroundLyricsPublisher();
   restoreLastPlayback();
   host.ready();
-  host.setChromeColor('#ffffff');
+  host.setChromeColor(currentBackground(), getThemeState().theme);
   bootMark('mounted');
 
   const splashTitle = settings.general.splashTitle.trim() || 'ZILUX2';
@@ -299,9 +321,9 @@ async function main(): Promise<void> {
   }
 
   // 首屏已经出来了才预载 Pixi：第一次进歌词页不用再等 900KB 的运行时块。
-  // 这是纯预取，失败不影响任何功能，下一次进入时 loadPixi 会自己重试。
+  // 这是纯预取，失败不影响任何功能，下一次进入时按需加载。
   const preloadPixi = (): void => {
-    void loadPixi().catch((err: unknown) => {
+    void import('pixi.js').catch((err: unknown) => {
       host.log('warn', `[boot] pixi preload failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   };
@@ -429,5 +451,3 @@ main().catch((err: unknown) => {
     );
   }
 });
-
-

@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { setPressureText } from './pressureType';
 import {
   compilePressure,

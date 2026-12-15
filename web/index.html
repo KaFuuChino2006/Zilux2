@@ -3,11 +3,71 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <title>Zilux2</title>
+    <script>
+      // 首帧前先按本机镜像（含自动定时/日出日落缓存）/Windows 偏好选底色，避免启动时先闪一下白屏；
+      // 宿主设置到达后由 theme.ts 用持久化设置重新校正。
+      (() => {
+        const root = document.documentElement;
+        let mode = 'system';
+        let dayStart = 7 * 60;
+        let nightStart = 19 * 60;
+        const parseClock = (value) => {
+          if (typeof value !== 'string') return null;
+          const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+          if (!match) return null;
+          const hours = Number(match[1]);
+          const minutes = Number(match[2]);
+          if (hours > 23 || minutes > 59) return null;
+          return hours * 60 + minutes;
+        };
+        try {
+          const saved = JSON.parse(localStorage.getItem('zilux2.settings') || 'null');
+          const appearance = saved && saved.appearance;
+          const value = appearance && appearance.colorMode;
+          if (value === 'light' || value === 'dark' || value === 'system' || value === 'schedule' || value === 'sun') mode = value;
+          if (value === 'schedule') {
+            const day = parseClock(appearance.dayStartTime);
+            const night = parseClock(appearance.nightStartTime);
+            // 与 colorSchedule.ts 的规范化一致：缺失/非法字段回退默认，同刻则回到默认时段。
+            if (day !== null) dayStart = day;
+            if (night !== null) nightStart = night;
+            if (dayStart === nightStart) {
+              dayStart = 7 * 60;
+              nightStart = 19 * 60;
+            }
+          } else if (value === 'sun') {
+            const rise = parseClock(appearance.sunriseTime);
+            const set = parseClock(appearance.sunsetTime);
+            // 只有成对且不同的缓存才可信；无缓存/刷新中沿用默认 07:00–19:00，等待 theme.ts 与界面显示真实原因。
+            if (rise !== null && set !== null && rise !== set) {
+              dayStart = rise;
+              nightStart = set;
+            }
+          }
+        } catch (_) {}
+        let dark = mode === 'dark';
+        if (mode === 'system') {
+          dark = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } else if (mode === 'schedule' || mode === 'sun') {
+          const now = new Date();
+          const current = now.getHours() * 60 + now.getMinutes();
+          const daylight = dayStart < nightStart
+            ? current >= dayStart && current < nightStart
+            : current >= dayStart || current < nightStart;
+          dark = !daylight;
+        }
+        root.dataset.colorMode = mode;
+        root.dataset.theme = dark ? 'dark' : 'light';
+        root.style.colorScheme = dark ? 'dark' : 'light';
+        root.style.backgroundColor = dark ? '#08090c' : '#ffffff';
+      })();
+    </script>
     <link rel="stylesheet" href="./src/styles/app.css" />
     <link rel="stylesheet" href="./src/styles/update-fx.css" />
     <link rel="stylesheet" href="./src/styles/mini-player.css" />
+    <link rel="stylesheet" href="./src/styles/theme-modes.css" />
       <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f3f1ea'/%3E%3Ctext x='32' y='44' font-size='34' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23171a21'%3EZ%3C/text%3E%3C/svg%3E" />
 </head>
   <body>

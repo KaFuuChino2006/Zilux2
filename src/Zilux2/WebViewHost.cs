@@ -214,6 +214,7 @@ internal sealed class WebViewHost : IDisposable
     private readonly AirPlayService? _airplay;
     private readonly LocalMusicService _localMusic;
     private readonly UpdateService? _updates;
+    private bool _backdropTransparent;
     private const int OnlineRetryIntervalMs = 500;
     private const int OnlineRetryLimit = 40;
 
@@ -417,9 +418,10 @@ internal sealed class WebViewHost : IDisposable
     {
         try
         {
+            _backdropTransparent = transparent;
             _webView.DefaultBackgroundColor = transparent
                 ? System.Drawing.Color.Transparent
-                : System.Drawing.Color.FromArgb(255, 255, 255, 255);
+                : ResolveBackdropColor();
         }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
@@ -427,13 +429,41 @@ internal sealed class WebViewHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// 首帧前 WebView2 的自涂底色。跟随系统读 Windows 偏好，自动定时按本地时钟解析；
+    /// 页面实际背景色由主题令牌决定（深色 #08090c，浅色 #ffffff）。
+    /// </summary>
+    private System.Drawing.Color ResolveBackdropColor()
+    {
+        var dark = _settings?.IsAppDarkNow()
+            ?? AppearanceSettings.IsColorModeDark(AppearanceSettings.ColorModeSystem);
+        return dark
+            ? System.Drawing.Color.FromArgb(255, 8, 9, 12)
+            : System.Drawing.Color.FromArgb(255, 255, 255, 255);
+    }
+
+    /// <summary>页面主题已接管后，让导航/恢复期间的自涂底色与页面当前背景保持一致。</summary>
+    private void UpdateBackdropColor(string? hex)
+    {
+        if (_backdropTransparent || string.IsNullOrWhiteSpace(hex)) return;
+        try
+        {
+            var color = (System.Windows.Media.Color)ColorConverter.ConvertFromString(hex)!;
+            _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, color.R, color.G, color.B);
+        }
+        catch (Exception exception) when (exception is FormatException or NotSupportedException or InvalidOperationException or ObjectDisposedException)
+        {
+            HostLog.Warn($"[webview] backdrop color ignored: {hex} ({exception.GetType().Name})");
+        }
+    }
+
     public async Task InitializeAsync()
     {
         try
         {
-            // 首帧前 WebView2 自涂的背景：跟窗口主题底色（#FFFFFF）一致，避免启动/恢复时
-            // 闪一块浅灰或纯白。页面 ready 后会按自身主题接管。
-            _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 255, 255, 255);
+            // 首帧前 WebView2 自涂的背景：跟当前界面明暗（跟随 Windows / 固定浅色 / 固定深色）
+            // 一致，避免深色下启动或恢复时闪白。页面 ready 后会按自身主题接管。
+            _webView.DefaultBackgroundColor = ResolveBackdropColor();
 
             var userDataFolder = Path.Combine(HostFolders.Root, "WebView2");
             // 设置页「清理浏览器缓存」在运行期只能写标记，这里在环境创建前真正删掉。
@@ -1035,9 +1065,13 @@ internal sealed class WebViewHost : IDisposable
         var action = ReadString(root, "action");
         switch (action)
         {
-            case "chromeColor":
-                _window.SetChromeColor(ReadString(root, "color"));
-                break;
+        case "chromeColor":
+            var chromeColor = ReadString(root, "color");
+            _window.SetChromeColor(chromeColor);
+            var theme = ReadString(root, "theme");
+            if (theme is "dark" or "light") _window.SyncThemeFromPage(theme == "dark");
+            UpdateBackdropColor(chromeColor);
+            break;
 
             case "minimize":
                 HostLog.Info("window.action minimize");
@@ -1257,9 +1291,10 @@ internal sealed class WebViewHost : IDisposable
     {
         var level = ReadString(root, "level") ?? "info";
         var message = ReadString(root, "message") ?? string.Empty;
-        if (message.Length > 2048)
+        // 设置探针/诊断快照会携带完整设置树，2K 上限会截断 JSON 尾部；仍保留单行硬上限。
+        if (message.Length > 4096)
         {
-            message = message[..2048] + "…";
+            message = message[..4096] + "…";
         }
 
         var line = $"web:{level} {message}";
@@ -1347,15 +1382,24 @@ internal sealed class WebViewHost : IDisposable
         }
     }
 
-    private static void OnPermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+    private void OnPermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
     {
         // 摄像头手势需要相机权限；麦克风只用于「列出全部播放设备」（不开麦），同样放行。
-        // 其余权限保持默认（拒绝）。
-        if (e.PermissionKind is CoreWebView2PermissionKind.Camera or CoreWebView2PermissionKind.Microphone)
+        // 其余权限保持默认（拒绝）。只放行宿主同源页面，别让被嵌入/跳转来的外来页拿到设备权限。
+        if (e.PermissionKind is not (CoreWebView2PermissionKind.Camera or CoreWebView2PermissionKind.Microphone))
         {
-            e.State = CoreWebView2PermissionState.Allow;
-            HostLog.Info($"[web] {e.PermissionKind} permission allowed");
+            return;
         }
+
+        if (!IsTrustedSource(e.Uri))
+        {
+            e.State = CoreWebView2PermissionState.Deny;
+            HostLog.Warn($"[web] {e.PermissionKind} permission denied: untrusted source {e.Uri}");
+            return;
+        }
+
+        e.State = CoreWebView2PermissionState.Allow;
+        HostLog.Info($"[web] {e.PermissionKind} permission allowed");
     }
 
     private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)

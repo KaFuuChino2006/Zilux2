@@ -1,4 +1,4 @@
-import type { TemperaCompositionContext } from './lumiere-folia/components/visualizer/tempera/temperaCompositionContext';
+import type { Artwork } from './collage/artwork';
 import type { FlowMgOptions } from './flowMg';
 
 /** Append-only variants: existing saved composition IDs retain their meaning. */
@@ -12,7 +12,7 @@ export const FLOW_CREATIVE_NAMES=[
 ] as const;
 
 /** Forty distinct vector constructions; timing, zoom and camera rotation remain shared. */
-export function drawFlowCreative(ctx:TemperaCompositionContext,opts:FlowMgOptions):void {
+export function drawFlowCreative(ctx:Artwork,opts:FlowMgOptions):void {
  const {width:w,height:h,pixi,palette:p}=ctx,u=Math.min(w,h);
  const group=ctx.createGroup(0,w/2,h/2);group.scale.set(opts.scale);
  const colors=[p.blockA,p.blockB,p.blockC,p.accent];
@@ -21,7 +21,7 @@ export function drawFlowCreative(ctx:TemperaCompositionContext,opts:FlowMgOption
   const g=new pixi.Graphics();draw(g);
   if(filled)g.fill({color:colors[i%4],alpha:opts.opacity});
   else g.stroke({color:colors[i%4],width:Math.max(1.4,u*.0035),alpha:opts.opacity});
-  ctx.add(g,{delay:(i%12)/18*opts.stagger,span:.5,enterDX:Math.cos(ctx.flowAngle)*u*.08,enterDY:Math.sin(ctx.flowAngle)*u*.08,drift:i%4===0,grow:i%3===0},group);
+  ctx.add(g,{delay:(i%12)/18*opts.stagger,span:.72,enterDX:Math.cos(ctx.flowAngle)*u*.08,enterDY:Math.sin(ctx.flowAngle)*u*.08,drift:i%4===0,grow:i%3===0},group);
  };
  const polygon=(g:import('pixi.js').Graphics,points:number[])=>g.poly(points,true);
  for(let i=0;i<n;i++){

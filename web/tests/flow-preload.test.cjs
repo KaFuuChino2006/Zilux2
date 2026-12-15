@@ -18,30 +18,34 @@ test('countdown has 12 deterministic styles, follows the lyric clock and fades o
  assert.ok(flowCueFrame(delayed,5500));assert.equal(flowCueFrame(delayed,6220),null);
  const styles=new Set();for(let i=0;i<200;i++)styles.add(flowCueFrame(song(String(i)),3000).style);assert.equal(styles.size,12);
 });
-for(const mode of ['flow','overlap'])test(mode+' hands off to the preloaded next surface',async()=>{
+for(const mode of ['flow','overlap','wenflash'])test(mode+' hands off to the preloaded next surface',async()=>{
  let now=0,nextTrack={source:'qq',id:'B',title:'B',artist:'Artist'},state={track:{source:'qq',id:'A'},positionMs:6000,playing:true};
  const listeners=new Set(),raf=new Map(),scenes=[];let nextRaf=0,loads=0;
  const node=()=>({style:{},classList:{add(){},remove(){},toggle(){}},append(){},remove(){}});
  const exports={};
+ const makeSurface=(onPainted,_onError,recordUsage)=>{
+    const value={root:node(),disposed:false,usage:recordUsage,positions:[],setSong:input=>value.song=input,setPalette(){},setTheme(){},refresh(){},setUsageRecording:enabled=>value.usage=enabled,resize:()=>Promise.resolve().then(onPainted),update:position=>value.positions.push(position),dispose:()=>{value.disposed=true;}};scenes.push(value);return value;
+   };
  vm.runInNewContext(moduleCode('flow'),{
   exports,console,URLSearchParams,window:{location:{search:''}},document:{hidden:false,createElement:node},performance:{now:()=>now},
   requestAnimationFrame:fn=>{const id=++nextRaf;raf.set(id,fn);return id;},cancelAnimationFrame:id=>raf.delete(id),
   require:specifier=>{
    if(specifier==='./flowHandoff')return pure('flowHandoff');
    if(specifier==='./player')return {playerState:()=>state,onPlayer:fn=>{listeners.add(fn);fn();return()=>listeners.delete(fn);},peekUpcoming:()=>nextTrack?{track:nextTrack}:null,getTransitionTarget:()=>null};
-   if(specifier==='./lyrics')return {preloadLyricSong:async track=>{loads++;return song(track.id);},lyricsBackgroundMode:()=>'paper'};
+   if(specifier==='./pageLifecycle')return {pageVisible:()=>true,registerPage(){}};
    if(specifier==='./perfProbe')return {perfOn:()=>false,perfEvent(){},perfMark(){},perfMarkSlow(){},perfTime:(n,run)=>run(),perfTimeAsync:(n,run)=>run(),startPerfMonitor(){}};
-   if(specifier==='./lumiere')return {lumiereThemeForCover:()=>({backgroundColor:'#000000',primaryColor:'#ffffff',accentColor:'#ffffff',secondaryColor:'#ffffff',fontStyle:'sans',animationIntensity:1})};
+   if(specifier==='./lyricStage')return {lumiereThemeForCover:()=>({backgroundColor:'#000000',primaryColor:'#ffffff',accentColor:'#ffffff',secondaryColor:'#ffffff',fontStyle:'sans',animationIntensity:1})};
    if(specifier==='./crossfadeDeck')return {readCrossfadeDebug:()=>({phase:'prepared',nextTitle:'B',bStartFileMs:2500})};
    if(specifier==='./coverColors')return {coverColorsOf:async()=>({palette:['#123456']}),fallbackColors:()=>({palette:['#123456']})};
-   if(specifier==='./flowScene'||specifier==='./overlapScene')return {[specifier==='./flowScene'?'createFlowScene':'createOverlapScene']:(onPainted,_onError,recordUsage)=>{
-    const value={root:node(),disposed:false,usage:recordUsage,positions:[],setSong:input=>value.song=input,setPalette(){},setTheme(){},refresh(){},setUsageRecording:enabled=>value.usage=enabled,resize:()=>Promise.resolve().then(onPainted),update:position=>value.positions.push(position),dispose:()=>{value.disposed=true;}};scenes.push(value);return value;
-   }};
+   if(specifier==='./overlapScene')return {createOverlapScene:makeSurface,createWenflashScene:makeSurface};
    throw new Error(specifier);
   },
  });
- const stage=exports.createFlowStage();stage.setMode(mode);
- if(mode==='overlap'){
+ const stage=exports.createFlowStage({
+  createFlowScene(...args){assert.equal(mode,'flow','only 拼合 may use this renderer');return makeSurface(...args);},
+  preloadLyricSong:async track=>{loads++;return song(track.id);},lyricsBackgroundMode:()=>'solid',
+ });stage.setMode(mode);
+ if(mode!=='flow'){
   stage.setSong({...song('A'),lines:[]});stage.activate();await flush();
   assert.equal(scenes.length,0);assert.equal(loads,0);
  }

@@ -52,7 +52,10 @@
     "lyricsSize": "medium",
     "playerBarExpanded": false,
     "miniSize": "standard",
-    "miniAlwaysOnTop": true
+    "miniAlwaysOnTop": true,
+    "colorMode": "system",
+    "dayStartTime": "07:00",
+    "nightStartTime": "19:00"
   },
   "playback": {
     "defaultSource": "netease",
@@ -145,6 +148,17 @@
 | `appearance.playerBarExpanded` | bool | `false` | — | 底部播放条常驻展开（前端消费） |
 | `appearance.miniSize` | enum | `"standard"` | `compact` / `standard` / `wide` | 迷你播放器尺寸；宿主在进入迷你模式时读取 |
 | `appearance.miniAlwaysOnTop` | bool | `true` | — | 迷你播放器置顶；宿主在进入迷你模式时读取 |
+| `appearance.colorMode` | enum | `"system"` | `system` / `light` / `dark` / `schedule` / `sun` | 界面明暗；`system` 跟随 Windows 应用深色模式，`schedule` 按本地时间表切换，`sun` 按缓存或回退的当地日出/日落时刻切换。页面与原生灵动岛/边框同步消费 |
+| `appearance.dayStartTime` | string | `"07:00"` | `HH:mm`（规范化为两位小时），与 `nightStartTime` 不得相同 | 自动定时进入浅色时段的本地时刻；宿主与页面共用规则：`[dayStartTime, nightStartTime)` 为浅色，其余为深色 |
+| `appearance.nightStartTime` | string | `"19:00"` | `HH:mm`（规范化为两位小时），与 `dayStartTime` 不得相同 | 自动定时进入深色时段的本地时刻；`dayStartTime > nightStartTime` 表示浅色时段跨午夜。`patch` 中单个非法值不写入（保留已有自定义时段），加载旧文件时的非法值或两侧相同值回退默认 `07:00` / `19:00` |
+| `appearance.sunriseTime` | string | `""` | 空串，或与 `sunsetTime` 成对合法的 `HH:mm` 本机时刻且二者不同 | `sun` 模式进入浅色时段的日出时刻；由页面获取后写入缓存，供原生首帧、灵动岛和离线使用 |
+| `appearance.sunsetTime` | string | `""` | 空串，或与 `sunriseTime` 成对合法的 `HH:mm` 本机时刻且二者不同 | `sun` 模式进入深色时段的日落时刻；`sunriseTime > sunsetTime` 表示浅色时段跨午夜（如高纬夏季）。不成对、非法或相同的一对值加载为两个空串，原生回退到 `07:00` / `19:00` |
+| `appearance.sunLocation` | string | `""` | ≤80 字符 | 预报地点显示名。自动定位只保存城市级名称，不保存公网 IP 或坐标 |
+| `appearance.sunLocationSource` | enum | `"auto"` | `auto` / `manual` | `auto` 按网络出口城市定位并清除已保存坐标；`manual` 使用手动选择的地点与坐标 |
+| `appearance.sunLatitude` / `appearance.sunLongitude` | number \| null | `null` | 纬度 `-90 ~ 90`、经度 `-180 ~ 180`，保留至多 4 位小数；仅 `manual` 成对保存 | 手动地点的预报坐标；`auto`、`null` 或坐标不完整时清空坐标并回到自动定位 |
+| `appearance.sunUpdatedAt` | string | `""` | ISO-8601 UTC 时间串或空串 | 上次成功获取预报的时间；用于页面显示与 6 小时缓存刷新，原生只持久化 |
+
+`sun` 模式的实时网络请求由页面发起：默认经 `https://ipwho.is/` 取得城市级位置，再向 `https://api.open-meteo.com/v1/forecast` 请求当日 `sunrise` / `sunset`（`timezone=auto&forecast_days=1&timeformat=unixtime`）；手动地点搜索经 `https://geocoding-api.open-meteo.com/v1/search`。两项服务均无需 API 密钥。日落时刻以本机时钟显示；页面每 60 秒检查缓存日期与切换边界，并在窗口回到前台、系统校时或唤醒时重新校准。获取失败冷却 60 秒并保留旧缓存；从无缓存时原生与页面共同按默认 `07:00` / `19:00` 兜底，不会因离线阻塞主题或启动。
 
 ### 2.3 playback
 

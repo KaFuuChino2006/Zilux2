@@ -5,36 +5,22 @@ const path=require('node:path');
 const vm=require('node:vm');
 const ts=require('typescript');
 
-// The layout only needs a measured word unit; stub the canvas-backed measure module so the
-// arrangement math can run in plain Node.
 function layoutLoader(){
  const cache=new Map();
- const measure={
-  createTemperaMeasureContext:()=>({}),
-  buildTemperaWordUnit:(_ctx,segment,lineIndex,segmentIndex,fontSize,scale)=>({
-   lineIndex,segmentIndex,text:segment.text,startOffset:segment.startOffset,endOffset:segment.endOffset,
-   leadingGap:0,scale,width:segment.graphemes.length*fontSize*0.5,
-   glyphs:segment.graphemes.map((glyph,index)=>({
-    char:glyph.char,startTime:glyph.startTime,endTime:glyph.endTime,
-    offset:index*fontSize*0.5,width:fontSize*0.5,
-   })),
-   startTime:segment.startTime,endTime:segment.endTime,
-  }),
- };
- function load(file){
+ function load(file) {
   if(cache.has(file))return cache.get(file);
   const exports={};cache.set(file,exports);
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{
-   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
-  }).outputText,{
-   exports,console,
-   require:specifier=>specifier==='./temperaMeasure'
-    ? measure
-    : load(path.resolve(path.dirname(file),specifier.endsWith('.ts')?specifier:specifier+'.ts')),
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
+   exports,require:id=>load(path.resolve(path.dirname(file),id+'.ts')),
   });
   return exports;
  }
- return ()=>load(path.join(__dirname,'../src/ui/lumiere-folia/components/visualizer/tempera/temperaLayout.ts'));
+ const engine=load(path.join(__dirname,'../src/ui/letterStage/layout.ts'));
+ return ()=>({...engine,arrange:options=>engine.placeLetters({...options,
+    lines:options.lines.map(row=>row.flatMap(unit=>unit.graphemes)),
+    direction:options.arrangement==='vertical'?'vertical':'horizontal',
+    ctx:{face:'sans-serif',weight:700,canvas:{measureText:()=>({width:64})}},
+ },options.arrangement==='graphic'?options.graphicShape??'ring':null,.5,true)});
 }
 
 const line=(lineIndex, count=3)=>({
@@ -47,9 +33,9 @@ const line=(lineIndex, count=3)=>({
 const lines=[[line(0)],[line(1)]];
 
 function layout(overrides={}){
- const {resolveTemperaLayout}=layoutLoader()();
- return resolveTemperaLayout({
-  lines,shotKind:'duo-split',width:1280,height:720,baseFontSize:64,
+ const {arrange}=layoutLoader()();
+ return arrange({
+  lines,width:1280,height:720,baseFontSize:64,
   fontFamily:'sans-serif',fontWeight:700,seed:42,centered:true,...overrides,
  });
 }
@@ -65,15 +51,15 @@ test('vertical arrangement turns each lyric line into a top-to-bottom column wit
   assert.deepEqual(Array.from(column, item=>item.char),['一','二','三'],'character order is unchanged');
   assert.deepEqual(Array.from(column, item=>[item.startTime,item.endTime]),[[lineIndex*3,lineIndex*3+0.4],[lineIndex*3+0.5,lineIndex*3+0.9],[lineIndex*3+1,lineIndex*3+1.4]]);
  }
- assert.ok(placements.filter(item=>item.lineIndex===0)[0].x<placements.filter(item=>item.lineIndex===1)[0].x,'columns read left to right');
+ assert.ok(placements[3].y>placements[2].y,'vertical captions continue below the last character');
 });
 
 test('mixed arrangement alternates horizontal and vertical by lyric line',()=>{
- const {resolveTemperaArrangement}=layoutLoader()();
- assert.equal(resolveTemperaArrangement('mixed',0),'horizontal');
- assert.equal(resolveTemperaArrangement('mixed',1),'vertical');
- assert.equal(resolveTemperaArrangement('mixed',2),'horizontal');
- assert.equal(resolveTemperaArrangement('graphic',3),'graphic');
+ const {arrangementFor}=layoutLoader()();
+ assert.equal(arrangementFor('mixed',0),'horizontal');
+ assert.equal(arrangementFor('mixed',1),'vertical');
+ assert.equal(arrangementFor('mixed',2),'horizontal');
+ assert.equal(arrangementFor('graphic',3),'graphic');
 });
 
 test('graphic arrangement spreads the same glyphs along a seeded trajectory',()=>{
@@ -162,13 +148,13 @@ test('directional chain places the next line around the previous line box',()=>{
 });
 
 test('chained and graphic layouts retain seeded per-character size accents', () => {
- const {resolveTemperaLayout} = layoutLoader()();
+ const {arrange} = layoutLoader()();
  for (const arrangement of ['horizontal', 'vertical', 'graphic']) {
   const styles = new Set();
   for (let seed = 0; seed < 32; seed++) {
-   const options = {lines: [[line(0)]], shotKind: 'duo-split', width: 1280, height: 720,
+   const options = {lines: [[line(0)]], width: 1280, height: 720,
     baseFontSize: 64, fontFamily: 'sans-serif', fontWeight: 700, centered: true, chained: true, arrangement, seed};
-   const sizes = () => Array.from(resolveTemperaLayout(options), glyph => glyph.fontSize);
+   const sizes = () => Array.from(arrange(options), glyph => glyph.fontSize);
    const first = sizes();
    assert.deepEqual(first, sizes());
    styles.add(new Set(first).size > 1);
@@ -218,9 +204,9 @@ test('shuffle timeline uses one song-wide seed instead of the per-shot seed',()=
  const anchor={left:200,bottom:400,lineLeft:200,lineRight:520,lineTop:340,lineBottom:400,centerX:360,centerY:370,fontSize:64};
  // line(3) 从 9s 起：0-5s 方向链、5-7s 画面随机、7-12s 又回到方向链。
  const spot=(seed,extra={})=>{
-  const {resolveTemperaLayout}=layoutLoader()();
-  return resolveTemperaLayout({
-   lines:[[line(3)]],shotKind:'duo-split',width:1280,height:720,baseFontSize:64,
+  const {arrange}=layoutLoader()();
+  return arrange({
+   lines:[[line(3)]],width:1280,height:720,baseFontSize:64,
    fontFamily:'sans-serif',fontWeight:700,seed,centered:true,arrangement:'horizontal',chained:true,
    previousLineAnchor:anchor,linePlacement:'shuffle',
    lineShuffleDirMin:5,lineShuffleDirMax:5,lineShuffleRandMin:2,lineShuffleRandMax:2,

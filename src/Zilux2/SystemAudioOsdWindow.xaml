@@ -10,19 +10,70 @@
         ShowInTaskbar="False"
         ShowActivated="False"
         Focusable="False"
-        IsHitTestVisible="False"
         ResizeMode="NoResize"
         Topmost="True"
         WindowStartupLocation="Manual"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display">
-    <!-- 留出 10px 透明边，阴影才不会被窗口边缘切成方角。
-         屏幕上方居中，尺寸和播放条一致：收起 452×46，展开 1020×46，圆角 23 的整条胶囊。 -->
-    <!-- 内容层固定成「最终宽度」并居中，胶囊（Shell）只对自己的宽度做补间；
-         内容与 Shell 同级，按胶囊当前宽度裁切 —— 文字位置不动，
-         只是随着胶囊长开被逐段揭开（这正是灵动岛那种展开感）。 -->
+    <Window.Resources>
+        <!-- 外壳 R30，内缩 16 的导航 R14，再内缩 4 的交互面 R10。 -->
+        <LinearGradientBrush x:Key="PageEdges" StartPoint="0,0" EndPoint="1,0">
+            <GradientStop Color="Transparent" Offset="0"/>
+            <GradientStop Color="Black" Offset=".043"/>
+            <GradientStop Color="Black" Offset=".957"/>
+            <GradientStop Color="Transparent" Offset="1"/>
+        </LinearGradientBrush>
+        <CornerRadius x:Key="ControlRadius">10</CornerRadius>
+        <CornerRadius x:Key="InsetRadius">14</CornerRadius>
+        <Style x:Key="Transport" TargetType="Button">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Width" Value="44"/>
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <EventSetter Event="MouseEnter" Handler="OnFaceEnter"/>
+            <EventSetter Event="MouseLeave" Handler="OnFaceLeave"/>
+            <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnFacePress"/>
+            <EventSetter Event="LostMouseCapture" Handler="OnFaceRelease"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Border x:Name="Face" CornerRadius="{StaticResource ControlRadius}" Background="{TemplateBinding Background}"/>
+                            <Border x:Name="Feedback" CornerRadius="{StaticResource ControlRadius}" Background="{DynamicResource Ink}"
+                                    IsHitTestVisible="False" Opacity="0"/>
+                            <ContentPresenter x:Name="Mark" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" RenderTransformOrigin=".5,.5">
+                                <ContentPresenter.RenderTransform><ScaleTransform/></ContentPresenter.RenderTransform>
+                            </ContentPresenter>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Segment" BasedOn="{StaticResource Transport}" TargetType="Button">
+            <Setter Property="Width" Value="Auto"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="RailButton" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Grid Background="Transparent">
+                            <Border Height="4" Margin="0,0,-8,0" CornerRadius="2" Background="{TemplateBinding Background}"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Grid Margin="10">
-        <Grid x:Name="Stage"
+        <Grid x:Name="Stage" Opacity="0"
               HorizontalAlignment="Center"
               VerticalAlignment="Top"
               Width="452"
@@ -31,13 +82,58 @@
                 <TranslateTransform x:Name="ShellShift" />
             </Grid.RenderTransform>
 
-            <Border x:Name="Shell"
+            <!-- Acrylic：在桌面帧上叠加轻度高斯模糊、自适应染色与低强度颗粒。 -->
+            <Grid x:Name="BackdropLayer"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Top"
+                  Width="452"
+                  Height="46"
+                  Background="Transparent"
+                  IsHitTestVisible="False">
+                <Image x:Name="AcrylicImage"
+                       HorizontalAlignment="Left"
+                       VerticalAlignment="Top"
+                       Stretch="Fill" Opacity=".92"
+                       RenderOptions.BitmapScalingMode="Linear">
+                    <Image.Effect>
+                        <BlurEffect x:Name="AcrylicBlur"
+                                    Radius="8"
+                                    KernelType="Gaussian"
+                                    RenderingBias="Performance" />
+                    </Image.Effect>
+                </Image>
+                <Rectangle x:Name="AcrylicTint"
+                           Fill="{DynamicResource GlassTint}"
+                           IsHitTestVisible="False" />
+                <Rectangle x:Name="AcrylicGrain"
+                           Opacity="0.16"
+                           IsHitTestVisible="False">
+                    <Rectangle.Fill>
+                        <ImageBrush x:Name="AcrylicGrainBrush"
+                                    TileMode="Tile"
+                                    ViewportUnits="Absolute"
+                                    Viewport="0,0,96,96"
+                                    Stretch="None" />
+                    </Rectangle.Fill>
+                </Rectangle>
+                <Border x:Name="BackdropBorder" UseLayoutRounding="False"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Width="452"
+                        Height="46"
+                        CornerRadius="23"
+                        BorderBrush="{DynamicResource GlassEdge}"
+                        BorderThickness="1"
+                        IsHitTestVisible="False" />
+            </Grid>
+
+            <Border x:Name="Shell" UseLayoutRounding="False"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Top"
                     Width="452"
                     Height="46"
                     CornerRadius="23"
-                    Background="#FFFFFF"
+                    Background="Transparent"
                     BorderBrush="Transparent"
                     BorderThickness="0"
                     SizeChanged="OnShellSizeChanged" />
@@ -46,214 +142,364 @@
                   VerticalAlignment="Top"
                   Width="452"
                   Height="46">
-                <Grid x:Name="ContentRoot" Margin="18,0,18,0">
-                <Grid.RenderTransform>
-                    <TranslateTransform x:Name="ContentShift" />
-                </Grid.RenderTransform>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
+                <Grid x:Name="ContentRoot" Margin="16,0,16,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
 
-                <!-- 收起态：一颗小胶囊，只用一行讲清「在换设备」。 -->
-                <StackPanel x:Name="PillRow"
-                            Grid.Row="0"
-                            Orientation="Horizontal"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center">
-                    <Border Width="6" Height="6" CornerRadius="3" Background="#3C66AA" VerticalAlignment="Center" />
-                    <TextBlock x:Name="PillLabel"
-                               Margin="8,0,0,0"
-                               FontSize="11.5"
-                               FontWeight="SemiBold"
-                               Foreground="#7A7F88"
-                               Text="系统音频"
-                               VerticalAlignment="Center" />
-                    <!-- 固定宽度：状态文字从「正在切换」变「已切换」、音量从 9% 变 100% 时，
-                         整组不会重新居中，文字就不会左右跳。 -->
-                    <TextBlock x:Name="PillStatus"
-                               Margin="8,0,0,0"
-                               Width="48"
-                               TextAlignment="Center"
-                               FontSize="11.5"
-                               FontWeight="Medium"
-                               Foreground="#3C66AA"
-                               Text="正在切换"
-                               VerticalAlignment="Center" />
-                </StackPanel>
-
-                <!-- 后台切歌：封面块 + 歌名/歌手 + 状态，宽度按内容自适应。 -->
-                <Grid x:Name="TrackRow"
-                      Grid.Row="0"
-                      HorizontalAlignment="Center"
-                      VerticalAlignment="Center"
-                      Opacity="0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Border x:Name="TrackCover"
-                            Width="30"
-                            Height="30"
-                            CornerRadius="9"
-                            Background="#E7E1D2"
-                            ClipToBounds="True"
-                            VerticalAlignment="Center">
-                        <Grid>
-                            <Image x:Name="TrackCoverImage"
-                                   Stretch="UniformToFill"
-                                   Visibility="Collapsed" />
-                            <TextBlock x:Name="TrackCoverText"
-                                   HorizontalAlignment="Center"
-                                   VerticalAlignment="Center"
-                                   FontSize="12"
-                                   FontWeight="SemiBold"
-                                   Foreground="#5B5F68"
-                                   Text="♪" />
-                        </Grid>
-                    </Border>
-                    <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-                        <TextBlock x:Name="TrackTitle" TextTrimming="CharacterEllipsis"
+                    <!-- 收起态：应用与系统音量。 -->
+                    <StackPanel x:Name="PillRow" IsHitTestVisible="False" Margin="0,0,0,4"
+                                Grid.Row="0"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Opacity="0">
+                        <Path x:Name="VolumeIcon" Width="17" Height="16" Stroke="{DynamicResource BlueInk}" StrokeThickness="1.65"
+                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Stretch="Uniform" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="PillLabel"
+                                   Margin="8,0,0,0"
                                    FontSize="11.5"
                                    FontWeight="SemiBold"
-                                   Foreground="#1B1D23"
-                                   Text="—" />
-                        <TextBlock x:Name="TrackArtist" TextTrimming="CharacterEllipsis"
-                                   Margin="0,1,0,0"
-                                   FontSize="9.5"
-                                   Foreground="#8A8F98"
-                                   Text="—" />
-                    </StackPanel>
-                    <TextBlock x:Name="TrackStatus" Width="48" TextAlignment="Right"
-                               Grid.Column="2"
-                               Margin="14,0,0,0"
-                               VerticalAlignment="Center"
-                               FontSize="9.5"
-                               FontWeight="Medium"
-                               Foreground="#3C66AA"
-                               TextWrapping="NoWrap"
-                               TextTrimming="CharacterEllipsis"
-                               Text="正在播放" />
-                </Grid>
-
-                <!-- 展开态：和播放条同宽的一行。固定成展开尺寸并居中，展开时只被逐段揭开，不重排。 -->
-                <Grid x:Name="Detail"
-                      Grid.Row="0"
-                      HorizontalAlignment="Center"
-                      VerticalAlignment="Center"
-                      Opacity="0">
-                    <Grid.RenderTransform>
-                        <TranslateTransform x:Name="DetailShift" />
-                    </Grid.RenderTransform>
-                    <!-- 列全部 Auto：整条宽度由文字撑开，设备名再长也完整显示、不截断。 -->
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path x:Name="DeviceGlyph"
-                              Width="13"
-                              Height="13"
-                              Stretch="Uniform"
-                              Stroke="#3C66AA"
-                              StrokeThickness="1.25"
-                              StrokeLineJoin="Round"
-                              StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round"
-                              VerticalAlignment="Center"
-                              Data="M2,4.2 L4.6,4.2 L8.4,1.6 L8.4,10.4 L4.6,7.8 L2,7.8 Z" />
-                        <TextBlock Margin="6,0,0,0"
-                                   FontSize="9.5"
-                                   FontWeight="SemiBold"
-                                   Foreground="#7A7F88"
+                                   Foreground="{DynamicResource SecondaryInk}"
                                    Text="系统音频"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="PillStatus"
+                                   Margin="8,0,0,0"
+                                   Width="48"
+                                   TextAlignment="Center"
+                                   FontSize="11.5"
+                                   FontWeight="Medium"
+                                   Foreground="{DynamicResource BlueInk}"
+                                   Text="正在切换"
                                    VerticalAlignment="Center" />
                     </StackPanel>
 
-                    <StackPanel x:Name="FromStack" Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
-                        <StackPanel.RenderTransform>
-                            <TranslateTransform x:Name="FromShift" />
-                        </StackPanel.RenderTransform>
-                        <TextBlock x:Name="FromCaption"
-                                   Width="54"
-                                   FontSize="8.5"
-                                   Foreground="#8A8F98"
-                                   Text="当前播放" />
-                        <TextBlock x:Name="FromName" TextTrimming="CharacterEllipsis"
-                                   Margin="0,1,0,0"
-                                   FontSize="11.5"
-                                   FontWeight="SemiBold"
-                                   Foreground="#1B1D23"
-                                   Text="—" />
+                    <!-- 歌曲始终在展开尺寸上排版。壳层负责裁切，元素只做变换，长标题不会因悬停重新起跑。 -->
+                    <Grid x:Name="TrackRow" VerticalAlignment="Top" Height="156" Opacity="0"
+                          IsHitTestVisible="False">
+                        <Canvas>
+                            <Border x:Name="TrackCover" Width="52" Height="52" CornerRadius="26"
+                                    RenderTransformOrigin=".5,.5" Cursor="Hand" ToolTip="打开 Zilux2"
+                                    MouseLeftButtonUp="OnOpenMainClick">
+                                <Border.RenderTransform>
+                                    <TransformGroup>
+                                        <ScaleTransform x:Name="ArtScale"/>
+                                        <TranslateTransform x:Name="ArtShift"/>
+                                    </TransformGroup>
+                                </Border.RenderTransform>
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#496D9F" Offset="0"/>
+                                        <GradientStop Color="#182D51" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Grid>
+                                    <Grid.Clip><EllipseGeometry Center="26,26" RadiusX="26" RadiusY="26"/></Grid.Clip>
+                                    <TextBlock x:Name="TrackCoverText" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               FontSize="21" FontWeight="SemiBold" Foreground="White" Text="♪"/>
+                                    <Image x:Name="TrackCoverImage" Stretch="UniformToFill" Visibility="Collapsed"
+                                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                                    <Border BorderThickness="1" BorderBrush="#33FFFFFF" CornerRadius="26"/>
+                                </Grid>
+                            </Border>
+                            <StackPanel Width="196" x:Name="TrackInfo">
+                                <StackPanel.RenderTransform>
+                                    <TransformGroup>
+                                        <ScaleTransform x:Name="InfoScale"/>
+                                        <TranslateTransform x:Name="InfoShift"/>
+                                    </TransformGroup>
+                                </StackPanel.RenderTransform>
+                                <Grid x:Name="TrackTitleViewport" Height="18" ClipToBounds="True">
+                                    <Canvas x:Name="TrackTitleCanvas" Height="18" HorizontalAlignment="Left">
+                                        <Canvas.RenderTransform><TranslateTransform x:Name="TrackTitleShift"/></Canvas.RenderTransform>
+                                        <TextBlock x:Name="TrackTitle" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"/>
+                                        <TextBlock x:Name="TrackTitleRepeat" FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Ink}" Visibility="Collapsed"/>
+                                    </Canvas>
+                                </Grid>
+                                <Grid Height="15">
+                                    <TextBlock x:Name="TrackArtist" TextTrimming="CharacterEllipsis" FontSize="10.5" Foreground="{DynamicResource SecondaryInk}"/>
+                                    <TextBlock x:Name="CompactLyric" TextTrimming="CharacterEllipsis" FontSize="10.5" Foreground="{DynamicResource BlueInk}"/>
+                                </Grid>
+                                <TextBlock x:Name="TrackLyric" Height="16" FontSize="11" Foreground="{DynamicResource BlueInk}"
+                                           TextTrimming="CharacterEllipsis" FontWeight="Medium"/>
+                            </StackPanel>
+                            <StackPanel Width="54" Height="36" VerticalAlignment="Center">
+                                <StackPanel.RenderTransform><TranslateTransform x:Name="SignalShift"/></StackPanel.RenderTransform>
+                            <Canvas x:Name="SpectrumPanel"
+                                    Width="32"
+                                    Height="20"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    IsHitTestVisible="False">
+                                <Border Canvas.Left="0" Width="4" Height="20" CornerRadius="2" Background="{DynamicResource BlueInk}" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform x:Name="SpectrumScale0" ScaleY="0.14" /></Border.RenderTransform>
+                                </Border>
+                                <Border Canvas.Left="7" Width="4" Height="20" CornerRadius="2" Background="{DynamicResource BlueInk}" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform x:Name="SpectrumScale1" ScaleY="0.14" /></Border.RenderTransform>
+                                </Border>
+                                <Border Canvas.Left="14" Width="4" Height="20" CornerRadius="2" Background="{DynamicResource BlueInk}" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform x:Name="SpectrumScale2" ScaleY="0.14" /></Border.RenderTransform>
+                                </Border>
+                                <Border Canvas.Left="21" Width="4" Height="20" CornerRadius="2" Background="{DynamicResource BlueInk}" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform x:Name="SpectrumScale3" ScaleY="0.14" /></Border.RenderTransform>
+                                </Border>
+                                <Border Canvas.Left="28" Width="4" Height="20" CornerRadius="2" Background="{DynamicResource BlueInk}" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform x:Name="SpectrumScale4" ScaleY="0.14" /></Border.RenderTransform>
+                                </Border>
+                            </Canvas>
+                                <TextBlock x:Name="TrackStatus" TextAlignment="Center" FontSize="10" Foreground="{DynamicResource BlueInk}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                            <Border x:Name="MiniRail" Canvas.Left="75" Canvas.Top="39" Width="196" Height="2"
+                                    CornerRadius="1" Background="{DynamicResource Rail}" IsHitTestVisible="False">
+                                <Border x:Name="MiniFill" Width="0" HorizontalAlignment="Left" Background="{DynamicResource BlueInk}" CornerRadius="1"/>
+                            </Border>
+                        </Canvas>
+
+                        <Grid x:Name="TrackControls" Margin="0,71,0,5" Opacity="0" IsHitTestVisible="False">
+                            <Grid.RenderTransform><TranslateTransform x:Name="TrackControlsShift"/></Grid.RenderTransform>
+                            <Grid Height="30" VerticalAlignment="Top">
+                                <TextBlock x:Name="TrackTime" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource SecondaryInk}"/>
+                                <TextBlock x:Name="TrackDuration" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           FontSize="11" Foreground="{DynamicResource SecondaryInk}"/>
+                                <Grid x:Name="SeekSurface" Margin="48,0,48,0" Background="Transparent" Cursor="Hand"
+                                      MouseLeftButtonDown="OnSeekMouseDown" MouseMove="OnSeekMouseMove" MouseLeftButtonUp="OnSeekMouseUp">
+                                    <Border Height="4" CornerRadius="2" Background="{DynamicResource Rail}" IsHitTestVisible="False"/>
+                                    <Border x:Name="SeekFill" Height="4" CornerRadius="2" Background="{DynamicResource BlueInk}"
+                                            HorizontalAlignment="Left" Width="0" IsHitTestVisible="False"/>
+                                    <Border x:Name="SeekThumb" Width="12" Height="12" CornerRadius="6" Background="{DynamicResource BlueInk}"
+                                            BorderBrush="{DynamicResource ThumbEdge}" BorderThickness="1.5" HorizontalAlignment="Left"
+                                            RenderTransformOrigin=".5,.5" IsHitTestVisible="False">
+                                        <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+                                    </Border>
+                                </Grid>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom" Height="54">
+                                <Button x:Name="PreviousButton" Style="{StaticResource Transport}" Click="OnPreviousClick" ToolTip="上一首">
+                                    <Path Data="M0,0 H3 V16 H0 Z M19,0 L5,8 L19,16 Z" Fill="{DynamicResource Ink}"/>
+                                </Button>
+                                <Button x:Name="PlayPauseButton" Style="{StaticResource Transport}" Width="44" Height="44"
+                                        Margin="24,0,24,0" Background="{DynamicResource ButtonWash}" Click="OnPlayPauseClick" ToolTip="播放 / 暂停">
+                                    <Path x:Name="PlayPauseGlyph" Fill="{DynamicResource Ink}" Width="20" Height="20" Stretch="Uniform"
+                                          RenderTransformOrigin=".5,.5">
+                                        <Path.RenderTransform><ScaleTransform/></Path.RenderTransform>
+                                    </Path>
+                                </Button>
+                                <Button x:Name="NextButton" Style="{StaticResource Transport}" Click="OnNextClick" ToolTip="下一首">
+                                    <Path Data="M16,0 H19 V16 H16 Z M0,0 L14,8 L0,16 Z" Fill="{DynamicResource Ink}"/>
+                                </Button>
+                            </StackPanel>
+                            <Button x:Name="OpenButton" Style="{StaticResource Transport}" HorizontalAlignment="Right"
+                                    VerticalAlignment="Bottom" Margin="0,0,0,5" Click="OnOpenMainClick" ToolTip="打开 Zilux2">
+                                <Path Data="M7,1 H1 V15 H15 V9 M10,1 H15 V6 M15,1 L7,9" Stroke="{DynamicResource SecondaryInk}"
+                                      Width="17" Height="17" Stretch="Uniform" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                            </Button>
+                        </Grid>
+                    </Grid>
+
+                    <!-- 设备切换展开行。 -->
+                    <Grid x:Name="Detail" IsHitTestVisible="False" Margin="0,0,0,4"
+                          Grid.Row="0"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          Opacity="0">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="DetailShift" />
+                        </Grid.RenderTransform>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path x:Name="DeviceGlyph"
+                                  Width="13"
+                                  Height="13"
+                                  Stretch="Uniform"
+                                  Stroke="{DynamicResource BlueInk}"
+                                  StrokeThickness="1.25"
+                                  StrokeLineJoin="Round"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  VerticalAlignment="Center"
+                                  Data="M2,4.2 L4.6,4.2 L8.4,1.6 L8.4,10.4 L4.6,7.8 L2,7.8 Z" />
+                            <TextBlock Margin="6,0,0,0" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryInk}"
+                                       Text="系统音频" VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="FromStack" Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                            <StackPanel.RenderTransform><TranslateTransform x:Name="FromShift" /></StackPanel.RenderTransform>
+                            <TextBlock x:Name="FromCaption" Width="54" FontSize="10" Foreground="{DynamicResource SecondaryInk}" Text="当前播放" />
+                            <TextBlock x:Name="FromName" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Ink}" Text="—" />
+                        </StackPanel>
+
+                        <Canvas x:Name="ArrowCanvas" Grid.Column="2" Width="24" Height="14" Margin="10,0,10,0" VerticalAlignment="Center">
+                            <Line x:Name="ArrowLine" X1="1" Y1="7" X2="0" Y2="7" Stroke="{DynamicResource BlueInk}" StrokeThickness="1.8"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            <Polygon x:Name="ArrowHead" Points="14,2 21,7 14,12" Fill="{DynamicResource BlueInk}" Opacity="0" />
+                        </Canvas>
+
+                        <StackPanel x:Name="ToStack" Grid.Column="3" VerticalAlignment="Center">
+                            <StackPanel.RenderTransform><TranslateTransform x:Name="ToShift" /></StackPanel.RenderTransform>
+                            <TextBlock x:Name="ToCaption" Width="54" FontSize="10" Foreground="{DynamicResource SecondaryInk}" Text="切换到" />
+                            <TextBlock x:Name="ToName" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource BlueInk}" Text="—" />
+                        </StackPanel>
+
+                        <TextBlock x:Name="StatusText" Grid.Column="4" Width="52" Margin="14,0,0,0" VerticalAlignment="Center"
+                                   TextAlignment="Right" FontSize="9.5" FontWeight="Medium" Foreground="{DynamicResource BlueInk}" Text="正在切换" />
+                    </Grid>
+
+                    <!-- 应用混音面板：每行 = 应用名 + 可拖动音量滑杆 + 百分比，点击名称/百分比静音。 -->
+                    <Grid x:Name="MixerPanel" Margin="0,8,0,0"
+                          Grid.Row="0"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Top"
+                          Opacity="0"
+                          IsHitTestVisible="False">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" x:Name="MixerHeader" Height="24" Margin="8,0,8,0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" Text="应用混音" />
+                                <TextBlock Margin="10,0,0,0" FontSize="10.5" Foreground="{DynamicResource SecondaryInk}" Text="滚轮微调 · 点击名称静音" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+                        <StackPanel x:Name="MixerRows" Grid.Row="1" />
+                        <TextBlock x:Name="MixerFooter" Grid.Row="2" Margin="8,6,8,0" FontSize="10.5" Foreground="{DynamicResource SecondaryInk}" Text="" />
+                    </Grid>
+
+                    <StackPanel x:Name="VolumePanel" Visibility="Collapsed" Margin="8,8,8,0">
+                        <Grid Height="28">
+                            <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource Ink}" Text="系统音量"/>
+                            <TextBlock x:Name="MasterValue" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource BlueInk}"/>
+                        </Grid>
+                        <Grid Height="38">
+                            <Button x:Name="MasterMute" Style="{StaticResource Segment}" HorizontalAlignment="Left" Width="54"
+                                    Background="{DynamicResource ButtonWash}" Click="OnMasterMute" Content="静音"/>
+                            <Slider x:Name="MasterSlider" Margin="68,0,0,0" VerticalAlignment="Center" Maximum="100"
+                                    Focusable="False" IsMoveToPointEnabled="True" ValueChanged="OnMasterChanged"
+                                    Cursor="Hand" Height="28" ToolTip="拖动或滚轮调节系统音量">
+                                <Slider.Template>
+                                    <ControlTemplate TargetType="Slider">
+                                        <Grid Background="Transparent">
+                                            <Border Margin="0" Height="4" Background="{DynamicResource Rail}" CornerRadius="2"/>
+                                            <Track x:Name="PART_Track" Margin="0">
+                                                <Track.DecreaseRepeatButton>
+                                                    <RepeatButton Style="{StaticResource RailButton}" Background="{DynamicResource BlueInk}" Command="Slider.DecreaseLarge"/>
+                                                </Track.DecreaseRepeatButton>
+                                                <Track.IncreaseRepeatButton>
+                                                    <RepeatButton Style="{StaticResource RailButton}" Background="Transparent" Command="Slider.IncreaseLarge"/>
+                                                </Track.IncreaseRepeatButton>
+                                                <Track.Thumb>
+                                                    <Thumb Width="16" Focusable="False">
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Grid Background="Transparent">
+                                                                    <Ellipse Fill="{DynamicResource BlueInk}" Stroke="{DynamicResource ThumbEdge}" StrokeThickness="2" Height="16"
+                                                                             RenderTransformOrigin=".5,.5" MouseEnter="OnKnobEnter" MouseLeave="OnKnobLeave">
+                                                                        <Ellipse.RenderTransform><ScaleTransform/></Ellipse.RenderTransform>
+                                                                    </Ellipse>
+                                                                </Grid>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                </Track.Thumb>
+                                            </Track>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </Slider.Template>
+                            </Slider>
+                        </Grid>
+                        <Border Height="1" Background="{DynamicResource Rail}" Margin="0,5,0,5"/>
+                        <Grid Height="28">
+                            <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" Text="Zilux2"/>
+                            <TextBlock x:Name="AppValue" FontSize="12" Foreground="{DynamicResource BlueInk}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                        <Grid Height="38">
+                            <Button Style="{StaticResource Segment}" HorizontalAlignment="Left" Width="54" Background="{DynamicResource ButtonWash}"
+                                    x:Name="AppMute" Tag="mute" Click="OnAppCommand" Content="静音" ToolTip="静音 / 恢复"/>
+                            <UniformGrid Columns="2" Margin="68,0,-4,0">
+                                <Button Style="{StaticResource Segment}" Background="{DynamicResource ButtonWash}" Margin="0,0,4,0" Tag="volumeDown"
+                                        Click="OnAppCommand" ToolTip="降低 5%">
+                                    <Path Data="M1,7 H13" Stroke="{DynamicResource Ink}" StrokeThickness="1.7" Width="14" Height="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Button>
+                                <Button Style="{StaticResource Segment}" Background="{DynamicResource ButtonWash}" Margin="0,0,4,0" Tag="volumeUp"
+                                        Click="OnAppCommand" ToolTip="提高 5%">
+                                    <Path Data="M1,7 H13 M7,1 V13" Stroke="{DynamicResource Ink}" StrokeThickness="1.7" Width="14" Height="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Button>
+                            </UniformGrid>
+                        </Grid>
                     </StackPanel>
-
-                    <Canvas x:Name="ArrowCanvas"
-                            Grid.Column="2"
-                            Width="24"
-                            Height="14"
-                            Margin="10,0,10,0"
-                            VerticalAlignment="Center">
-                        <Line x:Name="ArrowLine"
-                              X1="1" Y1="7" X2="0" Y2="7"
-                              Stroke="#3C66AA"
-                              StrokeThickness="1.8"
-                              StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" />
-                        <Polygon x:Name="ArrowHead"
-                                 Points="14,2 21,7 14,12"
-                                 Fill="#3C66AA"
-                                 Opacity="0" />
-                    </Canvas>
-
-                    <StackPanel x:Name="ToStack" Grid.Column="3" VerticalAlignment="Center">
-                        <StackPanel.RenderTransform>
-                            <TranslateTransform x:Name="ToShift" />
-                        </StackPanel.RenderTransform>
-                        <TextBlock x:Name="ToCaption"
-                                   Width="54"
-                                   FontSize="8.5"
-                                   Foreground="#8A8F98"
-                                   Text="切换到" />
-                        <TextBlock x:Name="ToName" TextTrimming="CharacterEllipsis"
-                                   Margin="0,1,0,0"
-                                   FontSize="11.5"
-                                   FontWeight="SemiBold"
-                                   Foreground="#3C66AA"
-                                   Text="—" />
-                    </StackPanel>
-
-                    <TextBlock x:Name="StatusText"
-                               Grid.Column="4"
-                               Width="52"
-                               Margin="14,0,0,0"
-                               VerticalAlignment="Center"
-                               TextAlignment="Right"
-                               FontSize="9.5"
-                               FontWeight="Medium"
-                               Foreground="#3C66AA"
-                               Text="正在切换" />
-                </Grid>
-
-                <!-- 进度条贴着下沿，和播放条一样细细一条。 -->
-                <Border x:Name="ProgressTrack"
-                        Grid.Row="0"
-                        Height="2"
-                        VerticalAlignment="Bottom"
-                        Margin="16,0,16,5"
-                        CornerRadius="1"
-                        Background="#1F1B1D23">
-                    <Border x:Name="ProgressFill"
-                            Width="0"
-                            HorizontalAlignment="Left"
+                    <Grid x:Name="OutputPanel" Margin="0,8,0,0" Height="144" VerticalAlignment="Top" Visibility="Collapsed">
+                        <TextBlock x:Name="OutputTitle" Margin="8,3,8,0" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource Ink}" Text="系统输出"/>
+                        <ScrollViewer Margin="0,24,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
+                            <ScrollViewer.Resources>
+                                <Style TargetType="ScrollBar">
+                                    <Setter Property="Width" Value="10"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ScrollBar">
+                                                <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                                    <Track.Thumb>
+                                                        <Thumb>
+                                                            <Thumb.Template>
+                                                                <ControlTemplate TargetType="Thumb">
+                                                                    <Border Width="4" Background="{DynamicResource ScrollHandle}" CornerRadius="2"/>
+                                                                </ControlTemplate>
+                                                            </Thumb.Template>
+                                                        </Thumb>
+                                                    </Track.Thumb>
+                                                </Track>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ScrollViewer.Resources>
+                            <StackPanel x:Name="DeviceList"/>
+                        </ScrollViewer>
+                    </Grid>
+                    <!-- 设备切换与音量提示的进度条。 -->
+                    <Border x:Name="ProgressTrack"
+                            Grid.Row="0"
+                            Height="2"
+                            VerticalAlignment="Top"
+                            Margin="18,39,18,0"
                             CornerRadius="1"
-                            Background="#3C66AA" />
-                </Border>
+                            Background="{DynamicResource Rail}"
+                            IsHitTestVisible="False">
+                        <Border x:Name="ProgressFill"
+                                Width="0"
+                                HorizontalAlignment="Left"
+                                CornerRadius="1"
+                                Background="{DynamicResource BlueInk}" />
+                    </Border>
                 </Grid>
             </Grid>
+            <!-- 固定在内容层之外，切换面板时保留命中区域和选中项的运动。 -->
+            <Border x:Name="Navigation" Width="360" Height="40" VerticalAlignment="Top" Margin="0,156,0,0"
+                    CornerRadius="{StaticResource InsetRadius}" Background="{DynamicResource TabBase}" Opacity="0" IsHitTestVisible="False">
+                <Border.RenderTransform><TranslateTransform x:Name="NavigationShift"/></Border.RenderTransform>
+                <Grid Margin="4">
+                    <Border x:Name="SelectionFace" UseLayoutRounding="False" Background="{DynamicResource TabHighlight}" CornerRadius="{StaticResource ControlRadius}" Width="88" HorizontalAlignment="Left">
+                        <Border.RenderTransform><TranslateTransform x:Name="SelectionShift"/></Border.RenderTransform>
+                    </Border>
+                    <UniformGrid Columns="4">
+                        <Button Style="{StaticResource Segment}" Tag="Playback" Click="OnSelectPanel" Content="播放"/>
+                        <Button Style="{StaticResource Segment}" Tag="Volume" Click="OnSelectPanel" Content="音量"/>
+                        <Button Style="{StaticResource Segment}" Tag="Mixer" Click="OnSelectPanel" Content="混音"/>
+                        <Button Style="{StaticResource Segment}" Tag="Output" Click="OnSelectPanel" Content="输出"/>
+                    </UniformGrid>
+                </Grid>
+            </Border>
         </Grid>
     </Grid>
 </Window>

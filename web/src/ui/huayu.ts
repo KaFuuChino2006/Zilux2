@@ -40,8 +40,8 @@ import { coverColorsOfUrl } from './coverColors';
 import { onPlayer, playAt, playerState } from './player';
 import type { OnlineTrack } from '../online/types';
 import { onlineArtwork } from '../online/artwork';
-import type { LumiereMode, LumiereSongInput } from './lumiere';
-import type { Theme } from './lumiere-folia/types';
+import type { LumiereMode, LumiereSongInput } from './lyricStage';
+import type { StageTheme as Theme } from './lyricStage';
 import { lyricFontStack } from './lyricFont';
 
 type SongLine = LumiereSongInput['lines'][number];

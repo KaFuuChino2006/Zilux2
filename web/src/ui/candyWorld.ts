@@ -6,7 +6,7 @@ import { jellySurface, solos } from './candySolo';
 import { BACK, FALL, HELIX, PRISM, flightProgress } from './candyDepth';
 import { candyTunnel } from './candyTunnel';
 import * as T from 'three';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import type { CandyOptions } from './candySettings';
 
 import { glide, reel, clamp, ease, choreography, vocalFocus } from './candyScore';

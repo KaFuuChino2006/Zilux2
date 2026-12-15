@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 export function flowSongSignature(song:LumiereSongInput|null):string {
  return song?JSON.stringify([song.trackKey,song.lyricOffsetMs,song.lines]):'';

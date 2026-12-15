@@ -1,7 +1,7 @@
 import { h, fmtTime } from './dom';
-import { lyricPreviewSong } from './lyrics';
+import { lyricPreviewSong } from './lyricStage';
 import { playerState } from './player';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 // Local time only. Enter at the player's position if the preview has the same
 // song, then let pause, replay and scrubbing run without seeking real audio.

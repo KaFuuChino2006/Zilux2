@@ -1,10 +1,10 @@
 import { playbackPulse } from '../core/audioTap';
 import { h, fmtTime } from './dom';
-import { lyricPreviewSong } from './lyrics';
+import { lyricPreviewSong } from './lyricStage';
 import { onPlayer, playerState } from './player';
 import { onLyricFont } from './lyricFont';
 import { coverColorsOf, coverColorsOfUrl, type CoverColors } from './coverColors';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { usesCover, type CandyOptions } from './candySettings';
 import type { PixelOptions } from './pixelSettings';
 

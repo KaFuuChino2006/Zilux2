@@ -1,6 +1,6 @@
 import { onPlayer, playerState } from './player';
-import type { LumiereSongInput, LumiereStage } from './lumiere';
-import type { Theme } from './lumiere-folia/types';
+import type { LumiereSongInput, LumiereStage } from './lyricStage';
+import type { StageTheme as Theme } from './lyricStage';
 import { SHIJIAN_SETTINGS_EVENT, shijianSettings, type ShijianSettings } from './shijianSettings';
 import { lyricFontStack } from './lyricFont';
 

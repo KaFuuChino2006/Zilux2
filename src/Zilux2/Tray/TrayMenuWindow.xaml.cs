@@ -54,7 +54,7 @@ internal partial class TrayMenuWindow : Window
         InitializeComponent();
         _rows.AddRange(new[]
         {
-            ShowRow, PlayRow, PrevRow, NextRow,
+            ShowRow, IslandRow, PlayRow, PrevRow, NextRow,
             PauseWallpaperRow, NextWallpaperRow,
             UnlockLyricsRow, SettingsRow, ExitRow,
         });
@@ -65,6 +65,10 @@ internal partial class TrayMenuWindow : Window
 
     /// <summary>「显示主窗口 / 恢复」点了以后做什么，由 <see cref="TrayIconService"/> 注入。</summary>
     internal Action? ShowMainRequested { get; set; }
+
+    internal Action? OpenIslandRequested { get; set; }
+
+    internal void SetIslandEnabled(bool enabled) => IslandRow.IsEnabled = enabled;
 
     internal Action? TogglePlayRequested { get; set; }
 
@@ -376,6 +380,8 @@ internal partial class TrayMenuWindow : Window
     }
 
     // —— 菜单项 ——
+
+    private void OnOpenIsland(object sender, RoutedEventArgs e) => Invoke(OpenIslandRequested);
 
     private void OnShowMain(object sender, RoutedEventArgs e) => Invoke(ShowMainRequested);
 

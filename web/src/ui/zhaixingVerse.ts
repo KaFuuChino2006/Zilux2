@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { stellarCues } from './zhaixingTiming';
 import { createFocusPicker } from './zhaixingFocus';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { lyricFontStack } from './lyricFont';
 import type { GalaxySettings } from './zhaixingSettings';
 

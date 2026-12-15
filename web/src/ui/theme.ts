@@ -10,7 +10,17 @@
  * 旧组件里仍有少量写死的 rgba，会在后续迭代里逐个换成令牌（换行为不变）。
  */
 
+import { COLOR_MODES, DEFAULT_SETTINGS, type ColorMode } from '../core/settings';
+import {
+  DEFAULT_COLOR_SCHEDULE,
+  nextColorScheduleTransition,
+  normalizeColorSchedule,
+  resolveColorScheduleTheme,
+  type ColorSchedule,
+} from '../core/colorSchedule';
+
 export type ThemeName = 'dark' | 'light';
+export type { ColorMode };
 
 export interface Theme {
   name: ThemeName;
@@ -69,6 +79,7 @@ const DARK: Theme = {
     '--rail-bg': 'rgba(18, 19, 24, 0.58)',
     '--panel': 'rgba(18, 19, 24, 0.72)',
     '--panel-solid': '#121318',
+    '--panel-strong': '#252831',
     '--panel-raised': 'rgba(30, 31, 38, 0.86)',
     '--text-soft': '#c3c6ce',
     '--shadow': '0 18px 48px rgba(0, 0, 0, 0.55)',
@@ -110,6 +121,7 @@ const LIGHT: Theme = {
     '--rail-bg': 'rgba(255, 255, 255, 0.62)',
     '--panel': 'rgba(255, 255, 255, 0.74)',
     '--panel-solid': '#ffffff',
+    '--panel-strong': '#ffffff',
     '--panel-raised': 'rgba(255, 255, 255, 0.9)',
     '--text-soft': '#3c4149',
     '--shadow': '0 18px 44px rgba(60, 48, 28, 0.16)',
@@ -132,8 +144,8 @@ const LIGHT: Theme = {
 
 export const THEMES: Record<ThemeName, Theme> = { dark: DARK, light: LIGHT };
 
-/** 读回上次选的主题；没有记录或值非法时回落到浅色（当前默认皮肤）。 */
-function readTheme(): ThemeName {
+/** 读回旧版缓存的主题（只作无宿主/未提供模式时的兼容回退，不再决定三态外观）。 */
+function readLegacyTheme(): ThemeName {
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
@@ -143,29 +155,310 @@ function readTheme(): ThemeName {
   return 'light';
 }
 
-/** 应用主题：写 dataset + 令牌，组件样式自动跟随。 */
+function normalizeColorMode(value: unknown, fallback: ColorMode = DEFAULT_SETTINGS.appearance.colorMode): ColorMode {
+  return typeof value === 'string' && (COLOR_MODES as readonly string[]).includes(value)
+    ? (value as ColorMode)
+    : fallback;
+}
+
+function prefersDark(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+/** 当前 Windows 的“应用模式”：深色任务栏不会改变应用，只有“应用使用深色模式”才映射到 dark。 */
+export function systemTheme(): ThemeName {
+  return prefersDark() ? 'dark' : 'light';
+}
+
+/**
+ * 把五态偏好解析成实际生效的明暗；纯函数，便于预览/测试注入系统状态与本地时刻。
+ * 「自动定时」「跟随日出日落」都按传入时段解析：dayStartTime（日出）起浅色，nightStartTime（日落）起深色；
+ * 后者由 main.ts 把设置里缓存的 sunriseTime / sunsetTime 映射进来，未取得时已规范化为 07:00 / 19:00。
+ */
+export function resolveTheme(
+  mode: ColorMode,
+  system: ThemeName = systemTheme(),
+  schedule: Partial<ColorSchedule> = DEFAULT_COLOR_SCHEDULE,
+  now: Date = new Date(),
+): ThemeName {
+  const normalized = normalizeColorMode(mode);
+  if (normalized === 'schedule' || normalized === 'sun') {
+    return resolveColorScheduleTheme(now, schedule.dayStartTime, schedule.nightStartTime);
+  }
+  return normalized === 'system' ? system : normalized;
+}
+
+/**
+ * 应用实际生效的明暗：写 dataset + 语义令牌，组件样式自动跟随。
+ * 显式模式由 setColorMode 管理；这里只写旧的 zilux2.theme 兼容镜像。
+ */
 export function applyTheme(name: ThemeName): Theme {
   cancelAccentTween();
-  const theme = THEMES[name] ?? THEMES.dark;
+  const theme = THEMES[name] ?? THEMES.light;
   const root = document.documentElement;
+  const previous = root.dataset.theme === 'light' || root.dataset.theme === 'dark' ? root.dataset.theme : null;
+  const previousTheme = previous ? THEMES[previous] : null;
   root.dataset.theme = theme.name;
+  root.style.colorScheme = theme.name;
+  // 上一主题独有的令牌要撤掉，否则切回浅色后会残留深色值（例如选中滑块底色）。
+  if (previousTheme && previousTheme !== theme) {
+    for (const key of Object.keys(previousTheme.tokens)) {
+      if (!(key in theme.tokens)) root.style.removeProperty(key);
+    }
+  }
   for (const [key, value] of Object.entries(theme.tokens)) {
     root.style.setProperty(key, value);
   }
+  // 首帧防闪脚本写过一次内联底色；宿主主题接管后交还给 CSS 的 var(--bg)，自定义控制色也能带动它。
+  root.style.removeProperty('background-color');
+  // 明暗切换不能把自定义控制色/跟随封面色闪回主题默认色：立即把当前控制色按新主题重算并带入。
+  // 仍由 zilux:theme-applied 的订阅方在同一轮事件里刷新目标色；首次尚未选色时不介入。
+  if (appliedAccentHex !== null) writeAccentValues(accentTarget(appliedAccentHex));
   try {
     localStorage.setItem(THEME_KEY, theme.name);
   } catch {
     /* 忽略 */
   }
+  if (previous !== theme.name) {
+    window.dispatchEvent(new CustomEvent('zilux:theme-applied', { detail: { theme: theme.name, previous } }));
+  }
   return theme;
 }
 
-export function initTheme(): ThemeName {
-  return applyTheme(readTheme()).name;
+export interface ThemeState {
+  mode: ColorMode;
+  /** Windows 当前的明暗（即 mode 为 system 时采用的值）。 */
+  system: ThemeName;
+  /** 页面最终生效的明暗。 */
+  theme: ThemeName;
+  /** 不透明的主背景色，供原生窗口边框/首帧同步。 */
+  background: string;
+}
+
+const themeModeListeners = new Set<(state: ThemeState) => void>();
+let activeMode: ColorMode = 'system';
+let activeSchedule: ColorSchedule = { ...DEFAULT_COLOR_SCHEDULE };
+let systemQuery: MediaQueryList | null = null;
+let systemListenerBound = false;
+let scheduleWakeBound = false;
+let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastEmittedSignature = '';
+
+function desiredThemeState(): ThemeState {
+  const system = systemTheme();
+  const themeName = resolveTheme(activeMode, system, activeSchedule, new Date());
+  const theme = THEMES[themeName] ?? THEMES.light;
+  return {
+    mode: activeMode,
+    system,
+    theme: theme.name,
+    background: theme.tokens['--bg'] ?? (theme.name === 'dark' ? '#08090c' : '#ffffff'),
+  };
+}
+
+function transitionMotionAllowed(): boolean {
+  if (typeof document === 'undefined' || document.hidden) return false;
+  if (typeof document.documentElement.classList?.contains === 'function'
+    && document.documentElement.classList.contains('reduce-motion')) return false;
+  try {
+    if (typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+  } catch {
+    /* 测试或旧运行时没有 matchMedia 时按可动画处理。 */
+  }
+  return typeof (document as Document & { startViewTransition?: unknown }).startViewTransition === 'function';
+}
+
+function writeThemeState(state: ThemeState): void {
+  applyTheme(state.theme);
+  const root = document.documentElement;
+  root.dataset.colorMode = state.mode;
+}
+
+/**
+ * 把新明暗落到 DOM。运行环境支持 View Transitions 时先冻结旧画面，再在回调里换主题令牌，
+ * 由浏览器对整页做交叉淡入淡出（壁纸/歌词/输入焦点不受影响）；浏览器会跳过被打断的旧过渡。
+ * 无 API、减少动效、窗口在后台时同步硬切，不留下等待中的视觉状态。
+ */
+function commitThemeState(state: ThemeState, animate: boolean, onApplied?: (applied: ThemeState) => void): void {
+  const doc = typeof document !== 'undefined'
+    ? document as Document & { startViewTransition?: (update: () => void) => { finished?: Promise<unknown> } }
+    : null;
+  const current = doc?.documentElement.dataset.theme;
+  if (animate && doc?.startViewTransition && current !== state.theme && transitionMotionAllowed()) {
+    try {
+      const transition = doc.startViewTransition(() => {
+        // 过渡排队/跳过期间状态可能又变过：回调执行时仍以最新解析结果为准，避免旧回调回滚。
+        const latest = desiredThemeState();
+        writeThemeState(latest);
+        onApplied?.(latest);
+      });
+      transition.finished?.catch(() => {
+        /* 快速连续切换会让旧过渡 finished 以 Abort 结束，这是正常的替换。 */
+      });
+      return;
+    } catch {
+      /* View Transition 启动失败（特殊嵌入/无合成器）时退回同步写入。 */
+    }
+  }
+  writeThemeState(state);
+  onApplied?.(state);
+}
+
+function clearScheduleTimer(): void {
+  if (scheduleTimer !== null) {
+    clearTimeout(scheduleTimer);
+    scheduleTimer = null;
+  }
+}
+
+function armScheduleTimer(): void {
+  clearScheduleTimer();
+  if ((activeMode !== 'schedule' && activeMode !== 'sun') || typeof setTimeout !== 'function') return;
+  const now = new Date();
+  const next = nextColorScheduleTransition(now, activeSchedule.dayStartTime, activeSchedule.nightStartTime);
+  // 多等 60ms，避免定时器早于目标分钟零点醒来后立即原地重排。
+  const delay = Math.max(50, Math.min(2_147_000_000, next.at.getTime() - now.getTime() + 60));
+  const handle = setTimeout(handleScheduleBoundary, delay) as ReturnType<typeof setTimeout> & { unref?: () => void };
+  scheduleTimer = handle;
+  // Node 回归测试会真的加载本模块；不让一个未来才触发的定时器吊住测试进程。
+  handle.unref?.();
+}
+
+function handleScheduleBoundary(): void {
+  scheduleTimer = null;
+  if (activeMode !== 'schedule' && activeMode !== 'sun') return;
+  const before = document.documentElement.dataset.theme;
+  const state = desiredThemeState();
+  if (before !== state.theme) {
+    commitThemeState(state, true, emitTheme);
+  }
+  armScheduleTimer();
+}
+
+/** 睡眠唤醒、从托盘回到前台或系统时间被调整后，不等旧定时器，立即按实际时间校正。 */
+function handleScheduleWake(): void {
+  if (activeMode !== 'schedule' && activeMode !== 'sun') return;
+  clearScheduleTimer();
+  handleScheduleBoundary();
+}
+
+function emitTheme(state: ThemeState): void {
+  const signature = `${state.mode}|${state.theme}|${state.system}|${state.background}`;
+  if (signature === lastEmittedSignature) return;
+  lastEmittedSignature = signature;
+  themeModeListeners.forEach((listener) => {
+    try {
+      listener(state);
+    } catch (err) {
+      console.warn('[theme] listener failed', err);
+    }
+  });
+}
+
+/** 订阅三态/系统明暗变化。回调拿到的 background 是该主题的基础底色。 */
+export function onThemeChange(listener: (state: ThemeState) => void): () => void {
+  themeModeListeners.add(listener);
+  return () => themeModeListeners.delete(listener);
+}
+
+/** 读取最近一次由主题模块解析的状态。 */
+export function getThemeState(): ThemeState {
+  return desiredThemeState();
+}
+
+export function getColorMode(): ColorMode {
+  return activeMode;
+}
+
+/** 页面此刻真实的主背景（含自定义控制色混入的底色），供原生 chromeColor 使用。 */
+export function currentBackground(): string {
+  const live = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  return live || getThemeState().background;
+}
+
+/**
+ * 切换外观偏好。system 时立即解析 Windows 当前值；schedule 时按本地时间定时切换；
+ * 手动 light / dark 会忽略系统切换，直到重新选回 system / schedule。
+ * 传入 schedule 时同时更新自动定时的起止时间；实际明暗变化会走整页过渡。
+ */
+export function setColorMode(mode: ColorMode, schedule?: Partial<ColorSchedule>): ThemeState {
+  const nextMode = normalizeColorMode(mode);
+  const modeChanged = nextMode !== activeMode;
+  const nextSchedule = normalizeColorSchedule(
+    schedule?.dayStartTime ?? activeSchedule.dayStartTime,
+    schedule?.nightStartTime ?? activeSchedule.nightStartTime,
+    activeSchedule,
+  );
+  const scheduleChanged = nextSchedule.dayStartTime !== activeSchedule.dayStartTime
+    || nextSchedule.nightStartTime !== activeSchedule.nightStartTime;
+  activeMode = nextMode;
+  activeSchedule = nextSchedule;
+  const before = document.documentElement.dataset.theme;
+  const state = desiredThemeState();
+  const notify = (applied: ThemeState): void => {
+    if (modeChanged || scheduleChanged || before !== applied.theme) emitTheme(applied);
+  };
+  // 即使解析出的明暗没变（如 light → system 且系统正好是浅色），偏好本身也变了，通知订阅方。
+  commitThemeState(state, before !== state.theme, notify);
+  armScheduleTimer();
+  return state;
+}
+
+function handleSystemThemeChange(): void {
+  if (activeMode !== 'system') return;
+  const before = document.documentElement.dataset.theme;
+  const state = desiredThemeState();
+  if (before !== state.theme) {
+    commitThemeState(state, true, emitTheme);
+  }
+}
+
+/**
+ * 启动主题：默认从系统开始跟随，并安装 Windows 明暗变化监听。
+ * 主入口应在读取设置后传入 appearance.colorMode。
+ */
+export function initTheme(mode: ColorMode = 'system', schedule?: Partial<ColorSchedule>): ThemeName {
+  activeMode = normalizeColorMode(mode);
+  activeSchedule = normalizeColorSchedule(
+    schedule?.dayStartTime ?? activeSchedule.dayStartTime,
+    schedule?.nightStartTime ?? activeSchedule.nightStartTime,
+    activeSchedule,
+  );
+  if (!systemListenerBound && typeof window.matchMedia === 'function') {
+    systemQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    if (typeof systemQuery.addEventListener === 'function') {
+      systemQuery.addEventListener('change', handleSystemThemeChange);
+    } else {
+      // 老版本 WebView2 只有已废弃的 addListener。
+      systemQuery.addListener?.(handleSystemThemeChange);
+    }
+    systemListenerBound = true;
+  }
+  if (!scheduleWakeBound) {
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (typeof document.hidden === 'boolean' && !document.hidden) handleScheduleWake();
+      });
+    }
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', handleScheduleWake);
+      window.addEventListener('pageshow', handleScheduleWake);
+    }
+    scheduleWakeBound = true;
+  }
+  const state = desiredThemeState();
+  writeThemeState(state);
+  armScheduleTimer();
+  return state.theme;
 }
 
 export function currentTheme(): ThemeName {
-  return (document.documentElement.dataset.theme as ThemeName | undefined) ?? 'light';
+  const value = document.documentElement.dataset.theme;
+  return value === 'dark' || value === 'light' ? value : readLegacyTheme();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -311,6 +604,8 @@ function accentTarget(hex: string): Record<string, string> {
 
 let accentSeq = 0;
 let accentRaf = 0;
+/** 当前生效的非空控制色；null 表示跟随主题默认。明暗切换时用它同步带入新主题，避免先闪默认色。 */
+let appliedAccentHex: string | null = null;
 
 export function cancelAccentTween(): void {
   accentSeq += 1;
@@ -320,7 +615,7 @@ export function cancelAccentTween(): void {
   }
 }
 
-function writeAccentTokens(target: Record<string, string>): void {
+function writeAccentValues(target: Record<string, string>): void {
   const root = document.documentElement;
   for (const key of ACCENT_TOKENS) {
     const value = target[key];
@@ -328,11 +623,18 @@ function writeAccentTokens(target: Record<string, string>): void {
   }
 }
 
+function writeAccentTokens(target: Record<string, string>): void {
+  writeAccentValues(target);
+  window.dispatchEvent(new CustomEvent('zilux:accent-applied'));
+}
+
 /**
  * 应用控制色。`animate` 为 true 时用 rAF 在 1.1s 内插值所有语义令牌，
  * 而不是让 CSS 变量硬切——切歌时整站颜色是流过去的。
  */
 export function applyAccentColor(hex: string, options: { animate?: boolean; durationMs?: number } = {}): void {
+  const parsedAccent = parseHexRgb(hex);
+  appliedAccentHex = parsedAccent ? rgbToHex(parsedAccent) : null;
   const target = accentTarget(hex);
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   if (!options.animate || reduce || document.hidden) {

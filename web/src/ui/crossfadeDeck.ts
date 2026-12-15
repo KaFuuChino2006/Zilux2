@@ -1,6 +1,6 @@
-import { setDeckMixGain, deckStemInput, scheduleElementEntry, deckAudioContext } from '../core/audioTap';
+import { setDeckMixGain, deckStemInput, setDeckStemGain, deckAudioContext } from '../core/audioTap';
 import { ensureAutomixV2Deck, releaseAutomixV2Tail, relaxAutomixV2Chain, scheduleAutomixV2, scheduleAutomixV2Duck, scheduleAutomixV2Echo, scheduleAutomixV2Presence, scheduleAutomixV2TailBleed, scheduleAutomixV2Unfade, scheduleAutomixV2Reverb, scheduleAutomixV2Hall, scheduleAutomixV2Press, scheduleAutomixV2WetBed, scheduleWetDuck, setWetHighpass, setCrossoverHz, settleIncomingMix, setLowTrimDb, scheduleLoudnessTrim } from '../audio/automixV2Graph';
-import { risingPressure, buildV2Plan } from '../core/automix/v2Plan';
+import { risingPressure, buildV2Plan, sampleCurve as sampleBand } from '../core/automix/v2Plan';
 import { ECHO_MAX_FADE_MS, planEchoTail, type EchoTailPlan } from '../core/automix/echoTail';
 import { planBackspin, type BackspinPlan } from '../core/automix/backspin';
 import { planLoopRoll, type LoopRollPlan } from '../core/automix/loopRoll';
@@ -1437,7 +1437,7 @@ interface ActivePlan {
   /** 规划期那份 schedule（质量门重算后回写，浮层/体检台读的同一份数字）。 */
   scheduleRef?: FadeSchedule | null;
   previewNotified?: boolean;
-  bedWindows?: Map<number, {other:AudioBuffer; vocals:AudioBuffer}>;
+  bedWindows?: Map<number, AudioBuffer>;
   lyricProgress?: number;
   stopBed?: () => void;
   beatSync?: boolean;
@@ -1661,7 +1661,7 @@ function muteDeckElementsForAdvanced(plan: ActivePlan): void {
 /** 交还 deck 通路：按当前进度对应的等功率值恢复，带 20 ms 斜坡（T4-3 / G2）。 */
 function restoreDeckGains(plan: ActivePlan, progress: number): void {
   const p = clamp01(progress);
-  const [outGain, inGain] = plan.phraseMatch ? phraseGains(p) : naturalGains(p, overlapEnd(plan));
+  const [outGain, inGain] = plan.cleanPickup || plan.phraseMatch ? phraseGains(p) : naturalGains(p, overlapEnd(plan));
   if (plan.graphMode) {
     setDeckGraphGain(plan.options.active, outGain, ADVANCED_RAMP_MS);
     setDeckGraphGain(plan.options.standby, inGain, ADVANCED_RAMP_MS);
@@ -1733,7 +1733,7 @@ function overlapEnd(plan: ActivePlan): number {
 }
 
 function applyEqualPowerGains(plan: ActivePlan, progress: number): void {
-  const [outGain, inGain] = plan.cleanPickup ? phraseGains(1-(1-progress)*plan.fadeMs/12) : plan.phraseMatch ? phraseGains(progress) : naturalGains(progress, overlapEnd(plan));
+  const [outGain, inGain] = plan.cleanPickup || plan.phraseMatch ? phraseGains(progress) : naturalGains(progress, overlapEnd(plan));
   if (plan.graphMode) {
     setAudioTapVolume(plan.baseVolume, true);
     setDeckGraphGain(plan.options.active, outGain);
@@ -3253,8 +3253,7 @@ function buildSchedule(options: CrossfadePrepareOptions): FadeSchedule | null {
         && Math.min(analysis.bpmConfidence,nextAnalysis.bpmConfidence) >= 0.55
         ? nearestTempoRatio(analysis.bpm/nextAnalysis.bpm) : 1))
       : Math.max(floorMs,Math.min(MAX_FADE_MS,targetIntro || 4*bar)));
-    // A dense pickup before a rhythmic vocal entrance can sound like extra hits
-    // on top of A's last bar. Pre-roll it silently and land on the first word.
+    // 密集鼓点的前奏按乐句淡入，首字前恢复完整原声。
     const beat = beatIntervalOf(analysis);
     const pickupPeak = entryUsable ? drumPeak(nextAnalysis,Math.max(head,entry-2*bar),entry) : null;
     const vocalBeat = entryUsable ? drumPeak(nextAnalysis,entry,entry+bar) : null;
@@ -3427,7 +3426,7 @@ function buildSchedule(options: CrossfadePrepareOptions): FadeSchedule | null {
     });
     const phraseLowCorr = bassCorrelation({ a: analysis, b: nextAnalysis, fadeStartAMs: x, fadeStartBMs: y, fadeMs: span, tempoRate: rate });
     const phraseCurves = buildV2Plan({
-      fadeMs: span, barMs: bar, rate, distributed: false,
+      fadeMs: span, barMs: bar, rate, distributed: false, equalPower: true,
       vocalAt: snapVocalAt(analysis.downbeats, x, span, bar),
       swapShare: Math.min(0.6, Math.max(0.06, (2 * bar) / Math.max(1, span))),
       bEntry: false,
@@ -4413,7 +4412,7 @@ function meanVocalInWindow(analysis: BeatAnalysis, startMs: number, lengthMs: nu
     const barMs = barIntervalOf(nextAnalysis) || 2000;
     const share = Math.min(0.6, Math.max(0.06, (2 * barMs) / Math.max(1, fadeMs)));
     return buildV2Plan({
-      fadeMs, barMs, rate: tempoRate, swapShare: share, bEntry: true, distributed: false,
+      fadeMs, barMs, rate: tempoRate, swapShare: share, bEntry: true, distributed: false, equalPower: true,
       vocalAt: snapVocalAt(analysis.downbeats, fadeStartFile, fadeMs, barMs),
       aTailHold: tailAnchorKind === 'vocal' && lastVocalEndPosMs > 0 ? 0.22 : 0,
       sweep: autoStylePick?.params?.sweepShare !== 0,
@@ -4704,11 +4703,11 @@ export function extensionPlaybackParams(
 function applySchedule(plan: ActivePlan, schedule: FadeSchedule): void {
   plan.bedWindows = undefined;
   if (schedule.cleanPickup && plan.graphMode && schedule.vocalAnchor?.bEntryMs) {
-    const buffers = new Map<number,{other:AudioBuffer; vocals:AudioBuffer}>();
+    const buffers = new Map<number, AudioBuffer>();
     plan.bedWindows = buffers;
     const ctx = deckAudioContext(plan.options.standby);
     const track = (plan.options as CrossfadePrepareOptions).next.track;
-    const end = schedule.vocalAnchor.bEntryMs/1000 + 4;
+    const end = schedule.vocalAnchor.bEntryMs/1000;
     if (ctx) void import('../core/stemsClient').then(async client => {
       const first = client.stemWindowIndex(schedule.bStartFileMs/1000);
       const last = client.stemWindowIndex(Math.max(0,end-0.001));
@@ -4721,12 +4720,12 @@ function applySchedule(plan: ActivePlan, schedule: FadeSchedule): void {
           result = await client.prepareStemsWindow(track,window,{stems:4});
         }
         if (result.state !== 'ready' || plan.bedWindows!==buffers) return;
-        const [other,vocals] = await Promise.all((['other','vocals'] as const).map(part => client.loadStemWindow(ctx,track,window,part,{stems:4})));
-        buffers.set(window,{other,vocals});
+        buffers.set(window, await client.loadStemWindow(ctx, track, window, 'other', {stems:4}));
       }
-    }).catch(() => logEvent('pickup-bed-unavailable','器乐分轨未就绪，保留原曲尾鼓'));
+    }).catch(() => logEvent('pickup-bed-unavailable','器乐分轨未就绪，使用原声交叉淡化'));
   }
   plan.cleanPickup = schedule.cleanPickup;
+  plan.lyricProgress = schedule.cleanPickup ? 0.5 : undefined;
   plan.beatSync = schedule.beatSync;
   plan.phraseMatch = schedule.cueMode === 'phrase-match';
   plan.tempoInverted = schedule.tempoInverted ?? false;
@@ -4756,10 +4755,8 @@ function applySchedule(plan: ActivePlan, schedule: FadeSchedule): void {
   // V3 长过渡：即使标准调度因为 A/B 人声重叠没有判成 handoff，只要用户开着歌词衔接、
   // B 在窗口内确实有一句人声，就按“首句=过渡终点”处理。否则 B 会从自己的第一句开始唱，
   // 长窗口把首句提前消耗掉，最后只剩一条无人声的伴奏尾巴。
-  // 标准调度在 V3 长窗口里经常把 nextVocalStartMs 留 0（它只在自己的 vocal 路径写），
-  // 但 prepareCrossfade 的 options 里已经有歌词首句；两处取较大值，避免 V3 明明有
-  // 18s 前奏却因为 schedule 里是 0 而退回“B 从第一句直接唱”。
-  const lyricMs = Math.max(schedule.nextVocalStartMs ?? 0, (plan.options as CrossfadePrepareOptions).nextVocalStartMs ?? 0);
+  // 优先使用本次调度仲裁过的首句，避免另一个较晚的候选把第一句跳过去。
+  const lyricMs = schedule.nextVocalStartMs || (plan.options as CrossfadePrepareOptions).nextVocalStartMs || 0;
   // 注意：这里不能用 schedule.fadeMs（标准调度常常只有 3–7 s）。V3 的长窗口在
   // prepareV3ForPlan 里才扩展到 8 小节；B 首句 18 s 会被 3.2 s 的门槛误判成“超出窗口”。
   // 用当前可听尾段长度作为上限，真正的窗口压缩交给 prepareV3ForPlan。
@@ -5222,7 +5219,7 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
   // 完成瞬间仍停在无人声前奏里。只要 handoff 成立就把 B 首句对齐到淡化终点；
   // 前奏不够长时下面的 shortMs 分支会把窗口压到一首句能够落地的长度。
   let lyricBStartSec: number | null = null;
-  const lyricAnchorMs = Math.max(options.nextVocalStartMs ?? 0, debug.nextVocalStartMs ?? 0);
+  const lyricAnchorMs = plan.scheduleRef?.nextVocalStartMs || options.nextVocalStartMs || 0;
   const baseRate = baseDeckRate(options);
   const localA = tempoAtMs(options.current.track, analysisA, plan.fadeStartFileMs) || analysisA.bpm;
   const localB = tempoAtMs(options.next.track, analysisB, plan.bStartFileMs) || analysisB.bpm;
@@ -5236,7 +5233,12 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
     const nextStartMs = Math.max(0, options.next.startAt * 1000);
     const bVocalFileMs = nextStartMs + lyricAnchorMs;
     const introRoom = bVocalFileMs - nextStartMs;
-    const useMs = Math.min(longMs, plan.fadeMs, introRoom / v3Rate);
+    // 两边有歌词时，最多把 B 的前奏铺在 A 最后两小节唱词下。纯器乐尾奏仍完整保留。
+    const lastWord = currentStartMs + plan.lastVocalEndPosMs;
+    const end = plan.fadeStartFileMs + plan.fadeMs;
+    const vocalRoom = plan.lastVocalEndPosMs > 0 && (options.currentLastVocalEndMs ?? 0) > 0
+      ? Math.max(0, end - lastWord) + 2 * barSec * 1000 : Infinity;
+    const useMs = Math.min(longMs, plan.fadeMs, introRoom / v3Rate, vocalRoom);
     if (useMs >= MIN_FADE_MS) {
       const targetEndMs = Math.round(plan.fadeStartFileMs + plan.fadeMs);
       const bStart = Math.max(nextStartMs, Math.round(bVocalFileMs - useMs * v3Rate));
@@ -5426,13 +5428,13 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
     logEvent('v3-adaptive-failed', messageOf(error));
   }
   // 歌词/activity 对齐：用宿主 250ms 活动度曲线补真实人声边界，recipe 本身不感知。
-  const aVocalEndSec = activityVocalEdge(analysisA.activity, aStartSec, durationSec, 'a');
-  const bEdge = activityVocalEdge(analysisB.activity, bStartSec, durationSec * v3Rate, 'b');
-  const bVocalStartSec = bEdge === undefined ? undefined : bEdge / v3Rate;
+  const aVocalEndSec = plan.handoff && plan.lastVocalEndPosMs > 0
+    ? Math.max(0, (currentStartMs + plan.lastVocalEndPosMs - plan.fadeStartFileMs) / 1000)
+    : activityVocalEdge(analysisA.activity, aStartSec - options.current.startAt, durationSec, 'a');
+  const bEdge = activityVocalEdge(analysisB.activity, bStartSec - options.next.startAt, durationSec * v3Rate, 'b');
+  const bVocalStartSec = lyricBStartSec ?? (bEdge === undefined ? undefined : bEdge / v3Rate);
   if (aVocalEndSec !== undefined) recipePlan.aVocalEndSec = aVocalEndSec;
   if (bVocalStartSec !== undefined) recipePlan.bVocalStartSec = bVocalStartSec;
-  // 歌词衔接以歌词首句为准，activity 在 B 前奏里听到的弱人声不能把换手提前。
-  if (lyricBStartSec !== null) recipePlan.bVocalStartSec = lyricBStartSec;
   // +15dB 只能抬器乐；B 只要在 match 峰值窗口（65%）内出现人声，就收到 +6。
   const earlyVocal = recipePlan.bVocalStartSec;
   if (typeof earlyVocal === 'number' && Number.isFinite(earlyVocal) && earlyVocal < (plan.fadeMs / 1000) * 0.65) {
@@ -6013,6 +6015,8 @@ function startManualFade(plan: ActivePlan): void {
     setAudioTapVolume(base, true);
     setDeckGraphGain(plan.options.active, 1);
     setDeckGraphGain(plan.options.standby, 0);
+    setDeckMixGain(plan.options.standby, 1);
+    setDeckStemGain(plan.options.standby, 0);
     setDeckGraphTilt(plan.options.active, 0, 0);
     setDeckGraphTilt(plan.options.standby, 0, 0);
     setDeckGraphVocalFocus(plan.options.active, 0);
@@ -6214,6 +6218,9 @@ function startFade(plan: ActivePlan): void {
     // 先把上一次过渡可能留下的自动化撤干净，再按本次风格重新起步。
     releaseDeckFx(plan.options.active, 1);
     releaseDeckFx(plan.options.standby, 0);
+    // 上次六轨的 A 现在是 B。趁总线关闭，撤销遗留静音和分轨自动化。
+    setDeckMixGain(plan.options.standby, 1);
+    setDeckStemGain(plan.options.standby, 0);
     setDeckGraphTilt(plan.options.active, 0, 0);
     setDeckGraphTilt(plan.options.standby, 0, 0);
     setDeckGraphVocalFocus(plan.options.active, 0);
@@ -6523,8 +6530,8 @@ function startSplitMix(plan: ActivePlan, clock: number): boolean {
   // 回到 1.2.11 的三段式让位（30%/58%/80%）：B 的低/中频不要提前铺进来。
   // 1.3.06 的 distributed 把 B 的低频提前到 10%、中频 24%，两首歌的织体长时间叠在一起，
   // 听感就是「正在做一个过渡」；旧时序先让 A 唱完主体，再在尾段换地基，整体更无感。
-  const curves = buildV2Plan({fadeMs:plan.fadeMs,barMs:bar,rate:plan.tempoRate,distributed:false,
-    vocalAt: snapVocalAt(nextA.downbeats, plan.fadeStartFileMs, plan.fadeMs, bar),
+  const curves = buildV2Plan({fadeMs:plan.fadeMs,barMs:bar,rate:plan.tempoRate,distributed:false,equalPower:true,
+    vocalAt: snapVocalAt(curA.downbeats, plan.fadeStartFileMs, plan.fadeMs, bar),
     swapShare:finalShare,bEntry:true,aTailHold,sweep:styleSweep,sweepShare:styleParams?.sweepShare,
     windowScale: styleWindowScale,
     swapShareBias: styleSwapBias,
@@ -6540,8 +6547,9 @@ function startSplitMix(plan: ActivePlan, clock: number): boolean {
     const center = curves.b.low.find(p => p.v >= 0.5)?.t ?? 0.5;
     const half = Math.min(0.08, 100 / Math.max(200, plan.fadeWallMs ?? plan.fadeMs));
     const pivot = Math.max(half, Math.min(1 - half, center));
-    curves.a.low = [{ t: 0, v: 1 }, { t: pivot - half, v: 1 }, { t: pivot + half, v: 0 }, { t: 1, v: 0 }];
-    curves.b.low = curves.a.low.map(p => ({ t: p.t, v: 1 - p.v }));
+    const times = [0, ...Array.from({ length: 17 }, (_, i) => pivot - half + half * i / 8), 1];
+    curves.a.low = times.map((t, i) => ({ t, v: naturalGains((i - 1) / 16)[0] }));
+    curves.b.low = times.map((t, i) => ({ t, v: naturalGains((i - 1) / 16)[1] }));
   }
   plan.v2 = {a,b,plan:curves,stopped:false};
   plan.v2Plan = curves;
@@ -6553,16 +6561,11 @@ function startSplitMix(plan: ActivePlan, clock: number): boolean {
       // 低频不是「半个能量」：按各轨自己的 bass 占比加权，否则中段会被算成塌洞。（round 8 只改了规划期，这里漏了）
       // `envOf` 原来写死 `(lo²+hi²)/2`，与 `planEnvOf` 两套口径 —— 同一对歌规划期报 X、运行时报 Y。
       const envOf = (c: typeof curves.a, lowShare: number): number[] => {
-        const at = (arr: { t: number; v: number }[], p: number): number => {
-          if (!arr.length) return 0;
-          const i = Math.min(arr.length - 1, Math.max(0, Math.round(p * (arr.length - 1))));
-          return arr[i].v;
-        };
         const out: number[] = [];
         for (let i = 0; i < ENV_STEPS; i += 1) {
           const p = i / (ENV_STEPS - 1);
-          const lo = at(c.low, p);
-          const hi = at(c.high, p);
+          const lo = sampleBand(c.low, p);
+          const hi = sampleBand(c.high, p);
           const share = Math.min(0.85, Math.max(0.15, lowShare));
           out.push(lo * lo * share + hi * hi * (1 - share));
         }
@@ -6931,35 +6934,32 @@ function playInstrumentBed(plan: ActivePlan, clock: number): boolean {
   const from = deck.currentTime;
   const rate = deck.playbackRate;
   const seconds = plan.fadeMs/1000;
-  const bar = barIntervalOf((plan.options as CrossfadePrepareOptions).nextAnalysis.analysis);
-  const recovery = Math.min(4, Math.max(1.2,bar/1000))/rate;
-  const until = from+rate*(seconds+recovery);
-  const segments: {buffer:{other:AudioBuffer; vocals:AudioBuffer}; at:number; offset:number; length:number}[] = [];
+  const until = from + rate * seconds;
+  const segments: {buffer: AudioBuffer; at:number; offset:number; length:number}[] = [];
   for (let window=Math.floor(from/30);window*30<until-0.001;window++) {
     const buffer=buffers.get(window);
     const pos=Math.max(from,window*30);
     const length=Math.min(until,(window+1)*30)-pos;
-    if (!buffer || pos-window*30+length>Math.min(buffer.other.duration,buffer.vocals.duration)+0.02) return false;
+    if (!buffer || pos-window*30+length>buffer.duration+0.02) return false;
     segments.push({buffer,at:clock+(pos-from)/rate,offset:pos-window*30,length});
   }
   if (!segments.length) return false;
   const widthNodes: AudioNode[] = [];
   const bed=ctx.createGain();
-  const voice=ctx.createGain();
   const sources:AudioBufferSourceNode[]=[];
   const end=clock+seconds;
   const stop=()=> {
     for (const source of sources) { try { source.stop(); } catch {} source.disconnect(); }
     bed.disconnect();
     for (const node of widthNodes) node.disconnect();
-    voice.disconnect();
+    setDeckStemGain(deck, 0);
     setDeckMixGain(deck,1);
   };
   try {
     bed.connect(input);
     // Add equal and opposite high-passed side energy to the stereo bed.
     // The dry center and the mono sum stay intact throughout the handoff.
-    if (segments.every(segment => segment.buffer.other.numberOfChannels === 2)) {
+    if (segments.every(segment => segment.buffer.numberOfChannels === 2)) {
       const split = ctx.createChannelSplitter(2);
       const invertRight = ctx.createGain();
       const side = ctx.createBiquadFilter();
@@ -6974,8 +6974,7 @@ function playInstrumentBed(plan: ActivePlan, clock: number): boolean {
       side.Q.value = -3;
       width.gain.setValueAtTime(0,clock);
       width.gain.linearRampToValueAtTime(0.25,clock+seconds*0.65);
-      width.gain.linearRampToValueAtTime(0.16,end);
-      width.gain.linearRampToValueAtTime(0,end+recovery);
+      width.gain.linearRampToValueAtTime(0,end);
       bed.connect(split);
       split.connect(side,0);
       split.connect(invertRight,1);
@@ -6986,31 +6985,21 @@ function playInstrumentBed(plan: ActivePlan, clock: number): boolean {
       invertSide.connect(stereo,0,1);
       stereo.connect(input);
     }
-    voice.connect(input);
-    bed.gain.setValueAtTime(0,clock);
-    bed.gain.linearRampToValueAtTime(0.32,clock+seconds*0.6);
-    bed.gain.linearRampToValueAtTime(0.18,end);
-    bed.gain.linearRampToValueAtTime(0,end+recovery);
-    // The full mix already carries 30% of the vocal at the lyric boundary.
-    // Complement its gain with the isolated vocal through the recovery.
-    voice.gain.setValueAtTime(0,clock);
-    voice.gain.setValueAtTime(0,Math.max(clock,end-0.10));
-    voice.gain.linearRampToValueAtTime(0.7,end);
-    voice.gain.linearRampToValueAtTime(0,end+recovery);
+    // 只在前半程弱化密集鼓点。原声始终在线，伴奏与原声的同源成分相加为 1。
+    const share = 0.45;
+    bed.gain.setValueAtTime(share, clock);
+    bed.gain.linearRampToValueAtTime(0, end);
     for (const segment of segments) {
-      for (const part of ['other','vocals'] as const) {
-        const source=ctx.createBufferSource();
-        sources.push(source);
-        source.buffer=segment.buffer[part];
-        source.playbackRate.value=rate;
-        source.connect(part==='other' ? bed : voice);
-        source.start(segment.at,segment.offset,segment.length);
-      }
+      const source = ctx.createBufferSource();
+      sources.push(source);
+      source.buffer = segment.buffer;
+      source.playbackRate.value = rate;
+      source.connect(bed);
+      source.start(segment.at, segment.offset, segment.length);
     }
-    scheduleElementEntry(deck,clock,end,recovery);
-    plan.lyricProgress=seconds/(seconds+recovery);
-    plan.fadeMs+=recovery*1000;
-    setDeckGraphGain(deck,1);
+    setDeckStemGain(deck, 1);
+    setDeckMixGain(deck, 1 - share);
+    setDeckMixGain(deck, 1, plan.fadeMs, clock);
     plan.stopBed=stop;
     return true;
   } catch { stop(); return false; }
@@ -7091,6 +7080,7 @@ function beginTimeline(plan: ActivePlan): void {
     plan.fadeMs = plan.cleanPickup && lyric
       ? Math.max(12,(lyric-options.standby.currentTime*1000)/options.standby.playbackRate)
       : remainingFileMs / baseDeckRate(options);
+    if (plan.cleanPickup) plan.fadeWallMs = plan.fadeMs;
   }
   const clock = audioTapClock();
   if (plan.graphMode && clock !== null) {
@@ -7115,6 +7105,7 @@ function beginTimeline(plan: ActivePlan): void {
     if (plan.v3) {
       restoreV3();
       plan.v3 = null;
+      plan.fadeWallMs = plan.fadeMs;
       logEvent('v3-fallback', 'V3 过渡未就绪，回落标准过渡');
     }
     // 标准档的长过渡也走 V2 的分频分布式图：整轨等功率只在短交叠/特别配对时保留。
@@ -7137,11 +7128,9 @@ function beginTimeline(plan: ActivePlan): void {
       holdSec: isAutomixV2(effectiveMode()) ? 8 : 4,
     });
     if (plan.cleanPickup) {
-      const edge = Math.max(0,plan.fadeMs-12);
-      const vocalMs=plan.fadeMs;
-      const layered=playInstrumentBed(plan,clock);
-      scheduleDeckGain(plan.options.active,clock,[{atMs:0,gain:1},{atMs:layered ? vocalMs*0.72 : edge,gain:1},{atMs:vocalMs,gain:0}]);
-      if (!layered) scheduleDeckGain(plan.options.standby,clock,[{atMs:0,gain:0},{atMs:edge,gain:0},{atMs:plan.fadeMs,gain:1}]);
+      // 缺分轨也按完整前奏交叠，禁止把整段淡入压到最后几毫秒。
+      playInstrumentBed(plan, clock);
+      scheduleNaturalFade(plan, clock);
     } else if (plan.phraseMatch) {
       if (!startSplitMix(plan,clock)) scheduleNaturalFade(plan,clock);
     } else {

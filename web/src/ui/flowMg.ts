@@ -1,5 +1,4 @@
-import type { TemperaCompositionContext } from './lumiere-folia/components/visualizer/tempera/temperaCompositionContext';
-import { TEMPERA_SHOT_KINDS } from './lumiere-folia/components/visualizer/tempera/types';
+import type { Artwork } from './collage/artwork';
 import { FLOW_CREATIVE_NAMES, FLOW_CREATIVE_START, drawFlowCreative } from './flowMgCreative';
 import { FLOW_GEOMETRY_NAMES, FLOW_GEOMETRY_START, drawFlowGeometry } from './flowMgGeometry';
 export const FLOW_MG_FAMILIES=['orbit','paper','wave','grid','prism','type','signal','organic'] as const;
@@ -32,7 +31,6 @@ export const FLOW_LEGACY_MG_COUNT=32;
 export const FLOW_ORIGINAL_START=FLOW_LEGACY_MG_COUNT;
 export const FLOW_ORIGINAL_STYLES=FLOW_ORIGINAL_NAMES.map((name,index)=>({
  id:FLOW_ORIGINAL_START+index,
- kind:TEMPERA_SHOT_KINDS[index],
  name,
 }));
 export const FLOW_ORIGINAL_END=FLOW_ORIGINAL_START+FLOW_ORIGINAL_STYLES.length;
@@ -62,14 +60,14 @@ function buildRotationOrder(){
 /** Interleaves original and added compositions so neither family runs as one long block. */
 export const FLOW_COMPOSITION_ORDER=buildRotationOrder();
 export interface FlowMgOptions { variant:number; density:number; scale:number; opacity:number; stagger:number }
-/** Original Zilux compositions: bounded vector nodes, animated by Tempera's absolute-time block driver. */
-export function drawFlowMg(ctx:TemperaCompositionContext, opts:FlowMgOptions) {
+/** Original Zilux compositions: bounded vector nodes, animated by the playback clock. */
+export function drawFlowMg(ctx:Artwork, opts:FlowMgOptions) {
  if(opts.variant>=FLOW_GEOMETRY_START){drawFlowGeometry(ctx,opts);return;}
  if(opts.variant>=FLOW_CREATIVE_START){drawFlowCreative(ctx,opts);return;}
  const {width:w,height:h,palette:p,pixi}=ctx, u=Math.min(w,h), v=opts.variant;
  const colors=[p.blockA,p.blockB,p.blockC,p.accent], n=Math.max(4,Math.round(10*opts.density));
  const group=ctx.createGroup(0,w/2,h/2);group.scale.set(opts.scale);
- function add(draw:(g:import('pixi.js').Graphics)=>void,i:number,fill=true){const g=new pixi.Graphics();draw(g);if(fill)g.fill({color:colors[i%4],alpha:opts.opacity});else g.stroke({color:colors[i%4],width:Math.max(1.5,u*.004),alpha:opts.opacity});ctx.add(g,{delay:(i%12)/16*opts.stagger,span:.5,enterDX:Math.cos(ctx.flowAngle+i*.4)*u*.18,enterDY:Math.sin(ctx.flowAngle+i*.4)*u*.18,drift:true,grow:i%3===0},group);}
+ function add(draw:(g:import('pixi.js').Graphics)=>void,i:number,fill=true){const g=new pixi.Graphics();draw(g);if(fill)g.fill({color:colors[i%4],alpha:opts.opacity});else g.stroke({color:colors[i%4],width:Math.max(1.5,u*.004),alpha:opts.opacity});ctx.add(g,{delay:(i%12)/16*opts.stagger,span:.78,enterDX:Math.cos(ctx.flowAngle+i*.4)*u*.14,enterDY:Math.sin(ctx.flowAngle+i*.4)*u*.14,drift:true,grow:i%3===0},group);}
  const poly=(g:import('pixi.js').Graphics,points:number[])=>g.poly(points,true);
  for(let i=0;i<n;i++){
  const t=i/n,a=t*Math.PI*2,x=(t-.5)*w,r=u*(.16+t*.48);

@@ -11,7 +11,7 @@ import {installSettingsSections} from './settingsSections';
  */
 import { h, icon, toast } from './dom';
 import { createShijianStage } from './shijian';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import {
   SHIJIAN_RANGES,
   SHIJIAN_SWITCHES,

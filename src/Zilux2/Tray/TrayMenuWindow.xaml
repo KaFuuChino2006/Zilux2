@@ -173,6 +173,14 @@
 
                     <Border Style="{StaticResource Hairline}" />
 
+                    <Button x:Name="IslandRow" Style="{StaticResource Row}" Click="OnOpenIsland">
+                        <Grid>
+                            <Path Style="{StaticResource Glyph}" Data="M4,3.6 H10 A3.4,3.4 0 0 1 10,10.4 H4 A3.4,3.4 0 0 1 4,3.6 Z M4,6.6 V7.4 M7,5.5 V8.5 M10,6 V8"/>
+                            <TextBlock Style="{StaticResource Label}" Text="打开桌面胶囊"/>
+                            <TextBlock Text="中键" FontSize="10" Foreground="#68778B" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Button>
+
                     <Button x:Name="PlayRow" Style="{StaticResource Row}" Click="OnTogglePlay">
                         <Grid>
                             <Grid>

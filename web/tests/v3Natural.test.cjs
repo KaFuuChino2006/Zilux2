@@ -78,6 +78,64 @@ function makePlan(recipe, d, looseBeat, clash) {
   return p;
 }
 const at = (plan, deck, stem, t) => interpolatePoints(plan.automations.find(x => x.key === deck + ':' + stem + ':gain').points, t);
+test('逐轨按实际发声交接，反相立体声、迟进钢琴和早停贝斯均保留', () => {
+  const { stemActivity } = require('../src/audio/v3/stemFeatures.ts');
+  const left = makeSpan(), right = makeSpan();
+  for (const ch of [0, 1]) {
+    left.stems.bass.getChannelData(ch).fill(0, Math.round(0.8 * sr));
+    right.stems.piano.getChannelData(ch).fill(0, 0, Math.round(2.3 * sr));
+  }
+  const a = stemActivity(left, 42, 3).activity;
+  const b = stemActivity(right, 42, 3).activity;
+  assert.equal(b.piano[42], 0);
+  assert.equal(b.piano[50], 1);
+  assert.equal(stemActivity(right, 43, 1.5, 1.1).activity.piano[25], 1);
+  for (const recipe of BLEND_RECIPES) {
+    const p = makePlan(recipe, 3, false, false);
+    p.stemActivity = Object.fromEntries(SIX_STEMS.map(k => [k, {a:a[k],b:b[k]}]));
+    const out = compilePlan(p);
+    for (let i = 0; i < 300; i++) {
+      const t = i / 100;
+      for (const stem of ['bass','piano']) {
+        const leftGain = stem === 'bass' && t >= 0.8 ? 0 : at(out, 'a', stem, t);
+        const rightGain = stem === 'piano' && t < 2.3 ? 0 : at(out, 'b', stem, t);
+        assert.ok(leftGain**2 + rightGain**2 > 0.94, [recipe.id,stem,t].join('/'));
+      }
+    }
+  }
+});
+
+test('清唱开场与上一首重叠时，实测换气点优先于粗略的无人声判断', () => {
+  const p = makePlan(BLEND_RECIPES[0], 6, false, false);
+  p.aVocalEndSec = 6;
+  p.bVocalStartSec = Infinity;
+  const line = Array(120).fill(1).fill(0, 38, 43);
+  p.stemActivity = { vocals: {a:line,b:line} };
+  const out = compilePlan(p);
+  assert.equal(at(out,'a','vocals',1.85), 1);
+  assert.equal(at(out,'b','vocals',2.2), 1);
+  for (let i = 0; i < 600; i++) {
+    const power = at(out,'a','vocals',i/100)**2 + at(out,'b','vocals',i/100)**2;
+    assert.ok(Math.abs(power - 1) < 0.011);
+  }
+});
+
+test('唱词衔接保留 A 末字，B 首字前已到全音量，避免双主唱', () => {
+  for (const first of [0.25, 1.2, 4, 12]) {
+    const d = Math.max(1.2, first);
+    const p = makePlan(BLEND_RECIPES[0], d, true, false);
+    p.handoff = p.vocalHandoffLocked = true;
+    p.aVocalEndSec = Math.max(0.05, first - 0.35);
+    p.bVocalStartSec = first;
+    const out = compilePlan(p);
+    assert.equal(at(out, 'a', 'vocals', p.aVocalEndSec), 1);
+    assert.equal(at(out, 'b', 'vocals', first - 0.01), 1);
+    for (let i = 0; i < d * 200; i++) {
+      assert.equal(at(out, 'a', 'vocals', i/200) * at(out, 'b', 'vocals', i/200), 0);
+    }
+  }
+});
+
 test('8 种日常手法 / 短中长窗口 / 对拍及错拍，逐轨检查功率、重叠和人声首尾', () => {
   assert.equal(BLEND_RECIPES.length, 8);
   for (const recipe of BLEND_RECIPES) for (const d of [3, 7.5, 16]) {

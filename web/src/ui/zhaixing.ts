@@ -1,4 +1,4 @@
-import type { LumiereSongInput, LumiereStage } from './lumiere';
+import type { LumiereSongInput, LumiereStage } from './lyricStage';
 import { onPlayer, type PlayerState } from './player';
 import { stellarCues } from './zhaixingTiming';
 import { coverColorsOf, coverColorsOfUrl, type CoverColors } from './coverColors';

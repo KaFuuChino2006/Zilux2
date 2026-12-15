@@ -1,8 +1,10 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Zilux2.Storage;
 
 namespace Zilux2.Online.Soda;
 
@@ -20,6 +22,7 @@ namespace Zilux2.Online.Soda;
 internal static class SodaSession
 {
     private const string CookieFileName = "soda-session.json";
+    private const int SessionFileVersion = 1;
 
     private static readonly object Gate = new();
 
@@ -170,8 +173,29 @@ internal static class SodaSession
                 return;
             }
 
-            var node = JsonNode.Parse(File.ReadAllText(path));
-            if (node?["cookies"] is not JsonObject cookies)
+            var root = JsonNode.Parse(File.ReadAllText(path));
+            JsonObject? cookies = null;
+            var legacyPlaintext = false;
+
+            if (root?["dpapi"] is JsonValue protectedNode &&
+                protectedNode.TryGetValue<string>(out var protectedBase64))
+            {
+                // 当前格式：{"v":1,"dpapi":"<base64>"}，DPAPI(CurrentUser) 加密的整段 JSON。
+                var plain = ProtectedData.Unprotect(
+                    Convert.FromBase64String(protectedBase64),
+                    optionalEntropy: null,
+                    DataProtectionScope.CurrentUser);
+                var inner = JsonNode.Parse(Encoding.UTF8.GetString(plain));
+                cookies = inner?["cookies"] as JsonObject;
+            }
+            else if (root?["cookies"] is JsonObject plaintextCookies)
+            {
+                // 旧版本是明文 JSON：先按老格式读出来，下面立刻加密重写。
+                cookies = plaintextCookies;
+                legacyPlaintext = true;
+            }
+
+            if (cookies is null)
             {
                 return;
             }
@@ -183,8 +207,14 @@ internal static class SodaSession
                     Cookies[name] = value.ToString();
                 }
             }
+
+            if (legacyPlaintext)
+            {
+                Save();
+            }
         }
-        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException
+            or CryptographicException or FormatException or ArgumentException)
         {
             // 会话文件损坏就当未登录，不影响匿名搜索/播放。
         }
@@ -209,9 +239,21 @@ internal static class SodaSession
                 ["saved_at"] = DateTimeOffset.Now.ToString("O"),
                 ["cookies"] = cookies,
             };
-            File.WriteAllText(FilePath(), payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            var plain = Encoding.UTF8.GetBytes(
+                payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            var protectedBytes = ProtectedData.Protect(
+                plain,
+                optionalEntropy: null,
+                DataProtectionScope.CurrentUser);
+            var envelope = new JsonObject
+            {
+                ["v"] = SessionFileVersion,
+                ["dpapi"] = Convert.ToBase64String(protectedBytes),
+            };
+            // 原子写：临时文件 + Move，避免写一半断电留下半截会话。
+            AtomicFile.WriteAllBytes(FilePath(), Encoding.UTF8.GetBytes(envelope.ToJsonString()));
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
         {
             // 写失败只影响下次启动恢复。
         }

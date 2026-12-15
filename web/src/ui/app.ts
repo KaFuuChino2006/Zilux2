@@ -1,7 +1,4 @@
 import { amSettings } from './amSettings';
-import { openFlowSettingsSheet } from './flowSettingsPanel';
-import { openOverlapSettingsSheet } from './overlapSettingsPanel';
-import { openWenflashSettingsSheet } from './wenflashSettingsPanel';
 /// <reference types="vite/client" />
 /**
  * 应用外壳：顶栏 / 左 rail / 墙面 / 播放条 / 弹层（搜索、设置、账号、登录）。
@@ -80,6 +77,7 @@ import {
 import { fetchLibraryOverview, fetchPlaylist, refreshLibrary } from '../core/library';
 import type { LibraryPlaylist } from '../core/library';
 import {
+  COLOR_MODE_LABELS,
   EQ_BAND_FREQS,
   EQ_GAIN_MAX,
   EQ_GAIN_MIN,
@@ -113,6 +111,22 @@ import {
   type ShortcutAction,
   type SleepTimerAction,
 } from '../core/settings';
+import {
+  formatClockMinutes,
+  formatScheduleCountdown,
+  nextColorScheduleTransition,
+  parseClockMinutes,
+  resolveColorScheduleTheme,
+} from '../core/colorSchedule';
+import {
+  chooseSunLocation,
+  getSunScheduleState,
+  onSunScheduleState,
+  refreshSunTimes,
+  searchSunLocations,
+  useAutomaticSunLocation,
+} from '../core/sunSchedule';
+import type { SunPlace } from '../core/sunTimes';
 import { addLikedTrack, api, checkLikedMany, clearMvmp3Cache, fetchFeed, fetchHotPlaylists, fetchMvmp3Cache, fetchRecentMerged, onlineEndpoint, onlineReady, qualityForSource, removeLikedTrack, searchOnline, setQualityForSource, setStreamQuality } from '../online/client';
 import type { FeedKind } from '../online/client';
 import type { OnlineSource, OnlineTrack, StreamQuality } from '../online/types';
@@ -262,11 +276,9 @@ import {
   type BgLyricsBlurLevel,
   type BgLyricsFillMode,
 } from './bgLyricsCover';
-import { openAmSettingsSheet } from './amSettingsPanel';
 import { currentLyricDisplay, currentLyricSource, lyricGrowMode, lyricMatchMinScore, lyricOffsetOf, LYRIC_UNSUNG_PRESETS, lyricsBackgroundMode, lyricSolidColor, lyricTranslationEnabled, setLyricSolidColor, setLyricTranslationEnabled, lyricsLumiereMode, lyricUnsungColor, LyricsView, primeLyrics, setLyricGrowMode, setLyricsBackgroundMode, setLyricsLumiereMode, setLyricMatchMinScore, setLyricOffset, setLyricUnsungColor, updateCurrentLyricLine, lyricMatchText } from './lyrics';
 import { sakuraOptions, sakuraOption, setSakuraOption, type SakuraOption } from './sakura';
-import { openSakuraSettingsSheet } from './sakuraSettingsPanel';
-import { LUMIERE_MODES } from './lumiere';
+import { LUMIERE_MODES } from './lyricStage';
 import { onLyricMatch } from './lyrics';
 import { OnlineError, onOnlineChange } from '../online/client';
 import {
@@ -487,16 +499,6 @@ import { closeQualityPicker, openDownloadMenu, openQualityPicker } from './downl
 import type { PlayScope } from './home';
 import type { HomeCollection, HomeData, HomeSpecial, HomeSpecialKind } from './home';
 import { openLyricPicker } from './lyricPicker';
-import { openTextSettingsSheet } from './textSettingsPanel';
-import { openHuayuSettingsSheet } from './huayuSettingsPanel';
-import { openShijianSettingsSheet } from './shijianSettingsPanel';
-import { openZhiyeSettingsSheet } from './zhiyeSettingsPanel';
-import { openCandySettings, openPixelSettings } from './worldSettingsPanel';
-import { openZhaixingSettingsSheet } from './zhaixingSettingsPanel';
-import { openAnimationSettings } from './animationSettingsPanel';
-import { textBetaSettings } from './textbetaSettings';
-import { openRoomSettingsSheet } from './roomSettingsPanel';
-import { openVinylSettingsSheet } from './vinylSettingsPanel';
 import { readPosterLayout, writePosterLayout, type PosterLayout } from './posterLayout';
 import { buildCommentsPanel } from './comments';
 import { ACCENT_PRESETS, applyAccentColor, readAccentColor, ui, writeAccentColor, readFollowTrackTheme, writeFollowTrackTheme } from './theme';
@@ -1016,6 +1018,59 @@ function isPointOnText(element: HTMLElement, x: number, y: number): boolean {
   return hit;
 }
 
+/**
+ * 歌词效果设置面板按需加载：这些面板只在用户点「打开调节…」时才用到，
+ * 各自还带着预览/配置模块；作为独立异步块加载，首屏主包更小、解析更快。
+ */
+async function openEffectSettingsPanel(mode: string): Promise<void> {
+  switch (mode) {
+    case 'am':
+      (await import('./amSettingsPanel')).openAmSettingsSheet();
+      break;
+    case 'zhiye':
+      (await import('./zhiyeSettingsPanel')).openZhiyeSettingsSheet();
+      break;
+    case 'pixel':
+      (await import('./worldSettingsPanel')).openPixelSettings();
+      break;
+    case 'candy':
+      (await import('./worldSettingsPanel')).openCandySettings();
+      break;
+    case 'zhaixing':
+      (await import('./zhaixingSettingsPanel')).openZhaixingSettingsSheet();
+      break;
+    case 'shijian':
+      (await import('./shijianSettingsPanel')).openShijianSettingsSheet();
+      break;
+    case 'huayu':
+      (await import('./huayuSettingsPanel')).openHuayuSettingsSheet();
+      break;
+    case 'wenflash':
+      (await import('./wenflashSettingsPanel')).openWenflashSettingsSheet();
+      break;
+    case 'overlap':
+      (await import('./overlapSettingsPanel')).openOverlapSettingsSheet();
+      break;
+    case 'flow':
+      (await import('./flowSettingsPanel')).openFlowSettingsSheet();
+      break;
+    case 'text':
+      (await import('./textSettingsPanel')).openTextSettingsSheet();
+      break;
+    case 'room':
+      (await import('./roomSettingsPanel')).openRoomSettingsSheet();
+      break;
+    case 'sakura':
+      (await import('./sakuraSettingsPanel')).openSakuraSettingsSheet();
+      break;
+    case 'vinyl':
+      (await import('./vinylSettingsPanel')).openVinylSettingsSheet();
+      break;
+    default:
+      break;
+  }
+}
+
 export class App {
   readonly root: HTMLDivElement;
 
@@ -1343,7 +1398,7 @@ export class App {
   private quickModeBtn!: HTMLButtonElement;
   private quickThumb!: HTMLDivElement;
   private quickTabBtns: Record<string, HTMLButtonElement> = {};
-  private quickTab: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download' = 'cover';
+  private quickTab: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download' = 'cover';
   private quickBody!: HTMLDivElement;
   private quickBodyInner!: HTMLDivElement;
   private quickRenderKey = '';
@@ -3396,20 +3451,35 @@ export class App {
    * 拉首页数据。
    * `options.animate === false`：静默刷新（页面已经亮着、内容也还在），拿到新数据只换内容不重放动画。
    */
+  /**
+   * 拉首页数据。
+   * `options.animate === false`：静默刷新（页面已经亮着、内容也还在），拿到新数据只换内容不重放动画。
+   */
   private async loadHomeData(options: { animate?: boolean } = {}): Promise<void> {
     const loggedIn = getAccounts().some((item) => item.loggedIn);
     const preferred = this.preferredSource();
     const collections: HomeCollection[] = [];
     const playlists: LibraryPlaylist[] = [];
     const neteasePlaylists: LibraryPlaylist[] = [];
-    if (loggedIn) {
+    const recommendPlaylists: LibraryPlaylist[] = [];
+    let recent: OnlineTrack[] = [];
+    let daily: OnlineTrack[] = [];
+    let dailyLabel = preferred ? SOURCE_LABEL[preferred] : '';
+    let radar: OnlineTrack[] = [];
+    let radarAvailable = false;
+    const specials: HomeSpecial[] = [];
+
+    // 首页各个区块彼此不依赖：全部并行拉取、各自兜错，最后仍按原来的顺序拼装，
+    // 数据和界面完全不变，只是不再一个接一个排队等网络。
+    const loadCollections = async (): Promise<void> => {
+      if (!loggedIn) return;
       try {
-      const overview = await fetchLibraryOverview();
+        const overview = await fetchLibraryOverview();
         const states = new Map(overview.sources.map((state) => [state.source, state] as const));
         const likedSources = getAccounts()
           .filter((account) => account.loggedIn && sourceSupportsLikedWrite(account.source))
           .map((account) => account.source as OnlineSource);
-      const loaded = await Promise.all(
+        const loaded = await Promise.all(
           likedSources.map(async (source) => {
             const state = states.get(source);
             if (!state?.loggedIn || state.error) return null;
@@ -3438,11 +3508,10 @@ export class App {
       } catch (err) {
         console.warn('[app] home overview failed', err);
       }
-    }
-    const hotSections: LibraryPlaylist[][] = [];
-    try {
-      const hot = await fetchHotPlaylists('qq', 8);
-      hotSections.push(
+    };
+
+    const loadHotMixed = async (): Promise<void> => {
+      const toCards = (hot: LibraryPlaylist[]): LibraryPlaylist[] =>
         hot.map((item) => ({
           source: item.source,
           id: item.id,
@@ -3450,131 +3519,136 @@ export class App {
           cover: item.cover,
           count: item.count,
           creator: item.creator,
-        })),
-      );
-    } catch (err) {
-      console.warn('[app] hot playlists failed', err);
-    }
-    try {
-      const hotKugou = await fetchHotPlaylists('kugou', 8);
-      hotSections.push(
-        hotKugou.map((item) => ({
-          source: item.source,
-          id: item.id,
-          title: item.title,
-          cover: item.cover,
-          count: item.count,
-          creator: item.creator,
-        })),
-      );
-    } catch (err) {
-      console.warn('[app] kugou hot playlists failed', err);
-    }
-    const hotLongest = Math.max(0, ...hotSections.map((items) => items.length));
-    for (let index = 0; index < hotLongest; index += 1) {
-      for (const items of hotSections) {
-        const item = items[index];
-        if (item) playlists.push(item);
-      }
-    }
-    try {
-      const hotNetease = await fetchHotPlaylists('netease', 14);
-      neteasePlaylists.push(
-        ...hotNetease.map((item) => ({
-          source: item.source,
-          id: item.id,
-          title: item.title,
-          cover: item.cover,
-          count: item.count,
-          creator: item.creator,
-        })),
-      );
-    } catch (err) {
-      console.warn('[app] netease hot playlists failed', err);
-    }
-    // 每日推荐歌单：三个来源各取一页，按顺序交错合并（汽水未登录时返回空，不影响另外两家）。
-    const recommendPlaylists: LibraryPlaylist[] = [];
-    try {
-      const [neteaseRecommend, qqRecommend, sodaRecommend] = await Promise.all([
-        fetchRecommendedPlaylists('netease', 0, 10).catch(() => null),
-        fetchRecommendedPlaylists('qq', 0, 10).catch(() => null),
-        fetchRecommendedPlaylists('soda', 0, 10).catch(() => null),
+        }));
+      const [qqHot, kugouHot] = await Promise.all([
+        fetchHotPlaylists('qq', 8).catch((err): LibraryPlaylist[] | null => {
+          console.warn('[app] hot playlists failed', err);
+          return null;
+        }),
+        fetchHotPlaylists('kugou', 8).catch((err): LibraryPlaylist[] | null => {
+          console.warn('[app] kugou hot playlists failed', err);
+          return null;
+        }),
       ]);
-      const recommendLists = [neteaseRecommend, qqRecommend, sodaRecommend];
-      const max = Math.max(...recommendLists.map((list) => list?.playlists.length ?? 0));
-      for (let index = 0; index < max; index += 1) {
-        for (const list of recommendLists) {
-          const item = list?.playlists[index];
-          if (!item) continue;
-          recommendPlaylists.push({
-            source: item.source as OnlineSource,
+      const hotSections: LibraryPlaylist[][] = [];
+      if (qqHot) hotSections.push(toCards(qqHot));
+      if (kugouHot) hotSections.push(toCards(kugouHot));
+      const hotLongest = Math.max(0, ...hotSections.map((items) => items.length));
+      for (let index = 0; index < hotLongest; index += 1) {
+        for (const items of hotSections) {
+          const item = items[index];
+          if (item) playlists.push(item);
+        }
+      }
+    };
+
+    const loadHotNetease = async (): Promise<void> => {
+      try {
+        const hotNetease = await fetchHotPlaylists('netease', 14);
+        neteasePlaylists.push(
+          ...hotNetease.map((item) => ({
+            source: item.source,
             id: item.id,
             title: item.title,
             cover: item.cover,
             count: item.count,
             creator: item.creator,
-          });
+          })),
+        );
+      } catch (err) {
+        console.warn('[app] netease hot playlists failed', err);
+      }
+    };
+
+    const loadRecommend = async (): Promise<void> => {
+      // 每日推荐歌单：三个来源各取一页，按顺序交错合并（汽水未登录时返回空，不影响另外两家）。
+      try {
+        const [neteaseRecommend, qqRecommend, sodaRecommend] = await Promise.all([
+          fetchRecommendedPlaylists('netease', 0, 10).catch(() => null),
+          fetchRecommendedPlaylists('qq', 0, 10).catch(() => null),
+          fetchRecommendedPlaylists('soda', 0, 10).catch(() => null),
+        ]);
+        const recommendLists = [neteaseRecommend, qqRecommend, sodaRecommend];
+        const max = Math.max(...recommendLists.map((list) => list?.playlists.length ?? 0));
+        for (let index = 0; index < max; index += 1) {
+          for (const list of recommendLists) {
+            const item = list?.playlists[index];
+            if (!item) continue;
+            recommendPlaylists.push({
+              source: item.source as OnlineSource,
+              id: item.id,
+              title: item.title,
+              cover: item.cover,
+              count: item.count,
+              creator: item.creator,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[app] recommend playlists failed', err);
+      }
+    };
+
+    const loadRecent = async (): Promise<void> => {
+      try {
+        recent = (await fetchRecentMerged(160)).slice(0, 160);
+      } catch (err) {
+        console.warn('[app] home recent failed', err);
+      }
+      if (recent.length === 0 && preferred) {
+        try {
+          recent = (await fetchFeed(preferred, 'recent', 14)).tracks;
+        } catch (err) {
+          console.warn('[app] home recent fallback failed', err);
         }
       }
-    } catch (err) {
-      console.warn('[app] recommend playlists failed', err);
-    }
-    let recent: OnlineTrack[] = [];
-    try {
-      recent = (await fetchRecentMerged(160)).slice(0, 160);
-    } catch (err) {
-      console.warn('[app] home recent failed', err);
-    }
-    if (recent.length === 0 && preferred) {
+    };
+
+    const loadDaily = async (): Promise<void> => {
       try {
-        recent = (await fetchFeed(preferred, 'recent', 14)).tracks;
+        const merged = await this.fetchDailyMerged(60);
+        if (merged.tracks.length > 0) {
+          daily = merged.tracks;
+          dailyLabel = merged.label;
+        }
       } catch (err) {
-        console.warn('[app] home recent fallback failed', err);
+        console.warn('[app] home daily failed', err);
       }
-    }
-    let daily: OnlineTrack[] = [];
-    let dailyLabel = preferred ? SOURCE_LABEL[preferred] : '';
-    try {
-      const merged = await this.fetchDailyMerged(60);
-      if (merged.tracks.length > 0) {
-        daily = merged.tracks;
-        dailyLabel = merged.label;
-      }
-    } catch (err) {
-      console.warn('[app] home daily failed', err);
-    }
-    let radar: OnlineTrack[] = [];
-    let radarAvailable = false;
-    try {
-      radarAvailable =
-        getAccounts().some((item) => item.loggedIn && item.source === 'netease') &&
-        (sourceMeta('netease')?.feedKinds ?? []).includes('radar');
-    } catch {
-      radarAvailable = false;
-    }
-    if (radarAvailable) {
+    };
+
+    const loadRadar = async (): Promise<void> => {
       try {
-        radar = (await fetchFeed('netease', 'radar', 120)).tracks;
-      } catch (err) {
-        console.warn('[app] private radar failed', err);
+        radarAvailable =
+          getAccounts().some((item) => item.loggedIn && item.source === 'netease') &&
+          (sourceMeta('netease')?.feedKinds ?? []).includes('radar');
+      } catch {
+        radarAvailable = false;
       }
-    }
-    // 推荐行：网易云（私人漫游 / 相似歌曲）+ QQ 音乐（猜你喜欢 / 百万收藏 / 新歌推荐）。
-    // 哪个平台登录了就取哪个，任何一块失败都不影响其它块。
-    const accounts = getAccounts();
-    const wanted: Array<{ kind: HomeSpecialKind; label: string; kicker: string; note: string }> = [
-      { kind: 'roam', label: '私人漫游', kicker: '网易云音乐 · 私人漫游', note: '按你的口味随便逛逛' },
-      { kind: 'similar', label: '相似歌曲', kicker: '网易云音乐 · 相似歌曲', note: '从你最近听的那首出发' },
-      { kind: 'netNew', label: '云村新歌榜', kicker: '网易云音乐 · 云村新歌', note: '发现更多新鲜音乐' },
-      { kind: 'guess', label: '猜你喜欢', kicker: 'QQ 音乐 · 私人 FM', note: '按你的口味每次换一批' },
-      { kind: 'million', label: '百万收藏', kicker: 'QQ 音乐 · 官方歌单', note: '大家都在收藏的热门单曲' },
-      { kind: 'newsong', label: '新歌推荐', kicker: 'QQ 音乐 · 官方歌单', note: '每天更新的新歌' },
-    ];
-    const specials: HomeSpecial[] = [];
-    const available = wanted.filter(
-      (entry) => accounts.some((item) => item.loggedIn && item.source === SPECIAL_SOURCE[entry.kind]),
-    );
-    if (available.length > 0) {
+      if (radarAvailable) {
+        try {
+          radar = (await fetchFeed('netease', 'radar', 120)).tracks;
+        } catch (err) {
+          console.warn('[app] private radar failed', err);
+        }
+      }
+    };
+
+    const loadSpecials = async (): Promise<void> => {
+      // 推荐行：网易云（私人漫游 / 相似歌曲）+ QQ 音乐（猜你喜欢 / 百万收藏 / 新歌推荐）。
+      // 哪个平台登录了就取哪个，任何一块失败都不影响其它块。
+      const accounts = getAccounts();
+      const wanted: Array<{ kind: HomeSpecialKind; label: string; kicker: string; note: string }> = [
+        { kind: 'roam', label: '私人漫游', kicker: '网易云音乐 · 私人漫游', note: '按你的口味随便逛逛' },
+        { kind: 'similar', label: '相似歌曲', kicker: '网易云音乐 · 相似歌曲', note: '从你最近听的那首出发' },
+        { kind: 'netNew', label: '云村新歌榜', kicker: '网易云音乐 · 云村新歌', note: '发现更多新鲜音乐' },
+        { kind: 'guess', label: '猜你喜欢', kicker: 'QQ 音乐 · 私人 FM', note: '按你的口味每次换一批' },
+        { kind: 'million', label: '百万收藏', kicker: 'QQ 音乐 · 官方歌单', note: '大家都在收藏的热门单曲' },
+        { kind: 'newsong', label: '新歌推荐', kicker: 'QQ 音乐 · 官方歌单', note: '每天更新的新歌' },
+      ];
+      const available = wanted.filter(
+        (entry) => accounts.some((item) => item.loggedIn && item.source === SPECIAL_SOURCE[entry.kind]),
+      );
+      if (available.length === 0) return;
       const loaded = await Promise.all(
         available.map(async (entry) => {
           try {
@@ -3598,7 +3672,19 @@ export class App {
         }),
       );
       for (const item of loaded) if (item) specials.push(item);
-    }
+    };
+
+    await Promise.all([
+      loadCollections(),
+      loadHotMixed(),
+      loadHotNetease(),
+      loadRecommend(),
+      loadRecent(),
+      loadDaily(),
+      loadRadar(),
+      loadSpecials(),
+    ]);
+
     const local = localLibrary();
     const now = new Date();
     const dailyDate = `${now.getMonth() + 1} 月 ${now.getDate()} 日 · 每天 6:00 更新`;
@@ -3630,7 +3716,7 @@ export class App {
       data.recommendPlaylists.length === 0 &&
       data.daily.length === 0;
     this.homeDataAt = hollow ? 0 : Date.now();
-    // 内容没变就不重建：重建会重挂封面、重置滚动条，看起来跟「页面自己刷新了一次」一样。
+    // 内容没变就不重建：重建会重挂封面、重置时间线，看起来跟「页面自己刷新了一次」一样。
     const signature = homeSignatureOf(data);
     if (signature !== this.homeSignature) {
       this.homeSignature = signature;
@@ -7846,11 +7932,18 @@ export class App {
         );
       };
       const segField = <T extends string>(label: string, options: Array<{ value: T; label: string }>, value: T, onChange: (next: T) => void, hint?: string): HTMLDivElement => {
-        const seg = h('div', { class: 'seg set-seg' });
+        const seg = h('div', { class: 'seg set-seg', role: 'group', 'aria-label': label });
         options.forEach((option) => {
-          const btn = h('button', { class: `seg-btn${option.value === value ? ' is-on' : ''}`, text: option.label });
+          const btn = h('button', {
+            class: `seg-btn${option.value === value ? ' is-on' : ''}`,
+            'aria-pressed': option.value === value ? 'true' : 'false',
+            text: option.label,
+          });
           btn.addEventListener('click', () => {
-            seg.querySelectorAll('.seg-btn').forEach((node) => node.classList.toggle('is-on', node === btn));
+            seg.querySelectorAll('.seg-btn').forEach((node) => {
+              node.classList.toggle('is-on', node === btn);
+              node.setAttribute('aria-pressed', node === btn ? 'true' : 'false');
+            });
             onChange(option.value);
           });
           seg.append(btn);
@@ -7863,6 +7956,362 @@ export class App {
         );
         if (hint) field.append(h('div', { class: 'field-hint set-row-hint', text: hint }));
         return field;
+      };
+      /** 自动定时：两个本地时间输入 + 当前时段/下次切换提示；模式不在此项时整行收起。 */
+      const scheduleField = (): HTMLDivElement => {
+        const initial = getSettings().appearance;
+        const dayInput = h('input', {
+          class: 'schedule-time-input',
+          type: 'time',
+          step: '60',
+          value: initial.dayStartTime,
+          'aria-label': '浅色开始时间',
+          title: '从这个本地时间开始使用浅色',
+        });
+        const nightInput = h('input', {
+          class: 'schedule-time-input',
+          type: 'time',
+          step: '60',
+          value: initial.nightStartTime,
+          'aria-label': '深色开始时间',
+          title: '从这个本地时间开始使用深色',
+        });
+        const dayLabel = h('label', { class: 'schedule-time' }, h('span', { class: 'schedule-time-label', text: '浅色开始' }), dayInput);
+        const nightLabel = h('label', { class: 'schedule-time' }, h('span', { class: 'schedule-time-label', text: '深色开始' }), nightInput);
+        const times = h('div', { class: 'schedule-times' }, dayLabel, nightLabel);
+        // 倒计时每 15 秒刷新，不能放进 live region 反复打断读屏；读屏用户主动浏览时仍可读到。
+        const status = h('div', { class: 'schedule-status', role: 'group', 'aria-label': '自动定时状态' });
+        const errorLive = h('div', { class: 'schedule-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
+        let feedbackError = '';
+
+        const paintSchedule = (): void => {
+          const appearance = getSettings().appearance;
+          const active = appearance.colorMode === 'schedule';
+          const day = appearance.dayStartTime;
+          const night = appearance.nightStartTime;
+          // 正在输入的控件不争夺焦点；其余时候跟着持久化/宿主回读同步。
+          if (document.activeElement !== dayInput) dayInput.value = day;
+          if (document.activeElement !== nightInput) nightInput.value = night;
+          scheduleFieldNode.classList.toggle('is-hidden', !active);
+          times.classList.toggle('is-disabled', !active);
+          dayInput.disabled = !active;
+          nightInput.disabled = !active;
+          status.classList.toggle('is-error', feedbackError !== '');
+          errorLive.textContent = feedbackError;
+          if (feedbackError) {
+            status.textContent = feedbackError;
+            return;
+          }
+          if (!active) {
+            status.textContent = '';
+            return;
+          }
+          const now = new Date();
+          const current = resolveColorScheduleTheme(now, day, night);
+          const next = nextColorScheduleTransition(now, day, night);
+          const when = `${next.at.getDate() === now.getDate() ? '今天' : '明天'} ${formatClockMinutes(next.at.getHours() * 60 + next.at.getMinutes())}`;
+          const wait = formatScheduleCountdown(next.at.getTime() - now.getTime());
+          status.textContent = `当前为${current === 'light' ? '浅色' : '深色'}时段，将在${when} 切换为${next.theme === 'light' ? '浅色' : '深色'}（还有 ${wait}）。`;
+        };
+        const scheduleFieldNode = h(
+          'div',
+          { class: 'field set-row is-stacked schedule-field' },
+          h(
+            'div',
+            { class: 'set-row-main' },
+            h('div', { class: 'field-label set-row-label', text: '自动定时时段' }),
+            times,
+          ),
+          status,
+          errorLive,
+          h('div', {
+            class: 'field-hint set-row-hint',
+            text: '按本机本地时间计算：到「浅色开始」切到浅色，到「深色开始」切到深色；浅色开始晚于深色开始时自动按跨午夜时段处理。切换时整页柔和过渡；开启「减少动效」或 Windows 要求减少动态效果时直接切换。',
+          }),
+        );
+
+        const commitTime = (which: 'day' | 'night'): void => {
+          const appearance = getSettings().appearance;
+          const savedDay = appearance.dayStartTime;
+          const savedNight = appearance.nightStartTime;
+          const input = which === 'day' ? dayInput : nightInput;
+          const parsed = parseClockMinutes(input.value);
+          if (parsed === null) {
+            input.value = which === 'day' ? savedDay : savedNight;
+            feedbackError = '时间格式应为 24 小时制的 HH:mm，已保留原时段。';
+            paintSchedule();
+            return;
+          }
+          const next = formatClockMinutes(parsed);
+          const other = which === 'day' ? savedNight : savedDay;
+          if (next === other) {
+            input.value = which === 'day' ? savedDay : savedNight;
+            feedbackError = '浅色开始与深色开始不能是同一时刻，请留出至少一分钟的时段，已保留原时段。';
+            paintSchedule();
+            return;
+          }
+          feedbackError = '';
+          if (next !== (which === 'day' ? savedDay : savedNight)) {
+            patchSettings({ appearance: which === 'day' ? { dayStartTime: next } : { nightStartTime: next } });
+          }
+          paintSchedule();
+        };
+        dayInput.addEventListener('change', () => commitTime('day'));
+        nightInput.addEventListener('change', () => commitTime('night'));
+        // 键盘/读屏输入可能只触发 input；仅在值完整时实时应用，不完整时等 change 再校验。
+        const livePreview = (which: 'day' | 'night') => (): void => {
+          const input = which === 'day' ? dayInput : nightInput;
+          if (parseClockMinutes(input.value) === null) return;
+          const appearance = getSettings().appearance;
+          const next = formatClockMinutes(parseClockMinutes(input.value)!);
+          const other = which === 'day' ? appearance.nightStartTime : appearance.dayStartTime;
+          if (next === other) return;
+          feedbackError = '';
+          const saved = which === 'day' ? appearance.dayStartTime : appearance.nightStartTime;
+          if (next !== saved) patchSettings({ appearance: which === 'day' ? { dayStartTime: next } : { nightStartTime: next } });
+        };
+        dayInput.addEventListener('input', livePreview('day'));
+        nightInput.addEventListener('input', livePreview('night'));
+        paintSchedule();
+        this.sheetScope?.add(onSettingsChange(paintSchedule));
+        const scheduleTicker = window.setInterval(paintSchedule, 15_000);
+        this.sheetScope?.add(() => window.clearInterval(scheduleTicker));
+        return scheduleFieldNode;
+      };
+      /**
+       * 跟随日出日落：显示缓存的地点/日出/日落与下一次切换倒计时，支持重新定位、刷新与城市搜索。
+       * 联网在 core/sunSchedule.ts；这里只呈现状态并在预报更新后随设置同步重绘。
+       */
+      const sunField = (): HTMLDivElement => {
+        const riseValue = h('span', { class: 'sun-time-value', text: '--:--' });
+        const setValue = h('span', { class: 'sun-time-value', text: '--:--' });
+        const times = h(
+          'div',
+          { class: 'schedule-times sun-times', role: 'group', 'aria-label': '日出日落时刻' },
+          h('span', { class: 'schedule-time sun-time' }, h('span', { class: 'schedule-time-label', text: '日出 · 浅色' }), riseValue),
+          h('span', { class: 'schedule-time sun-time' }, h('span', { class: 'schedule-time-label', text: '日落 · 深色' }), setValue),
+        );
+        const locationName = h('span', { class: 'sun-location-name', text: '尚未定位' });
+        const locationTag = h('span', { class: 'sun-location-tag', text: '自动定位' });
+        const locationUpdated = h('span', { class: 'sun-updated', text: '' });
+        const locationRow = h(
+          'div',
+          { class: 'sun-location' },
+          h('span', { class: 'sun-location-dot', 'aria-hidden': 'true' }),
+          locationName,
+          locationTag,
+          locationUpdated,
+        );
+        const status = h('div', { class: 'schedule-status', role: 'group', 'aria-label': '日出日落切换状态' });
+        const errorLive = h('div', { class: 'schedule-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
+
+        const refreshBtn = h('button', {
+          class: 'sun-action-btn',
+          type: 'button',
+          text: '重新获取',
+          title: '重新定位并向 Open-Meteo 获取最新的日出日落预报',
+        });
+        const autoBtn = h('button', {
+          class: 'sun-action-btn',
+          type: 'button',
+          text: '使用当前位置',
+          title: '按当前网络出口城市自动定位',
+        });
+        const actions = h('div', { class: 'sun-actions' }, refreshBtn, autoBtn);
+
+        const queryInput = h('input', {
+          class: 'sun-search-input',
+          type: 'search',
+          placeholder: '搜索城市，例如：上海、Tokyo',
+          maxlength: '64',
+          spellcheck: 'false',
+          autocomplete: 'off',
+          'aria-label': '搜索城市以设置日出日落地点',
+        });
+        const searchBtn = h('button', { class: 'sun-search-btn', type: 'button', text: '搜索' });
+        const searchRow = h('div', { class: 'sun-search' }, queryInput, searchBtn);
+        const results = h('div', { class: 'sun-results', role: 'group', 'aria-label': '城市搜索结果' });
+        const searchFeedback = h('div', { class: 'sun-search-feedback', role: 'status', 'aria-live': 'polite' });
+        const searchBox = h('div', { class: 'sun-search-box' }, searchRow, results, searchFeedback);
+
+        const sunFieldNode = h(
+          'div',
+          { class: 'field set-row is-stacked schedule-field sun-field' },
+          h(
+            'div',
+            { class: 'set-row-main' },
+            h(
+              'div',
+              { class: 'sun-heading' },
+              h('div', { class: 'field-label set-row-label', text: '日出日落时段' }),
+              locationRow,
+            ),
+            times,
+          ),
+          actions,
+          searchBox,
+          status,
+          errorLive,
+          h('div', {
+            class: 'field-hint set-row-hint',
+            text: '按所在地的现实日出/日落自动切换：日出后使用浅色，日落后使用深色；跨时区时自动换算为本机时钟。预报来自免费的 Open-Meteo（无需 API 密钥），自动定位仅使用网络出口的城市级位置；也可搜索城市手动指定。获取失败时保留上次缓存，无缓存时暂按 07:00 / 19:00 并在上方说明。切换时沿用整页柔和过渡，开启「减少动效」或 Windows 要求减少动态效果时直接切换。',
+          }),
+        );
+
+        let searching = false;
+        let searchSeq = 0;
+        let pendingSelection = false;
+
+        const renderResults = (places: SunPlace[]): void => {
+          results.replaceChildren();
+          for (const place of places) {
+            const button = h('button', {
+              class: 'sun-result-btn',
+              type: 'button',
+              text: place.label,
+              title: `设为 ${place.label} 并重新获取日出日落`,
+            });
+            button.addEventListener('click', () => {
+              if (!button.isConnected) return;
+              pendingSelection = true;
+              chooseSunLocation(place);
+              results.replaceChildren();
+              searchFeedback.textContent = `已选择 ${place.label}，正在获取当地日出日落…`;
+              searchFeedback.classList.remove('is-error');
+            });
+            results.append(button);
+          }
+        };
+
+        const runSearch = async (): Promise<void> => {
+          if (searching) return;
+          if (getSettings().appearance.colorMode !== 'sun') return;
+          const text = queryInput.value.trim();
+          if (!text) {
+            results.replaceChildren();
+            searchFeedback.textContent = '请输入城市名，例如：上海、Tokyo。';
+            searchFeedback.classList.add('is-error');
+            queryInput.focus();
+            return;
+          }
+          const seq = ++searchSeq;
+          searching = true;
+          results.replaceChildren();
+          searchFeedback.classList.remove('is-error');
+          searchFeedback.textContent = `正在搜索「${text}」…`;
+          paintSun();
+          try {
+            const places = await searchSunLocations(text);
+            if (seq !== searchSeq || !sunFieldNode.isConnected) return;
+            searching = false;
+            renderResults(places);
+            searchFeedback.classList.toggle('is-error', places.length === 0);
+            searchFeedback.textContent = places.length
+              ? '选择一个地点后，将立即获取当地日出日落并换算为本机时钟。'
+              : '未找到匹配的城市，请尝试更完整的名称或英文拼写。';
+          } catch (error) {
+            if (seq !== searchSeq || !sunFieldNode.isConnected) return;
+            searching = false;
+            const reason = error instanceof Error && error.message ? error.message : '网络不可用';
+            searchFeedback.classList.add('is-error');
+            searchFeedback.textContent = `城市搜索失败（${reason}），请稍后重试。`;
+          }
+          if (sunFieldNode.isConnected) paintSun();
+        };
+
+        const describeCountdown = (appearance: ReturnType<typeof getSettings>['appearance'], now: Date): string => {
+          const day = appearance.sunriseTime;
+          const night = appearance.sunsetTime;
+          const current = resolveColorScheduleTheme(now, day, night);
+          const next = nextColorScheduleTransition(now, day, night);
+          const sameDay = next.at.getFullYear() === now.getFullYear()
+            && next.at.getMonth() === now.getMonth()
+            && next.at.getDate() === now.getDate();
+          const when = `${sameDay ? '今天' : '明天'} ${formatClockMinutes(next.at.getHours() * 60 + next.at.getMinutes())}`;
+          const wait = formatScheduleCountdown(next.at.getTime() - now.getTime());
+          const event = next.theme === 'dark' ? '日落' : '日出';
+          return `当前为${current === 'light' ? '白天（浅色）' : '夜间（深色）'}，将在${when} ${event}时切换为${next.theme === 'light' ? '浅色' : '深色'}（还有 ${wait}）。`;
+        };
+
+        function paintSun(): void {
+          const appearance = getSettings().appearance;
+          const active = appearance.colorMode === 'sun';
+          const remote = getSunScheduleState();
+          const loading = remote.status === 'loading';
+          const hasCache = Boolean(appearance.sunriseTime && appearance.sunsetTime);
+          sunFieldNode.classList.toggle('is-hidden', !active);
+          riseValue.textContent = appearance.sunriseTime || '--:--';
+          setValue.textContent = appearance.sunsetTime || '--:--';
+          riseValue.classList.toggle('is-empty', !appearance.sunriseTime);
+          setValue.classList.toggle('is-empty', !appearance.sunsetTime);
+
+          locationName.textContent = appearance.sunLocation
+            || (appearance.sunLocationSource === 'auto' ? (loading ? '正在自动定位…' : '等待自动定位') : '未选择地点');
+          locationTag.textContent = appearance.sunLocationSource === 'auto' ? '自动定位' : '手动地点';
+          const updated = appearance.sunUpdatedAt ? new Date(appearance.sunUpdatedAt) : null;
+          locationUpdated.textContent = updated && Number.isFinite(updated.getTime())
+            ? `${updated.getMonth() + 1}/${updated.getDate()} ${String(updated.getHours()).padStart(2, '0')}:${String(updated.getMinutes()).padStart(2, '0')} 更新`
+            : '';
+          locationUpdated.title = appearance.sunUpdatedAt ? `预报缓存时间：${appearance.sunUpdatedAt}` : '';
+
+          refreshBtn.disabled = !active || loading;
+          refreshBtn.textContent = loading ? '获取中…' : '重新获取';
+          autoBtn.disabled = !active || loading || appearance.sunLocationSource === 'auto';
+          queryInput.disabled = !active || searching;
+          searchBtn.disabled = !active || searching;
+          searchBtn.textContent = searching ? '搜索中…' : '搜索';
+          results.querySelectorAll('button').forEach((button) => { button.disabled = !active || loading; });
+
+          errorLive.textContent = active && remote.status === 'error' ? remote.error : '';
+          status.classList.toggle('is-error', active && remote.status === 'error');
+          if (pendingSelection && !loading) {
+            pendingSelection = false;
+            if (remote.status === 'error') {
+              searchFeedback.classList.add('is-error');
+              searchFeedback.textContent = '未能获取所选地点的日出日落，请检查网络或稍后点击「重新获取」。';
+            } else if (hasCache) {
+              searchFeedback.classList.remove('is-error');
+              searchFeedback.textContent = `已更新 ${locationName.textContent} 的日出日落。`;
+            }
+          }
+          if (!active) {
+            status.textContent = '';
+            return;
+          }
+          const now = new Date();
+          const detail = hasCache ? describeCountdown(appearance, now) : '';
+          if (remote.status === 'error') {
+            const tail = hasCache
+              ? `继续使用上次缓存：${detail}`
+              : '当前暂按默认时段 07:00 / 19:00 运行；可点击「重新获取」，或在下方搜索城市手动指定。';
+            status.textContent = `${remote.error}。${tail}`;
+          } else if (loading) {
+            status.textContent = hasCache
+              ? `正在更新日出日落预报，暂按缓存时段：${detail}`
+              : '正在定位并获取所在地的日出日落预报…';
+          } else if (hasCache) {
+            status.textContent = detail;
+          } else {
+            status.textContent = '尚未取得日出日落预报，当前暂按默认时段 07:00 / 19:00 运行。';
+          }
+        }
+
+        refreshBtn.addEventListener('click', () => { if (!refreshBtn.disabled) void refreshSunTimes(true); });
+        autoBtn.addEventListener('click', () => { if (!autoBtn.disabled) useAutomaticSunLocation(); });
+        searchBtn.addEventListener('click', () => { void runSearch(); });
+        queryInput.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            void runSearch();
+          }
+        });
+        paintSun();
+        this.sheetScope?.add(onSettingsChange(paintSun));
+        this.sheetScope?.add(onSunScheduleState(paintSun));
+        this.sheetScope?.add(() => { searchSeq += 1; });
+        const sunTicker = window.setInterval(paintSun, 15_000);
+        this.sheetScope?.add(() => window.clearInterval(sunTicker));
+        return sunFieldNode;
       };
       const sliderField = (
         label: string,
@@ -8146,9 +8595,75 @@ export class App {
         });
       }
 
+      // 桌面胶囊（顶部 Acrylic 音乐 / 音频 OSD）
+      section(
+        '桌面胶囊',
+        toggleField(
+          '启用桌面胶囊',
+          '歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示；关闭后同时恢复 Windows 原生音量键反馈',
+          settings.osd.enabled,
+          (value) => {
+            patchSettings({ osd: { enabled: value } });
+            toast(value ? '已开启桌面胶囊' : '已关闭桌面胶囊');
+          },
+        ),
+        toggleField(
+          '悬停展开播放控制',
+          '鼠标移到歌曲胶囊上时展开上一首、播放/暂停、下一首和可拖动进度条；移开后自动收回到简洁歌词胶囊',
+          settings.osd.hoverControls,
+          (value) => patchSettings({ osd: { hoverControls: value } }),
+        ),
+        toggleField(
+          '显示当前歌词',
+          '收起时第二行显示当前歌词（没有歌词时显示歌手），展开后同时显示歌手与歌词',
+          settings.osd.showLyrics,
+          (value) => patchSettings({ osd: { showLyrics: value } }),
+        ),
+        toggleField(
+          '显示真实音频频谱',
+          '从系统输出环回采样绘制实时律动条；捕获不可用或音频设备不支持时自动隐藏，不影响播放',
+          settings.osd.showSpectrum,
+          (value) => patchSettings({ osd: { showSpectrum: value } }),
+        ),
+        toggleField(
+          '接管系统音量键',
+          '按键盘音量/静音键时调节 Windows 系统主音量并显示 Zilux2 HUD；点击 HUD 可打开逐应用混音面板。关闭后使用 Windows 原生音量提示',
+          settings.osd.systemVolumeKeys,
+          (value) => patchSettings({ osd: { systemVolumeKeys: value } }),
+        ),
+        toggleField(
+          '全屏时自动避让',
+          '前台应用全屏时暂时隐藏胶囊，音量键仍然生效；退出全屏后下一条提示再恢复显示',
+          settings.osd.avoidFullscreen,
+          (value) => patchSettings({ osd: { avoidFullscreen: value } }),
+        ),
+        sliderField(
+          '自动收起前停留',
+          1500,
+          6000,
+          100,
+          settings.osd.holdMs,
+          (value) => patchSettings({ osd: { holdMs: value } }),
+          (value) => `${(value / 1000).toFixed(1)} 秒`,
+        ),
+        h('div', {
+          class: 'field-hint',
+          text: '悬停或操作播放控制时会自动延长停留。磨砂取景不可用时自动退回暖色玻璃，不会让弹窗消失或卡住。',
+        }),
+      );
+
       // 外观
       const appearance = section(
         '外观',
+        segField(
+          '明暗外观',
+          COLOR_MODE_LABELS.map(([value, label]) => ({ value, label })),
+          settings.appearance.colorMode,
+          (value) => patchSettings({ appearance: { colorMode: value } }),
+          '跟随系统随 Windows 的“应用使用深色模式”实时切换；自动定时按本机时间在浅色与深色时段间自动切换；跟随日出日落按所在地现实日出/日落自动切换；也可固定为浅色或深色。此处只切换明暗与对比度，不改版式、壁纸设置或歌词效果；若已开启“跟随歌曲封面”控制色或壁纸的深浅外观联动，它们会按各自设置响应明暗变化。',
+        ),
+        scheduleField(),
+        sunField(),
         segField(
           '歌曲信息样式',
           [
@@ -11555,7 +12070,7 @@ export class App {
     this.quickThumb = h('div', { class: 'quick-thumb' });
     // 底部五个选项只在快捷设置这个小窗口内切换内容，不再从侧边打开整页
     const tab = (
-      key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download',
+      key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download',
       label: string,
     ): HTMLButtonElement => {
       const button = h('button', { class: 'quick-tab', type: 'button', text: label });
@@ -11770,6 +12285,8 @@ export class App {
   /** 快捷设置顶部常驻的「正在播放」：封面 + 歌名，始终在设置内容上方。 */
   private buildQuickNow(): HTMLDivElement {
     const cover = h('img', { class: 'quick-cover', alt: '' }) as HTMLImageElement;
+    // 没有歌曲时不能把空 src 的 <img> 留在界面上，否则会露出浏览器的破图图标。
+    cover.hidden = true;
     const title = h('div', { class: 'quick-track-title', text: '未在播放' }) as HTMLDivElement;
     const artist = h('div', { class: 'quick-track-artist', text: '' }) as HTMLDivElement;
     const note = h('div', { class: 'quick-track-note', text: '' }) as HTMLDivElement;
@@ -11813,6 +12330,7 @@ export class App {
     const cover = this.quickNowCover;
     if (cover && (force || cover.dataset.trackKey !== key)) {
       cover.dataset.trackKey = key;
+      cover.hidden = !track;
       cover.src = track ? onlineArtwork(track, 300) : '';
       if (track && !track.cover) {
         void lookupCover(track).then((found) => {
@@ -11846,8 +12364,6 @@ export class App {
         return '试听：控制列表悬停/点击试听的长度、淡入淡出与主播放的让位方式。';
       case 'transition':
         return '自动过渡：混音开关、时长、风格、BPM 对齐与和声兼容；关闭后只做普通淡入淡出。';
-      case 'animation':
-        return '文字动效 BETA：入场/出场动效池、逐字节奏与曲线；打开工作台后全窗预览、即时保存。';
       case 'airplay':
         return '投送：扫描并连接同一网络里的播放设备；连接后主输出会切到投送端。';
       case 'download':
@@ -11874,33 +12390,6 @@ export class App {
     const body = this.quickBodyInner ?? this.quickBody;
     body.textContent = '';
     body.append(h('div', { class: 'quick-page-note', text: this.quickPageNote() }));
-    if (this.quickTab === 'animation') {
-      /*
-       * 「动画」页：只做入口。整套 BETA 工作台铺满整窗（左分区 / 中参数 / 右预览），
-       * 这里放摘要与一个大按钮，进入后即时保存，不再需要滚小面板。
-       */
-      const current = textBetaSettings();
-      const assign = current.assign === 'single' ? '整句同一' : current.assign === 'cycle' ? '按字轮换' : '随机打散';
-      const exitAssign = current.exitAssign === 'single' ? '整句同一' : current.exitAssign === 'cycle' ? '按字轮换' : '每字随机';
-      const open = h('button', {
-        class: 'quick-value quick-text-settings-btn',
-        type: 'button',
-        text: '打开动画设置…',
-      });
-      open.addEventListener('click', () => {
-        this.closeQuick();
-        openAnimationSettings();
-      });
-      body.append(h('div', { class: 'quick-cell is-wide' },
-        h('div', { class: 'quick-cell-title', text: '文字动效 · BETA' }),
-        h('div', { class: 'quick-cell-hint', text: `入场池 ${current.pool.length} 套（${assign}）· 出场池 ${current.exitPool.length} 套（${exitAssign}）` }),
-        open,
-        h('div', {
-          class: 'quick-cell-hint',
-          text: '工作台铺满整窗：左边切入场/出场/逐字/通用，中间调参数与曲线，右边预览常驻。改动即时生效并自动保存。',
-        })));
-      return;
-    }
     if (this.quickTab === 'download') {
       // 第 5 页：复用下载队列的可嵌入视图（同一份状态与轮询，不另起一套逻辑）。
       const view = this.quickDownloadView();
@@ -12905,7 +13394,6 @@ export class App {
         candy: {action:'糖果飞行设置…',hint:'设置封面配色、镜头路线、文字弹性、唱词互动与自动拆句'},
         zhaixing: {action:'摘星设置…',hint:'调整银河色彩、倾角、转速、亮度和星尘聚字节奏，预览歌词与译文'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
-        textbeta: {action:'动画设置…',hint:'文字动效工作台：入场/出场两组动效各自挑、每套自己的参数、曲线与弹簧；改动即时生效并自动保存，关闭即保留'},
         sakura: {action:'运镜设置…',hint:'运镜缓动曲线（拖控制点）、缓动时长；版位、景别、时光、帧率与微晃在上面的快捷面板里'},
       };
       const effectSettingsBtn = h('button', {
@@ -12920,36 +13408,9 @@ export class App {
       effectSettingsBtn.addEventListener('click', () => {
         const mode = lyricsLumiereMode();
         if (mode === 'off') return;
-        const open =
-          mode === 'am' ? openAmSettingsSheet
-            : mode === 'zhiye' ? openZhiyeSettingsSheet
-            : mode === 'pixel' ? openPixelSettings
-            : mode === 'candy' ? openCandySettings
-            : mode === 'zhaixing' ? openZhaixingSettingsSheet
-            : mode === 'shijian' ? openShijianSettingsSheet
-            : mode === 'textbeta' ? openAnimationSettings
-            : mode === 'huayu' ? openHuayuSettingsSheet
-            : mode === 'wenflash' ? openWenflashSettingsSheet : mode === 'overlap' ? openOverlapSettingsSheet
-            : mode === 'flow' ? openFlowSettingsSheet : mode === 'text'
-              ? openTextSettingsSheet
-              : mode === 'room'
-                ? openRoomSettingsSheet
-                // 樱川放映局：版位/景别/时光/帧率/微晃在快捷面板里，曲线与时长在它自己的设置面板里。
-                : mode === 'sakura'
-                  ? openSakuraSettingsSheet
-                  : mode === 'vinyl'
-                    ? openVinylSettingsSheet
-                    : null;
         // 动画工作台会铺满整窗，必须先收起快捷面板；其余效果是居中弹层，
         // 让快捷面板留在下面，关掉弹层就回到刚才那一页，不用再点一次快捷设置。
-        if (mode === 'textbeta') {
-          this.closeQuick();
-          // 工作台铺满整窗，进入前必须让位；关掉后回到刚才的快捷页签，
-          // 不再把用户丢回歌词页重新点一遍快捷设置。
-          window.setTimeout(() => openAnimationSettings(() => this.openQuick()), 140);
-        } else if (open) {
-          open();
-        }
+        void openEffectSettingsPanel(mode);
       });
       const effectSettingsHint = h('span', { class: 'quick-cell-hint', text: '' });
       const effectSettingsCell = h(
@@ -13130,7 +13591,7 @@ export class App {
       // 歌词颜色三格的显示规则（按当前播放效果）：
       //   「歌词颜色」——DOM 默认页，以及吃 lumiereThemeForCover 的画布效果（纯字/话语/零散/拼合/文闪/重合）会读；
       //   「纯色颜色」「未播放颜色」——只有 DOM 默认页读，画布效果自己算字色。
-      // 房间/唱片/AM/BETA 不读这些设置，直接收起，避免调了没反应。
+      // 房间/唱片/AM 不读这些设置，直接收起，避免调了没反应。
       const colorCell = cell('歌词颜色', true, bgControl);
       const unsungCell = cell('未播放颜色', true, unsungSwatches);
       const COVER_TONE_MODES = new Set<string>(['off', 'text', 'huayu', 'zhiye', 'flow', 'wenflash', 'overlap']);
@@ -13733,7 +14194,7 @@ export class App {
     });
   }
 
-  private setQuickTab(key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'animation' | 'airplay' | 'download'): void {
+  private setQuickTab(key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download'): void {
     const body = this.quickBody;
     const before = body ? body.offsetHeight : 0;
     const beforeWidth = this.quickPanelEl ? this.quickPanelEl.getBoundingClientRect().width : 0;
@@ -14166,7 +14627,6 @@ export class App {
         // 这两页一个管页面背景、一个管歌词页背景，完整选项都在「动态壁纸」。
         return 'wallpaper';
       case 'lyrics':
-      case 'animation':
       default:
         return 'appearance';
     }
@@ -16752,21 +17212,6 @@ export class App {
 }
 
 export type { App as ZiluxApp };
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

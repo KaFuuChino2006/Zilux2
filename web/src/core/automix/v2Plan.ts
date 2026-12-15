@@ -149,6 +149,8 @@ export interface V2PlanInput {
   /** 产品默认：三层频段错峰铺开（低频先、中频次、人声后），而不是集中在末尾。
    *  单测/离线旧快照不传，保持旧曲线逐位不变。 */
   distributed?: boolean;
+  /** 实时交接保留各频段原有比例，按同一时刻的双侧功率归一。 */
+  equalPower?: boolean;
 }
 
 export interface V2Plan {
@@ -452,12 +454,24 @@ export function buildV2Plan(input: V2PlanInput): V2Plan {
     // B 的「由远及近」整体电平：只在前奏当窗口时启用（bEntry）。
     // 紧凑模式下 B 的进场已在 bHighV 里表达，这里不再叠一层。
     const entry = !compact && input.bEntry === true ? bEntryGain(p) : 1;
+    bLowV *= entry;
+    bMidV *= entry;
+    bHighV *= entry;
+    if (input.equalPower) {
+      const pair = (a: number, b: number): [number, number] => {
+        const length = Math.hypot(a, b);
+        return length > 0 ? [a / length, b / length] : [Math.cos(p * Math.PI / 2), Math.sin(p * Math.PI / 2)];
+      };
+      [aLowV, bLowV] = pair(aLowV, bLowV);
+      [aMidV, bMidV] = pair(aMidV, bMidV);
+      [aHighV, bHighV] = pair(aHighV, bHighV);
+    }
     aLow.push({ t: p, v: Number(aLowV.toFixed(5)) });
     aMid.push({ t: p, v: Number(aMidV.toFixed(5)) });
-    bMid.push({ t: p, v: Number((bMidV * entry).toFixed(5)) });
-    bLow.push({ t: p, v: Number((bLowV * entry).toFixed(5)) });
+    bMid.push({ t: p, v: Number(bMidV.toFixed(5)) });
+    bLow.push({ t: p, v: Number(bLowV.toFixed(5)) });
     aHigh.push({ t: p, v: Number(aHighV.toFixed(5)) });
-    bHigh.push({ t: p, v: Number((bHighV * entry).toFixed(5)) });
+    bHigh.push({ t: p, v: Number(bHighV.toFixed(5)) });
 
     aLp.push({ t: p, v: Math.round(logSweep(20000, lpMinHz, aLpP)) });
     // A 的高通保持 20 Hz：不许一边低通下压一边收窄高通，否则中频先空出来变成「电话音」。

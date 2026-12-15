@@ -128,6 +128,8 @@ export interface V3RecipePlan {
   /** 运行时六轨音色匹配度（0..1）：低 = 必须靠混响/重叠掩盖，不能硬换。 */
   stemFit?: Partial<Record<SixStem, number>>;
   stemTiming?: Partial<Record<SixStem, V3StemTiming>>;
+  /** 等分过渡窗口的逐轨活动度，A/B 使用同一计划时间。 */
+  stemActivity?: Partial<Record<SixStem, { a: number[]; b: number[] }>>;
   /** V2 同款的尾段渐隐补偿点（文件毫秒 liftDb）；V3 强渐隐用 trim，中弱渐隐用它补回。 */
   aUnfade?: Array<{ ms: number; liftDb: number }>;
   /** 母带强渐隐段起点（相对过渡起点秒）。有值时 A 保持满到窗口末，再快速让位，避免提前削歌。 */

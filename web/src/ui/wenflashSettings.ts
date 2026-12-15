@@ -761,7 +761,7 @@ export function parseWenflashSettings(input: unknown): WenflashSettings {
       shakeDamping: readNumber(value?.shakeDamping, fallback.shakeDamping, 0.2, 6),
       shakeSpeedDamp: readNumber(value?.shakeSpeedDamp, fallback.shakeSpeedDamp, 0, 200),
       shakeSpeedFrom: readNumber(value?.shakeSpeedFrom, fallback.shakeSpeedFrom, 0, 3000),
-      lensDistortion: readNumber(value?.lensDistortion, fallback.lensDistortion, 0, 2),
+      lensDistortion: readNumber(value?.lensDistortion, fallback.lensDistortion, -2, 2),
       rgbShift: readNumber(value?.rgbShift, fallback.rgbShift, 0, 1),
       grain: readNumber(value?.grain, fallback.grain, 0, 1),
       contrast: readNumber(value?.contrast, fallback.contrast, 0, 1),
@@ -816,6 +816,8 @@ function apply(value: WenflashSettings) {
     || settings.phraseSize !== value.phraseSize
     || settings.entryRotation !== value.entryRotation
     || settings.lineRotation !== value.lineRotation
+    || settings.cameraOverlap !== value.cameraOverlap
+    || settings.cameraRotation !== value.cameraRotation
     || settings.order !== value.order
     || settings.arrangement !== value.arrangement
     || settings.graphicShape !== value.graphicShape

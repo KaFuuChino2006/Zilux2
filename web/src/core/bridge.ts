@@ -169,8 +169,8 @@ export const host = {
     post({ v: 1, type: 'window', action: 'close' });
   },
   /** 告诉宿主当前页面主背景色，宿主用它给窗口边条上色（避免露出不一致的边框）。 */
-  setChromeColor(color: string): void {
-    post({ v: 1, type: 'window', action: 'chromeColor', color });
+  setChromeColor(color: string, theme: 'light' | 'dark'): void {
+    post({ v: 1, type: 'window', action: 'chromeColor', color, theme });
   },
   drag(): void {
     post({ v: 1, type: 'drag' });

@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 /**
  * 声压 / Pressure — a deterministic performance score for kinetic typography.

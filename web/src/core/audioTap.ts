@@ -593,26 +593,6 @@ export function setDeckMixGain(element: HTMLAudioElement, value: number, rampMs 
 }
 
 /** 设置分离音轨支路增益（0~1），用于淡入淡出两轨的交接。 */
-export function scheduleElementEntry(element: HTMLAudioElement, start: number, end: number, recovery: number): void {
-  const param = deckNodes.get(element)?.mixGain.gain;
-  if (!param) return;
-  param.cancelScheduledValues(start);
-  param.setValueAtTime(0,start);
-  param.linearRampToValueAtTime(0.12,start+(end-start)*0.55);
-  param.linearRampToValueAtTime(0.3,end);
-  param.linearRampToValueAtTime(1,end+recovery);
-}
-
-/**
- * 元素支路上的可调延迟。
- *
- * 分轨（`AudioBufferSourceNode`）与元素（`MediaElementAudioSourceNode`）进同一张图时
- * 相位并不齐：谁在前取决于浏览器给媒体元素留的缓冲。把延迟加在需要「往后挪」的那一支上，
- * 换手时内容位置才能对上，不会有可听的时间跳。
- *
- * 幂等：重复调用复用同一个节点，只改时间。
- */
-
 export function setDeckStemGain(element: HTMLAudioElement, value: number, rampMs = 0, startAt = 0): void {
   const node = deckNodes.get(element);
   if (!node) return;

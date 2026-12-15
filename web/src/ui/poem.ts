@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { onPlayer, playerState } from './player';
 import { createPoemScene } from './poemScene';
 

@@ -85,7 +85,7 @@ function pickAccent(dominant: string, palette: string[]): string | null {
 let lastKey = '';
 let token = 0;
 
-async function apply(stateTrack: OnlineTrack | null, force = false): Promise<void> {
+async function apply(stateTrack: OnlineTrack | null, force = false, animate = true): Promise<void> {
   if (!readFollowTrackTheme()) {
     lastKey = '';
     return;
@@ -95,7 +95,7 @@ async function apply(stateTrack: OnlineTrack | null, force = false): Promise<voi
   lastKey = key;
   const mine = ++token;
   if (!stateTrack) {
-    applyAccentColor('', { animate: true });
+    applyAccentColor('', { animate });
     return;
   }
   let colors = null;
@@ -110,25 +110,36 @@ async function apply(stateTrack: OnlineTrack | null, force = false): Promise<voi
   const palette = colors?.palette ?? fallback.palette;
   const picked = pickAccent(dominant, palette);
   const base = THEMES[currentTheme()]?.tokens['--accent'] ?? '#d98aa4';
-  applyAccentColor(picked ?? base, { animate: true });
+  applyAccentColor(picked ?? base, { animate });
 }
 
 /** 设置里重新打开「跟随歌曲」时立即按当前曲目刷一次。 */
-export function refreshTrackAccent(): void {
-  void apply(playerState().track, true);
+export function refreshTrackAccent(options: { animate?: boolean } = {}): void {
+  void apply(playerState().track, true, options.animate !== false);
 }
 
 /** 关闭跟随时恢复用户保存的控制色。 */
-export function restoreManualAccent(): void {
+export function restoreManualAccent(options: { animate?: boolean } = {}): void {
   token += 1;
   lastKey = '';
-  applyAccentColor(readAccentColor(), { animate: true });
+  applyAccentColor(readAccentColor(), { animate: options.animate !== false });
 }
 
 export function initTrackAccent(): () => void {
   const off = onPlayer((state) => {
     void apply(state.track);
   });
+  // 明暗切换后，自定义控制色/底色必须按新主题重算；跟封面则重新挑同一首歌的强调色。
+  // 这时只换对比度，不做切歌/选色时的 1.1s 渐变；theme.ts 已同步带入当前色，不会闪默认粉。
+  // theme.ts 不反向 import 本模块，通过事件解耦，避免循环依赖。
+  const onThemeApplied = (): void => {
+    if (readFollowTrackTheme()) refreshTrackAccent({ animate: false });
+    else restoreManualAccent({ animate: false });
+  };
+  window.addEventListener('zilux:theme-applied', onThemeApplied);
   void apply(playerState().track, true);
-  return off;
+  return () => {
+    off();
+    window.removeEventListener('zilux:theme-applied', onThemeApplied);
+  };
 }

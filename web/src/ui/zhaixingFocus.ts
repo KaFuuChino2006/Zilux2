@@ -1,5 +1,5 @@
 import { extractLyricKeywords } from './keywords';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import type { stellarCues } from './zhaixingTiming';
 
 const words = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;

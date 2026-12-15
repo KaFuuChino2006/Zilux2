@@ -122,6 +122,6 @@ test('下方歌曲网格：每张卡都是独立内容物（不共享节点）',
   // 独立性：每张卡在工厂里现造自己的 img / meta 节点，而不是克隆一份模板或复用同一个节点。
   assert.match(stage, /const buildCard = \(track: OnlineTrack, index: number\)/, '没有逐卡构造');
   assert.match(stage, /card\.dataset\.key = trackKey\(track\)/, '每张卡要带自己的 key，后续排布动画才认得');
-  assert.match(stage, /grid\.append\(card\)/, '卡片要逐张独立入格');
+  assert.match(stage, /grid\.append\((?:renderFrag|frag)\)/, '卡片要逐张独立入格');
   assert.match(stage, /cards: \(\) => cardNodes\.slice\(\)/, '要能把独立卡片交出去给排布动画用');
 });

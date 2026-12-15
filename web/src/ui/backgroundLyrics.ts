@@ -26,7 +26,7 @@ import {
   lumiereEffectOn,
 } from './bgLyricsCover';
 import { currentLyricDoc, LyricsView, loadLyricDoc, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
-import { lumiereMode } from './lumiere';
+import { lumiereMode } from './lyricStage';
 import { applyExternalPlayback, getTransitionTarget, onPlayer, peekUpcoming, playerState, setExternalPlaybackCommandSink } from './player';
 import { readCrossfadeDebug } from './crossfadeDeck';
 

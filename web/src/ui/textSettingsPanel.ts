@@ -15,7 +15,8 @@ import {effectPreview} from './effectPreview';
  */
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
-import { createLumiereStage, LUMIERE_MODES, type LumiereSongInput, type LumiereStage } from './lumiere';
+import { createLumiereStage, type LumiereStage } from './lumiere';
+import { LUMIERE_MODES, type LumiereSongInput } from './lyricStage';
 import { lyricFontFamily, modeFontFamily, setLyricFontFamily, setModeFontFamily } from './lyricFont';
 
 const TEXT_SECTIONS = [

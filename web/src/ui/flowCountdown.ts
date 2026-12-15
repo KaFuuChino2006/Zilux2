@@ -1,20 +1,33 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { flowHash } from './flowMotion';
 
 export const FLOW_COUNTDOWN_STYLES=['dots','tiles','orbit','diamonds','capsules','rings','digits','triangles','hexagons','meter','petals','cubes'] as const;
-export function flowCueFrame(song:LumiereSongInput|null,timeMs:number){
- if(!song||!Number.isFinite(timeMs))return null;
+type Cue = {onset:number;span:number;style:typeof FLOW_COUNTDOWN_STYLES[number]};
+const cues=new WeakMap<LumiereSongInput,Cue[]>();
+
+function pauses(song:LumiereSongInput) {
+ const cached=cues.get(song);
+ if(cached)return cached;
+ const result:Cue[]=[];
  let previousEnd=0;
- for(let i=0;i<song.lines.length;i++){
-  const line=song.lines[i]!;
+ song.lines.forEach((line,i)=>{
   const starts=line.words.map(word=>word.startMs).filter(value=>Number.isFinite(value)&&value>=0);
   const onset=starts.length?Math.min(...starts):line.timeMs;
   const gap=onset-previousEnd;
-  if(gap>=1500&&timeMs>=Math.max(previousEnd,onset-3000)&&timeMs<onset+220){
-   const remain=Math.max(0,onset-timeMs),span=Math.min(3000,gap);
-   return {style:FLOW_COUNTDOWN_STYLES[flowHash(`${song.trackKey}:${i}:cue`)%FLOW_COUNTDOWN_STYLES.length]!,count:Math.max(1,Math.ceil(remain/1000)),progress:Math.max(0,Math.min(1,(timeMs-(onset-span))/span)),alpha:timeMs<onset?Math.min(1,(timeMs-(onset-span))/160):Math.max(0,1-(timeMs-onset)/220)};
-  }
+  if(gap>=1500)result.push({onset,span:Math.min(3000,gap),
+   style:FLOW_COUNTDOWN_STYLES[flowHash(`${song.trackKey}:${i}:cue`)%FLOW_COUNTDOWN_STYLES.length]});
   previousEnd=Math.max(previousEnd,line.words.length?Math.max(...line.words.map(word=>word.endMs)):line.timeMs+line.durationMs);
+ });
+ cues.set(song,result);
+ return result;
+}
+export function flowCueFrame(song:LumiereSongInput|null,timeMs:number){
+ if(!song||!Number.isFinite(timeMs))return null;
+ for(const {onset,span,style} of pauses(song)){
+  const elapsed=timeMs-onset+span;
+  if(elapsed<0 || timeMs>=onset+220)continue;
+  return {style,count:Math.max(1,Math.ceil((onset-timeMs)/1000)),progress:Math.min(1,elapsed/span),
+   alpha:timeMs<onset?Math.min(1,elapsed/160):1-(timeMs-onset)/220};
  }
  return null;
 }

@@ -1,4 +1,4 @@
-import { createFlowScene } from './flowScene';
+import { createLetterScene } from './letterStage/scene';
 import { currentWenflashSettings, wenflashBackdropColor, wenflashBackdropMode, wenflashLayout, WENFLASH_SPLIT_EVENT } from './wenflashSettings';
 import {
   OVERLAP_SETTINGS_EVENT,
@@ -13,13 +13,13 @@ import {
 } from './overlapSettings';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
-import type { Theme } from './lumiere-folia/types';
+import type { StageTheme as Theme } from './lyricStage';
 
 export function createWenflashScene(onPainted: () => void, onError: (error: unknown) => void) {
   return createOverlapScene(onPainted, onError, false, true);
 }
 
-export function createOverlapScene(onPainted: () => void, onError: (error: unknown) => void, _recordUsage = false, glyphsOnly = false) {
+export function createOverlapScene(onPainted: () => void, onError: (error: unknown) => void, _recordUsage = false, glyphsOnly = false, preview?: (run:()=>void)=>void) {
   // 重合影棚参数按效果分家：重合读面板刚存的 live，文闪读自己那份快照。
   const owner: FxOwner = glyphsOnly ? 'wenflash' : 'overlap';
   setFxOwner(owner);
@@ -41,7 +41,7 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
       postProcessVignette: win.vignette,
     };
   };
-  const type = createFlowScene(onPainted, onError, false, styleOf(overlapSettings()), glyphsOnly, owner);
+  const type = createLetterScene(onPainted, onError, styleOf(overlapSettings()), glyphsOnly, owner, preview);
   // 文闪「背景来源＝封面」的底：自己画，不借用页面那层 .lyrics-bg。
   // 画布类效果在桌面背景歌词窗里既没有 .lyrics-bg（被 opacity:0 关掉），
   // 也没有别的封面层，所以这一层必须挂在 canvas 之下、跟着换歌换。
@@ -121,12 +121,13 @@ const paintBackdrop = () => {
           : 'transparent';
   };
   const refreshSplit = () => {
-    type.setStyle(styleOf(overlapFx()));
-    // 拆句、落位方式、随机切换的两套时长都不进 FlowSettings，只改样式不会重排；
-    // 不 invalidate 的话，改完设置画面一点变化都没有，得等换歌/拖动把场景重建才生效。
-    type.refresh();
-    // setStyle/setTheme 会把 root 底色重新写成主题色，所以底色必须在它之后落。
-    paintBackdrop();
+    const update = () => {
+      setFxOwner(owner);
+      type.setStyle(styleOf(overlapFx()));
+      paintBackdrop();
+    };
+    if (preview) preview(update);
+    else update();
   };
   if (glyphsOnly) window.addEventListener(WENFLASH_SPLIT_EVENT, refreshSplit);
   paintBackdrop();
@@ -136,8 +137,6 @@ const paintBackdrop = () => {
     const saved = (event as CustomEvent<OverlapSettings>).detail ?? overlapSettings();
     setOverlapFx(saved);
     type.setStyle(styleOf(saved));
-    // 落位方式、铺法方向这些不进 FlowSettings，样式类名相同也要重排一次。
-    type.refresh();
     paintBackdrop();
   };
   // 只有重合档听重合的保存事件；文闪的参数已经独立，不再因为「重合改了」重排整场。
@@ -230,10 +229,10 @@ const paintBackdrop = () => {
   // 换歌/重排不会重建 root，指针监听一直有效。
   return {
     ...type,
+    refreshStyle: refreshSplit,
     setUsageRecording() {},
     setTheme(theme: Theme) {
       type.setTheme({ ...theme, backgroundColor: '#000000' });
-      // setTheme 会把根节点刷成主题底色，这里再按「背景」那一档盖回来。
       paintBackdrop();
     },
     dispose() {

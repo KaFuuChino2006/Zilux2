@@ -14,7 +14,7 @@ function harness(){
   vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
    exports,console,localStorage:{getItem:key=>store.get(key)??null,setItem:(key,value)=>store.set(key,value)},
    window:{dispatchEvent:event=>events.push(event)},CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},
-   require:specifier=>specifier==='./flowMotion'?load('flowMotion'):specifier==='./flowMg'?{FLOW_COMPOSITION_COUNT:160}:{DEFAULT_TEMPERA_TUNING:{}},
+   require:specifier=>specifier==='./stageHash'?load('stageHash'):specifier==='./flowMotion'?load('flowMotion'):specifier==='./flowMg'?{FLOW_COMPOSITION_COUNT:160}:{},
   });
   return exports;
  }
@@ -39,6 +39,22 @@ test('fixed slide labels match the actual incoming viewport edge',()=>{
   const entrance={x:-Math.cos(value.flowAngle),y:-Math.sin(value.flowAngle)};
   assert.ok(entrance[axis]*sign>0.99);assert.equal(value.cameraMotion,'slide');
  }
+});
+test('slide handoff keeps the old and new spreads on one continuous camera',()=>{
+ const {load}=harness();const {slidePoses,SLIDE_TRAVEL}=load('flowMotion');
+ const width=1280,height=720,intensity=1.4,angle=Math.PI/2;
+ const start=slidePoses(angle,0,width,height,intensity);
+ const end=slidePoses(angle,1,width,height,intensity);
+ const mid=slidePoses(angle,0.5,width,height,intensity);
+ assert.ok(Math.abs(start.incoming.y+SLIDE_TRAVEL*intensity*height)<1e-6);
+ assert.ok(Math.abs(start.outgoing.y)<1e-6);
+ assert.ok(Math.abs(end.incoming.y)<1e-6);
+ assert.ok(Math.abs(end.outgoing.y-SLIDE_TRAVEL*intensity*height)<1e-6);
+ // 两版间距在整段换版期间保持恒定：同一架镜头，不是各滑各的。
+ assert.ok(Math.abs((mid.outgoing.y-mid.incoming.y)-SLIDE_TRAVEL*intensity*height)<1e-6);
+ // 进度超界时钳制：不会把画板甩到无穷远。
+ assert.deepEqual(slidePoses(angle,2,width,height,intensity),end);
+ assert.deepEqual(slidePoses(angle,-1,width,height,intensity),start);
 });
 test('clockwise and counterclockwise remain fixed across shots and random uses both',()=>{
  const {load}=harness();const {applyFlowMotion}=load('flowMotion');const signs=new Set();
@@ -86,15 +102,8 @@ test('renderer rotates in place in the selected direction and seeks reproduce th
    exports,require:specifier=>pure(path.resolve(path.dirname(file),specifier+'.ts')),
   });return exports;
  }
- const file=path.join(__dirname,'../src/ui/lumiere-folia/components/visualizer/tempera/temperaShotFrame.ts');
- const {updateTemperaShot}=pure(file);const {applyFlowMotion}=harness().load('flowMotion');
- const frame=(value,time)=>{
-  const result={};const view={shot:value,baseX:640,baseY:360,revealDoneTime:1,glyphs:[],
-   container:{position:{set:(x,y)=>Object.assign(result,{x,y})},scale:{set:scale=>result.scale=scale}},
-   blocks:{updateTime(){}},images:{updateTime(){}}};
-  updateTemperaShot(view,time,1280,720,{cameraIntensity:1,glyphMotion:1},{animationIntensity:'normal'});
-  result.rotation=view.container.rotation;return result;
- };
+ const {cameraAt,applyFlowMotion}=harness().load('flowMotion');
+ const frame=(value,time)=>cameraAt(value,time/4,1280,720,1,.6,.56);
  for(const [direction,sign]of [['clockwise',1],['counterclockwise',-1]]){
   const value={...shot(),startTime:0,endTime:4};applyFlowMotion(value,{motion:'rotation',rotationDirection:direction},'renderer');
   let last=-Infinity;
@@ -126,37 +135,36 @@ test('renderer rotates in place in the selected direction and seeks reproduce th
 
 test('scene records only rendered shots and applies same-window/cross-window settings even when paused',async()=>{
  const base=harness();const rotation=base.load('flowRotation');const motion=base.load('flowMotion');
- const settings={motion:'horizontal',horizontalDirection:'random',wholeLineLyrics:false,mgSelection:[0,1,2],mgPlayback:'rotate',fontWeight:800};
+ const settings={motion:'horizontal',horizontalDirection:'random',wholeLineLyrics:true,mgSelection:[0,1,2],mgPlayback:'rotate',showBlocks:true};
  let savedSettings={...settings};const handlers=new Map(),swaps=[];
- // flowScene 现在把 setStyle/setPalette 的失效合并到下一帧（rAF），测试里手动泵一帧再断言。
- let rafQueue=[];let rafSeq=0;const pump=()=>{const pending=rafQueue;rafQueue=[];pending.forEach(fn=>fn(0));};
- let nonce=0;
+ const frames=new Map();let frame=0;
+ const pump=()=>{const list=[...frames.values()];frames.clear();list.forEach(fn=>fn());};
  const exports={};
  const source=fs.readFileSync(path.join(__dirname,'../src/ui/flowScene.ts'),'utf8');
  vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
-  exports,console,AbortController,crypto:{getRandomValues:array=>{array[0]=++nonce;return array;}},
-  performance:{now:()=>0},localStorage:{getItem:()=>null,setItem(){},removeItem(){}},requestAnimationFrame:fn=>{fn(0);return 1;},cancelAnimationFrame(){},setTimeout:fn=>{fn();return 1;},clearTimeout(){},
-  document:{hidden:false,fonts:{ready:Promise.resolve()},createElement:()=>({style:{},isConnected:true,remove(){}})},
-  window:{addEventListener:(name,fn)=>{if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn);},removeEventListener:(name,fn)=>handlers.get(name)?.delete(fn),requestAnimationFrame:fn=>{rafQueue.push(fn);return rafSeq += 1;},cancelAnimationFrame:id=>{rafQueue = rafQueue.filter((_,index)=>index+1!==id);}},
+  exports,console,crypto:{getRandomValues:array=>array},
+  requestAnimationFrame:fn=>{frames.set(++frame,fn);return frame;},cancelAnimationFrame:id=>frames.delete(id),
+  ResizeObserver:class {observe(){} disconnect(){}},
+  document:{hidden:false,fonts:{ready:Promise.resolve()},createElement:()=>({clientWidth:1280,clientHeight:720,style:{},isConnected:true,prepend(){},remove(){}})},
+  window:{addEventListener:(name,fn)=>{if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn);},removeEventListener:(name,fn)=>handlers.get(name)?.delete(fn)},
   require:specifier=>{
-   if(specifier==='./flowMotion')return motion;if(specifier==='./flowRotation')return rotation;
-   if(specifier==='./flowHandoff')return base.load('flowHandoff');
+   if(specifier==='./flowRotation')return rotation;
+   if(specifier==='./flowSettings')return {FLOW_SETTINGS_EVENT:'zilux2:flow-settings',FLOW_SETTINGS_KEY:'zilux2.flowSettings',flowSettings:()=>({...savedSettings}),normalizeFlowSettings:value=>value};
    if(specifier==='./flowCountdown')return {createFlowCountdown:()=>({update(){}})};
-   if(specifier==='./flowSettings')return {FLOW_SETTINGS_EVENT:'zilux2:flow-settings',FLOW_SETTINGS_KEY:'zilux2.flowSettings',flowSettings:()=>({...savedSettings}),flowTuning:()=>({}),normalizeFlowSettings:value=>value};
-   if(specifier==='./flowMg')return {FLOW_COMPOSITION_ORDER:[0,1,2],FLOW_ORIGINAL_START:10,FLOW_ORIGINAL_END:13,FLOW_ORIGINAL_STYLES:[],flowMgVariantForId:id=>id};
-   if(specifier==='./perfProbe')return {perfOn:()=>false,perfEvent(){},perfMark(){},perfMarkSlow(){},perfTime:(n,run)=>run(),perfTimeAsync:(n,run)=>run(),startPerfMonitor(){}};
-   if(specifier==='./keywords')return {extractLyricKeywords:()=>[]};
-   if(specifier.includes('baseThemes'))return {DEFAULT_THEME:{}};
-   if(specifier.includes('framer-motion'))return {MotionValue:class{constructor(value){this.value=value;}get(){return this.value;}set(value){this.value=value;}}};
-   if(specifier.includes('temperaProgram'))return {compileTemperaProgram:()=>({paragraphs:[{shots:Array.from({length:3},(_,index)=>({...shot(),id:`shot-${index}`,startTime:index,endTime:index+1}))}]})};
-   if(specifier.includes('createTemperaPixiRuntime'))return {TemperaPixiRuntime:{create:async()=>({setTuning(){},setSongMetadata(){},swapSong:async context=>{swaps.push(context);},renderOnce(){},destroy(){}})}};
-   if(specifier==='./wenflashSettings')return {currentWenflashSettings:()=>({order:'time'})};
-   if(specifier==='./overlapSettings')return {setFxOwner(){}};
-   if(specifier==='./wenflashEndCard')return {appendWenflashEndCard(){}};
-   throw new Error(specifier);
-  },
+   if(specifier==='./flowHandoff')return {flowSongSignature:JSON.stringify};
+   if(specifier==='./lyricFont')return {modeFont:()=>({})};
+   if(specifier==='./overlapSettings')return {fxSnapshotSettings:()=>({})};
+   if(specifier==='./collage/artwork')return {coverInks:()=>[]};
+   if(specifier==='./collage/timeline')return {buildSpreads:(_,s)=>[0,1,2].map(i=>({id:String(i),ids:[i],start:i,move:motion.moveFor(String(i),s,'seed')}))};
+   if(specifier==='./collage/press')return {createPress:(_,app,plan)=>{
+    swaps.push(plan[0].move);
+    return {dispose(){},render:t=>({row:plan[Math.floor(t)]})};
+   }};
+   if(specifier==='pixi.js')return {Application:class {renderer={resize(){}};async init(){} destroy(){}}};
+   throw Error(specifier);
+  }
  });
- const song={trackKey:'test',lines:[],lyricOffsetMs:0};
+ const song={trackKey:'test',lyricOffsetMs:0};
  const preview=exports.createFlowScene(undefined,undefined,false);preview.setSong(song);await preview.ready();preview.update(500);
  assert.equal(rotation.readFlowHistory().step,0);preview.dispose();
  const scene=exports.createFlowScene();scene.setSong(song);await scene.ready();
@@ -170,13 +178,13 @@ test('scene records only rendered shots and applies same-window/cross-window set
  const send=(name,event)=>handlers.get(name)?.forEach(fn=>fn(event));
  send('zilux2:flow-settings',{detail:{...settings,motion:'rotation',rotationDirection:'clockwise',rotationZoom:'out'}});
  pump();await Promise.resolve();await Promise.resolve();
- assert.equal(swaps.at(-1).program.paragraphs[0].shots[0].cameraMotion,'rotation');
- assert.ok(swaps.at(-1).program.paragraphs[0].shots[0].camera.zoom>swaps.at(-1).program.paragraphs[0].shots[0].cameraEnd.zoom);
+ assert.equal(swaps.at(-1).cameraMotion,'rotation');
+ assert.ok(swaps.at(-1).camera.zoom>swaps.at(-1).cameraEnd.zoom);
  savedSettings={...settings,motion:'vertical',verticalDirection:'down'};
  const count=swaps.length;send('storage',{key:'unrelated'});assert.equal(swaps.length,count);
  send('storage',{key:'zilux2.flowSettings'});pump();await Promise.resolve();await Promise.resolve();
- assert.equal(swaps.at(-1).program.paragraphs[0].shots[0].cameraMotion,'slide');
- assert.ok(swaps.at(-1).program.paragraphs[0].shots[0].camera.y>0);
+ assert.equal(swaps.at(-1).cameraMotion,'slide');
+ assert.ok(swaps.at(-1).camera.y>0);
  scene.dispose();assert.equal(handlers.get('storage').size,0);assert.equal(handlers.get('zilux2:flow-settings').size,0);
 });
 
@@ -186,4 +194,71 @@ test('save persists the normalized draft and broadcasts that exact snapshot',()=
  const saved=JSON.parse(store.get('zilux2.flowSettings'));
  assert.equal(saved.motion,'rotation');assert.equal(saved.rotationZoom,'out');assert.deepEqual(saved.mgSelection,[1,2,3]);
  assert.equal(events.at(-1).type,'zilux2:flow-settings');assert.equal(events.at(-1).detail,result);
+});
+
+test('movement curves are cubic-bezier and drive the camera with slow-fast-slow easing',()=>{
+ const {load}=harness();
+ const {cameraAt,applyFlowMotion,flowCurveValue}=load('flowMotion');
+ const {normalizeFlowSettings}=load('flowSettings');
+ const settings=normalizeFlowSettings(null);
+ assert.deepEqual([...settings.contentCurve],[0.215,0.61,0.355,1]);
+ assert.deepEqual([...settings.exitCurve],[0.65,0,0.35,1]);
+ assert.deepEqual([...settings.cameraCurve],[0.42,0,0.58,1]);
+ assert.deepEqual([...settings.cameraZoomCurve],[0.42,0,0.58,1]);
+ // 非法曲线回落默认，越界控制点夹回 x∈[0,1]、y∈[-0.4,1.4]
+ assert.deepEqual([...normalizeFlowSettings({contentCurve:[2,-9,0.4,2]}).contentCurve],[1,-0.4,0.4,1.4]);
+ assert.deepEqual([...normalizeFlowSettings({cameraCurve:'bad'}).cameraCurve],[0.42,0,0.58,1]);
+ assert.deepEqual([...normalizeFlowSettings({cameraZoomCurve:[.1,0,.9,1,2]}).cameraZoomCurve],[0.42,0,0.58,1]);
+ assert.deepEqual([...normalizeFlowSettings({exitCurve:[2,-9,0.4,2]}).exitCurve],[1,-0.4,0.4,1.4]);
+ assert.deepEqual([...normalizeFlowSettings({exitCurve:'bad'}).exitCurve],[0.65,0,0.35,1]);
+ const ease=p=>flowCurveValue(settings.cameraCurve,p);
+ // 两端慢（起点/终点斜率接近 0）、中段快，证明是慢-快-慢的缓动曲线
+ assert.ok(ease(0.05)<0.05);
+ assert.ok(ease(0.95)>0.95);
+ assert.ok((ease(0.01)-ease(0))/0.01<0.35);
+ assert.ok((ease(1)-ease(0.99))/0.01<0.35);
+ assert.ok((ease(0.51)-ease(0.49))/0.02>1);
+ assert.equal(ease(0),0);assert.equal(ease(1),1);
+ // 内容进场默认是缓出（先快后慢）：前 10% 走完明显多于 10%，末段速度趋近 0；旧默认存档升级后同样迁到缓出
+ const content=p=>flowCurveValue(settings.contentCurve,p);
+ assert.ok(content(0.1)>0.2);
+ assert.ok(content(0.9)>0.9);
+ assert.ok((content(0.25)-content(0.2))/0.05>(content(0.95)-content(0.9))/0.05);
+ assert.ok((content(1)-content(0.99))/0.01<0.35);
+ assert.deepEqual([...normalizeFlowSettings({contentCurve:[0.353,0.001,0.45,1]}).contentCurve],[0.215,0.61,0.355,1]);
+ // 退场曲线默认是慢起—中段加速—缓停：首尾斜率接近 0，中段斜率显著大于 1，和进场曲线分开调。
+ const closing=p=>flowCurveValue(settings.exitCurve,p);
+ assert.ok((closing(0.05)-closing(0))/0.05<0.35);
+ assert.ok((closing(1)-closing(0.95))/0.05<0.35);
+ assert.ok((closing(0.55)-closing(0.45))/0.1>1);
+ assert.ok(closing(0.1)<0.2);
+ assert.equal(closing(0),0);assert.equal(closing(1),1);
+ const frame=(value,time)=>cameraAt(value,time/4,1280,720,1,settings.cameraCurve,settings.cameraZoomCurve);
+ for(const [direction,sign]of [['clockwise',1],['counterclockwise',-1]]){
+  const value={...shot(),startTime:0,endTime:4};
+  applyFlowMotion(value,{motion:'rotation',rotationDirection:direction,rotationZoom:'in'},'curve');
+  let last=-Infinity,lastScale=-Infinity;
+  for(let i=0;i<=40;i++){
+   const result=frame(value,i/10);
+   assert.equal(result.x,640);assert.equal(result.y,360);
+   assert.ok(result.rotation*sign>=last);last=result.rotation*sign;
+   assert.ok(result.scale>lastScale);lastScale=result.scale;
+  }
+  assert.deepEqual(frame(value,2),frame(value,2));
+ }
+ const slide={...shot(),startTime:0,endTime:4};
+ applyFlowMotion(slide,{motion:'horizontal',horizontalDirection:'left'},'curve');
+ assert.ok(frame(slide,0).x<640);assert.ok(frame(slide,0.5).x>frame(slide,0).x);
+ // 滑动镜头沿 flow 方向单向前进并推近到位：起点偏上游、终点回到正中原始比例，
+ // 不再每版来回反打（原地上下/左右拼动）。
+ const vertical={...shot(),startTime:0,endTime:4};
+ applyFlowMotion(vertical,{motion:'vertical',verticalDirection:'up'},'curve');
+ const path=[0,0.25,0.5,0.75,1].map(t=>cameraAt(vertical,t,1280,720,1,settings.cameraCurve,settings.cameraZoomCurve));
+ for(let i=1;i<path.length;i++){
+  assert.ok(path[i].y>path[i-1].y,'slide camera keeps moving in one direction');
+  assert.ok(path[i].scale>path[i-1].scale,'slide camera pushes in');
+ }
+ assert.ok(path[0].y<360);assert.ok(path[0].scale<1);
+ assert.ok(Math.abs(path.at(-1).x-640)<1e-6&&Math.abs(path.at(-1).y-360)<1e-6);
+ assert.ok(Math.abs(path.at(-1).scale-1)<1e-9&&path.at(-1).rotation===0);
 });

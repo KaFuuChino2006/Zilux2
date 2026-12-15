@@ -11,11 +11,11 @@ Zilux2 自本许可变更提交起，**整体**按 **GNU Affero General Public L
 - 版权：Copyright (c) 2026 chthollyphile 及其贡献者
 - 许可：**AGPL-3.0**（上游 `package.json` 的 `license` 字段为 `AGPL-3.0`；许可全文保存在 `web/src/ui/lumiere-folia/LICENSE`）
 
-该目录为整目录移植/改编，包含 `components/visualizer/lumiere/`、`components/visualizer/tempera/`、`components/visualizer/sonnet/`、`services/`、`shims/`、`types/`、`utils/lyrics/`、`pixi/` 等。目录内各源文件保留上游版权头。
+该目录保留了部分移植或改编的代码，包括 `components/visualizer/lumiere/`、`components/visualizer/sonnet/`、`services/`、`shims/`、`types/`、`utils/lyrics/`、`pixi/` 等。目录内各源文件保留上游版权头。
 
-当前 `web/src/` 下有 19 个模块直接 `import` 该目录（`web/src/main.ts` 与 `web/src/ui/` 下的 18 个文件），它们与它共同编译、打包、运行在同一个前端程序中，因此 **`web/` 前端整体按 AGPL-3.0 发布**，不按 AGPL-3.0 第 5 条末段的「独立程序合集（aggregate）」处理。包含该前端构建的便携版与安装包同样按 AGPL-3.0 分发。
+「纯字」及其设置模块仍与该目录共同编译、打包、运行在同一个前端程序中，因此 **`web/` 前端整体按 AGPL-3.0 发布**，不按 AGPL-3.0 第 5 条末段的「独立程序合集（aggregate）」处理。包含该前端构建的便携版与安装包同样按 AGPL-3.0 分发。
 
-当前「纯字」档仍在调用 `createLumiereStage({ textOnly: true })`，底层使用该目录的 `LumierePixiRuntime` 与 `compileLumiereProgram`；「拼合」档使用该目录的 Tempera 运行时。相关效果并非独立自研渲染。
+当前「纯字」档仍在调用 `createLumiereStage({ textOnly: true })`，底层使用该目录的 `LumierePixiRuntime` 与 `compileLumiereProgram`。
 
 ## 基于 Folia 改写的目录外文件
 
@@ -24,11 +24,14 @@ Zilux2 自本许可变更提交起，**整体**按 **GNU Affero General Public L
 | 文件 | 上游来源 | 修改说明 |
 | --- | --- | --- |
 | `web/src/ui/lumiere.ts` | `src/components/visualizer/lumiere/VisualizerLumiere.tsx` | 改写为原生 TypeScript 适配层，接入 Zilux2 歌词模型、播放时钟与频谱 |
-| `web/src/ui/flowScene.ts` | `src/components/visualizer/tempera/VisualizerTempera.tsx` | 改写为原生 TypeScript 场景层，接入 Zilux2 毫秒时钟与歌词模型 |
 | `web/src/ui/lumiereSettings.ts` | `src/utils/lumiereTuning.ts` | 参数范围与归一化逻辑改编 |
-| `web/src/ui/flowSettings.ts` | `src/types.ts`（`DEFAULT_TEMPERA_TUNING`） | 默认参数与字段改编 |
 | `web/src/ui/textSettingsPanel.ts` | `src/components/visualizer/lumiere/LumiereSettingsPanel.tsx` | 滑块范围表改编 |
-| `web/src/online/lrc.ts` | `src/utils/lyrics/parserCore.ts`（`findTranslationsForSortedStartTimes`） | `pairByTime` 的贪心配对逻辑改编 |
+
+历史版本的 `flowScene.ts` 和 `flowSettings.ts` 曾分别改编自 Folia 的 `VisualizerTempera.tsx` 和 `DEFAULT_TEMPERA_TUNING`。当前「拼合」使用 `web/src/ui/collage/` 绘制，场景与设置已重写，旧的 `components/visualizer/tempera/` 目录已从工作区移除。保留原有构图编号和存档字段供旧设置使用。项目整体许可不变。
+
+「重合」和「文闪」已改用 `web/src/ui/letterStage/`，沿用 Zilux2 在原移植目录中新增的视觉效果。两种模式的独立构建不再导入上游运行时。迁出的代码仍需逐项复核来源，当前许可不变。
+
+历史版本的 `web/src/online/lrc.ts` 中，`pairByTime` 曾改编自 Folia v0.7.21 的 `src/utils/lyrics/parserCore.ts`（`findTranslationsForSortedStartTimes`）。现已改为按时间戳分组、按时间差分桶匹配。
 
 ## 分轨分离模型（推理权重）
 

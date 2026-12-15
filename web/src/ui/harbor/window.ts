@@ -1,7 +1,6 @@
 import { compileRailJourney } from './journey';
-import type { LumiereSongInput } from '../lumiere';
-import { flowHash } from '../flowMotion';
-import { resolveTemperaCameraBreath } from '../lumiere-folia/components/visualizer/tempera/temperaCamera';
+import type { LumiereSongInput } from '../lyricStage';
+import { flowHash } from '../stageHash';
 import { makeCity,makeQuay,WIDTH,HEIGHT,TIDE } from './quay';
 import { dot,girder,lamp,seeded,stroke,type Brush } from './paint';
 
@@ -145,10 +144,13 @@ export function createHarborWindow(){
       sky??=makeSky(seed,accent);
       windowPane??=makeGlass(seed);
       ctx.drawImage(sky,0,0,viewWidth,HEIGHT);
-      const breath=resolveTemperaCameraBreath(time,seed%19);
+      // Two wave periods in seconds; displacement is measured in harbour pixels.
+      const phase = seed % 19;
+      const swell = .3549 * Math.cos(2 * Math.PI * .11 * time + 2.3 * phase)
+        + .1911 * Math.sin(2 * Math.PI * .29 * time + .9 * phase);
       const journey=(seed%701)*9+positionAt(time);
       ctx.save();
-      ctx.translate(0,breath.y*91);
+      ctx.translate(0,swell);
       tile(ctx,journey*.19,viewWidth,i=>cached(i,true));
       tile(ctx,journey*.89,viewWidth,i=>cached(i,false));
       // Floating glints run in water coordinates. Changing their phase with

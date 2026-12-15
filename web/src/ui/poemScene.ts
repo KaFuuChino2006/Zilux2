@@ -1,4 +1,4 @@
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { lyricFontStack } from './lyricFont';
 import { poemActiveIndex, poemCamera, poemClamp, poemEase } from './poemMotion';
 

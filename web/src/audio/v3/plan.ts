@@ -911,26 +911,70 @@ function writeVocalCurve(
   target.points = [...merged.values()].sort((x, y) => x.t - y.t);
 }
 
+// 在首选拍点附近找一次交接，避免随每一下鼓点来回抽动。左侧漏掉 B 独奏、
+// 右侧丢掉 A 独奏都计入代价；两侧都有声（或同时休止）时保留原手法。
+function audibleCenter(levels: {a: number[]; b: number[]}, target: number, width: number, duration: number): number {
+  const { a, b } = levels;
+  const n = a.length;
+  if (!n || n !== b.length) return target;
+  const step = duration / n;
+  const half = Math.round(width / (2 * step));
+  let loss = 0, best = Infinity, center = target;
+  for (let i = 0; i <= n; i++) {
+    const t = i * step;
+    const score = loss + 0.15 * Math.abs(t - target);
+    if (score < best) {
+      best = score;
+      center = t;
+    }
+    // 交换窗口应尽量完全覆盖在共同有声区，允许零星的分离噪声。
+    const left = i - half, right = i + half;
+    if (left >= 0 && left < n) loss -= step * a[left]! * (1 - b[left]!);
+    if (right < n) loss += step * b[right]! * (1 - a[right]!);
+  }
+  return Math.abs(center - target) < step ? target : center;
+}
+
 // 日常自动混音：保留手法选定的交接位置，成对处理增益，避免 A 已退净而 B 还在铺底。
 function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], duration: number): void {
   const mix = plan.exchange;
   if (!mix || duration < 0.6 || plan.tailHandoffStartSec !== undefined) return;
-  const { aVocalEndSec: end, bVocalStartSec: start, lab } = plan;
-  // 首句早于最短换手窗口时，不能等到窗口末尾才打开 B 人声。
-  if (plan.handoff && start !== undefined && start > 0 && start < duration - 0.01 && plan.exchange?.earlyLyric) {
-    const pivot = start * 0.65;
+  const { lab } = plan;
+  let { aVocalEndSec: end, bVocalStartSec: start } = plan;
+  const voices = plan.stemActivity?.vocals;
+  if (!plan.handoff && voices) {
+    // 没有锁定歌词时以实际分轨校对粗粒度的人声检测，尤其是只有人声的开场。
+    const first = voices.b.findIndex(v => v >= 0.5);
+    let last = voices.a.length - 1;
+    while (last >= 0 && voices.a[last]! < 0.5) last--;
+    if (first >= 0) start = first * duration / voices.b.length;
+    end = (last + 1) * duration / voices.a.length;
+  }
+  const custom = lab && [lab.aHoldPct, lab.aGonePct, lab.bEntryLevel, lab.bFullPct, lab.curve].some(v => v !== undefined);
+  const beat = clamp(mix.beatSec, 0.25, 1.5);
+  // 保住末字，给首字辅音留出提前量。两句紧挨时把开关麦的时间压进最后一小段。
+  if (plan.handoff && !custom && start !== undefined && Number.isFinite(start)) {
+    const first = clamp(start, 0, duration);
+    const attack = Math.min(first * 0.35, clamp(beat * 0.22, 0.06, 0.14));
+    const open = Math.max(0, first - attack);
+    const last = end !== undefined && Number.isFinite(end) ? clamp(end, 0, open) : open;
+    const release = Math.min(open, clamp(beat * 0.32, 0.08, 0.22));
+    const close = Math.min(open, last + release);
+    const releaseFrom = Math.max(0, Math.min(last, close - 0.045));
+    const level = last > 0 ? 1 : 0;
     writeVocalCurve(lanes, 'a', [
-      { t: 0, v: 1, curve: 'linear' },
-      { t: pivot, v: 0, curve: 'linear' },
+      { t: 0, v: level, curve: 'linear' },
+      { t: releaseFrom, v: level, curve: 'linear' },
+      { t: close, v: 0, curve: 'linear' },
     ]);
     writeVocalCurve(lanes, 'b', [
       { t: 0, v: 0, curve: 'linear' },
-      { t: pivot, v: 0, curve: 'linear' },
-      { t: start, v: 1, curve: 'linear' },
+      { t: open, v: 0, curve: 'linear' },
+      { t: first - attack * 0.2, v: 1, curve: 'linear' },
     ]);
   }
   // 有人声空隙时用空隙开关麦克风，保住 A 的尾字和 B 的起音。歌词锁定仍由原时间线控制。
-  if (!plan.handoff && !plan.vocalHandoffLocked && end !== undefined && start !== undefined
+  if (!plan.handoff && !custom && end !== undefined && start !== undefined
     && Number.isFinite(start) && start <= duration && (end === 0 || start - end >= 0.12)) {
     const fade = Math.min(0.1, (start - end) * 0.45);
     writeVocalCurve(lanes, 'a', [
@@ -944,8 +988,30 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
       { t: start, v: 1, curve: 'linear' },
     ]);
   }
-  if (lab && [lab.aHoldPct, lab.aGonePct, lab.bEntryLevel, lab.bFullPct, lab.curve].some(v => v !== undefined)) return;
-  const beat = clamp(mix.beatSec, 0.25, 1.5);
+  if (custom) return;
+  if (!plan.handoff && voices && end !== undefined && end > 0 && start !== undefined &&
+      start < duration && start - end < 0.12 && !vocalHandoffExempt(plan)) {
+    // 两边都在唱时，在交叠区找最安静的换气点，不把下一首清唱一直压到结尾。
+    const { a, b } = voices;
+    const target = (start + end) / 2;
+    let center = target, best = Infinity;
+    for (let i = 1; i < a.length; i++) {
+      const t = duration * i / a.length;
+      if (t < start - 0.1 || t > end + 0.1) continue;
+      const score = a[i-1]! + a[i]! + b[i-1]! + b[i]! + Math.abs(t - target) / duration;
+      if (score < best) {
+        center = t;
+        best = score;
+      }
+    }
+    const width = clamp(beat * 0.24, 0.08, 0.16);
+    const from = clamp(center - width / 2, 0, duration - width);
+    for (const deck of ['a', 'b'] as const) {
+      writeVocalCurve(lanes, deck, Array.from({length: 9}, (_, i) => ({
+        t: from + width * i / 8, v: roundGain(Math.sin((deck === 'a' ? 8 - i : i) * Math.PI / 16)), curve: 'linear',
+      })));
+    }
+  }
   for (const stem of LONG_EXCHANGE_STEMS) {
     const a = lanes.find(l => l.key === 'a:' + stem + ':gain');
     const b = lanes.find(l => l.key === 'b:' + stem + ':gain');
@@ -953,7 +1019,8 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
     const bass = stem === 'bass';
     const drums = stem === 'drums';
     const compact = bass || (drums ? mix.looseBeat : mix.clash);
-    if (!compact) {
+    const levels = plan.stemActivity?.[stem];
+    if (!compact && !levels) {
       // 保留节拍、和声相容时原本的渐入比例和手法差异。补足中段的功率空洞。
       const times = new Set([...a.points, ...b.points].map(p => p.t));
       for (let i = 0; i <= 64; i++) times.add(roundTime(duration * i / 64));
@@ -974,17 +1041,32 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
       if (interpolatePoints(a.points, t) > interpolatePoints(b.points, t)) lo = t;
       else hi = t;
     }
-    // 错拍鼓在下一首鼓点前完成短换。低音收窄重叠，降低同相叠加时的峰值。
+    // 错拍鼓在下一首鼓点前完成短换。低音收窄重叠，同时保持等功率。
     let center = (lo + hi) / 2;
-    const width = Math.min(duration * 0.65, drums ? clamp(beat * 0.4, 0.12, 0.26)
+    let width = Math.min(duration * 0.65, !compact ? clamp(beat * (drums ? 2 : 4), 0.65, 3)
+      : drums ? clamp(beat * 0.4, 0.12, 0.26)
       : bass ? clamp(beat, 0.28, 0.65) : clamp(beat * 1.5, 0.4, 1.1));
-    if (drums && mix.bBeatSec && mix.bOriginSec !== undefined) {
+    if (compact && drums && mix.bBeatSec && mix.bOriginSec !== undefined) {
       const step = mix.bBeatSec;
       const origin = mix.bOriginSec - width / 2;
       const snapped = origin + Math.round((center - origin) / step) * step;
       if (snapped >= width / 2 && snapped <= duration - width / 2) center = snapped;
-    } else if (!bass && !drums) {
+    } else if (compact && !bass && !drums) {
       center += (stem === 'guitar' ? -1 : stem === 'piano' ? 1 : 0) * Math.min(beat * 0.5, duration * 0.12);
+    }
+    if (levels) {
+      // 优先保证有声，不能让吸拍把交接点挪回休止段。只有一侧有此乐器时自然淡入或淡出。
+      const first = levels.b.findIndex(v => v > 0.25);
+      let last = levels.a.length - 1;
+      while (last >= 0 && levels.a[last]! <= 0.25) last--;
+      if (first >= 0 && last >= 0) {
+        const overlap = (last + 1 - first) * duration / levels.a.length;
+        width = Math.min(width, Math.max(0.12, overlap));
+        center = audibleCenter(levels, center, width, duration);
+      } else {
+        width = duration;
+        center = duration / 2;
+      }
     }
     const from = clamp(center - width / 2, 0, duration - width);
     a.points = [];
@@ -992,8 +1074,8 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
     for (let i = 0; i <= 16; i++) {
       const t = roundTime(from + width * i / 16);
       const angle = Math.PI * i / 32;
-      a.points.push({ t, v: roundGain(Math.cos(angle) ** (bass ? 1.35 : 1)), curve: 'linear' });
-      b.points.push({ t, v: roundGain(Math.sin(angle) ** (bass ? 1.35 : 1)), curve: 'linear' });
+      a.points.push({ t, v: roundGain(Math.cos(angle)), curve: 'linear' });
+      b.points.push({ t, v: roundGain(Math.sin(angle)), curve: 'linear' });
     }
   }
 }

@@ -122,7 +122,8 @@ test('静默重铺不许把整页再演一遍，只有新并进来的才落地',
   assert.match(app, /const revealFrom = animateFrom \?\? \(skipEnter \? Number\.POSITIVE_INFINITY : 0\);/, '静默重铺默认一张都不入场');
   assert.match(app, /private appendPosters\([\s\S]{0,240}animateFrom = 0,/, 'appendPosters 要能指定起点');
   assert.match(app, /if \(cursor >= animateFrom\) fresh\.push\(node\);/, '只有下标之后的才收进入场批次');
-  assert.match(app, /this\.paintWall\(true, true, before\);/, '合并本地收藏只让新增那批落地');
+  // 合并本地收藏现在直接在 paintWall 里做（在线收藏和本地收藏一次成型），不再二次重铺。
+  assert.match(app, /if \(!skipEnter && this\.wall\.kind === 'liked'\) this\.mergeLocalLikesIntoTracks\(\);/, '合并本地收藏只让新增那批落地');
   assert.match(app, /this\.appendPosters\(grid, tracks, 0, tracks, revealFrom\);/, '首屏渲染把起点传下去');
 });
 

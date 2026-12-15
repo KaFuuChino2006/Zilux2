@@ -1,6 +1,6 @@
 import { syllables, split, clamp } from './candyScore';
 import { findRefrains } from './candyPhrasing';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 type Line = LumiereSongInput['lines'][number];
 type Beat = ReturnType<typeof syllables>[number];

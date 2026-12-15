@@ -27,11 +27,43 @@ internal sealed class SettingsModel
     // 动态壁纸 v2（docs/wallpaper-v2-spec.md）。追加在最后，旧文件顺序不变。
     public WallpaperSettings Wallpaper { get; set; } = new();
 
+    // 桌面音乐/音频胶囊（Acrylic OSD）。追加在最后，旧文件顺序不变。
+    public OsdSettings Osd { get; set; } = new();
+
     public static SettingsModel CreateDefaults() => new();
 }
 
+internal sealed class OsdSettings
+{
+    public bool Enabled { get; set; } = true;
+
+    public bool HoverControls { get; set; } = true;
+
+    public bool ShowLyrics { get; set; } = true;
+
+    public bool ShowSpectrum { get; set; } = true;
+
+    public bool SystemVolumeKeys { get; set; } = true;
+
+    public bool AvoidFullscreen { get; set; } = true;
+
+    // 自动收起前保持可见的时间（毫秒）；悬停或展开播放控制时由交互状态另行延长。
+    public int HoldMs { get; set; } = 2800;
+
+    public OsdSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        HoverControls = HoverControls,
+        ShowLyrics = ShowLyrics,
+        ShowSpectrum = ShowSpectrum,
+        SystemVolumeKeys = SystemVolumeKeys,
+        AvoidFullscreen = AvoidFullscreen,
+        HoldMs = HoldMs,
+    };
+}
+
 /// <summary>
-/// 手机遥控：默认关闭；<see cref="Port"/> 为 0 表示由宿主自动挑一个空闲端口，
+ /// 手机遥控：默认关闭；<see cref="Port"/> 为 0 表示由宿主自动挑一个空闲端口，
 /// 非 0 时优先使用该端口（占用则顺延并在日志里说明）。默认 8737，重启后链接不变。
 /// </summary>
 internal sealed class RemoteSettings
@@ -169,10 +201,55 @@ internal sealed class AppearanceSettings
 {
     public const string ThemeDark = "dark";
     public const string ThemeMidnight = "midnight";
+    public const string ColorModeSystem = "system";
+    public const string ColorModeLight = "light";
+    public const string ColorModeDark = "dark";
+    public const string ColorModeSchedule = "schedule";
+    public const string ColorModeSun = "sun";
+    public const string SunLocationAuto = "auto";
+    public const string SunLocationManual = "manual";
 
     public const string LyricsSizeMedium = "medium";
 
     internal static readonly string[] Themes = { ThemeDark, ThemeMidnight };
+    internal static readonly string[] ColorModes = { ColorModeSystem, ColorModeLight, ColorModeDark, ColorModeSchedule, ColorModeSun };
+    internal static readonly string[] SunLocationSources = { SunLocationAuto, SunLocationManual };
+
+    /// <summary>
+    /// 解析界面此刻是否为深色。dark/light 为手动固定；system 读取 Windows「应用使用深色模式」，
+    /// 读不到或值异常时按浅色处理；schedule 按设备本地时钟和时间表即时判定；
+    /// sun 使用界面获取并缓存的本地日出/日落时刻（缺失或非法时退回 07:00 / 19:00）。
+    /// </summary>
+    internal static bool IsColorModeDark(
+        string? colorMode,
+        string? dayStartTime = null,
+        string? nightStartTime = null,
+        DateTime? now = null,
+        string? sunriseTime = null,
+        string? sunsetTime = null)
+    {
+        if (colorMode == ColorModeDark) return true;
+        if (colorMode == ColorModeSchedule)
+        {
+            return ColorSchedule.IsDarkAt(now ?? DateTime.Now, dayStartTime, nightStartTime);
+        }
+        if (colorMode == ColorModeSun)
+        {
+            var effective = ColorSchedule.ResolveSunSchedule(sunriseTime, sunsetTime);
+            return ColorSchedule.IsDarkAt(now ?? DateTime.Now, effective.DayStartTime, effective.NightStartTime);
+        }
+        if (colorMode != ColorModeSystem) return false;
+        try
+        {
+            using var personalize = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return personalize?.GetValue("AppsUseLightTheme") is int lightTheme && lightTheme == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     internal static readonly string[] LyricsSizes = { "small", LyricsSizeMedium, "large" };
 
@@ -203,6 +280,31 @@ internal sealed class AppearanceSettings
 
     // 页面切换 / 内容滚动的运动模糊强度（px，0 = 关闭）。
     public int MotionBlur { get; set; }
+
+    // 界面明暗：system 跟随 Windows“应用使用深色模式”，light / dark 为手动固定。
+    // 追加在最后，保证旧 settings.json 的字段顺序不变；旧 theme 字段仍保持原语义。
+    public string ColorMode { get; set; } = ColorModeSystem;
+
+    // 自动定时：按本地时间在这些时刻进入浅色 / 深色时段。
+    public string DayStartTime { get; set; } = ColorSchedule.DefaultDayStartTime;
+
+    public string NightStartTime { get; set; } = ColorSchedule.DefaultNightStartTime;
+
+    // 跟随日出日落：时刻由界面调用 Open-Meteo 获取并换算为本机时间，原生只读取缓存做明暗判定。
+    // 全部追加在末尾，保证旧 settings.json 的字段顺序不变。
+    public string SunriseTime { get; set; } = string.Empty;
+
+    public string SunsetTime { get; set; } = string.Empty;
+
+    public string SunLocation { get; set; } = string.Empty;
+
+    public string SunLocationSource { get; set; } = SunLocationAuto;
+
+    public double? SunLatitude { get; set; }
+
+    public double? SunLongitude { get; set; }
+
+    public string SunUpdatedAt { get; set; } = string.Empty;
 }
 
 internal sealed class PlaybackSettings

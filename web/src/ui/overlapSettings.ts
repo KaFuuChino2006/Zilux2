@@ -1,5 +1,3 @@
-import { FLOW_DEFAULTS, type FlowSettings } from './flowSettings';
-
 const DEFAULT_CAMERA_CURVE = () => [1 / 3, 1 / 3, 2 / 3, 2 / 3];
 
 export type OverlapPlacement = 'scatter' | 'grid';
@@ -8,9 +6,7 @@ export type OverlapPlacement = 'scatter' | 'grid';
 export type OverlapBackdrop = 'theme' | 'black' | 'white';
 
 /**
- * Everything the overlap stage lets you tune. The palette, type and motion fields are folded
- * into the FlowSettings handed to the tempera scene; the rest are read straight by the builder,
- * the frame writer and the decorations, so a rebuild is only needed for the seeded choices.
+ * Shared preferences for lettering, camera movement and page decorations.
  */
 export interface OverlapSettings {
   paper: string;
@@ -39,6 +35,7 @@ export interface OverlapSettings {
   keywordGlow: number;
   fontWeight: number;
   glyphMotion: number;
+  glyphFadeSeconds: number;
   glyphSettleStretch: number;
   intensity: number;
   followGain: number;
@@ -311,6 +308,7 @@ export const OVERLAP_DEFAULTS: OverlapSettings = {
   keywordGlow: 0.7,
   fontWeight: 700.0,
   glyphMotion: 0.82,
+  glyphFadeSeconds: 0.32,
   glyphSettleStretch: 1.32,
   intensity: 1.82,
   followGain: 1.6,
@@ -474,12 +472,12 @@ export const OVERLAP_DEFAULTS: OverlapSettings = {
 export type OverlapRangeKey =
   | 'ticksChance' | 'beadsChance' | 'stitchChance' | 'ringsChance' | 'chevronChance' | 'diamondChance' | 'progressArcChance'
   | 'lyricTint' | 'keywordGlow'
-  | 'sizeScale' | 'fontWeight' | 'glyphMotion' | 'glyphSettleStretch'
+  | 'sizeScale' | 'fontWeight' | 'glyphMotion' | 'glyphFadeSeconds' | 'glyphSettleStretch'
   | 'intensity' | 'followGain' | 'zoomRest' | 'zoomSwell' | 'zoomRelax'
   | 'cameraOverlap' | 'panSoft' | 'zoomSoft' | 'rollSoft'
   | 'turnChance' | 'turnMinDeg' | 'turnMaxDeg'
   | 'scatter' | 'ghostDrift' | 'holdFade' | 'ghostBlur' | 'exitSeconds' | 'trailInk'
-  | 'paper' | 'ink' | 'accent' | 'followCover' | 'splitLyrics' | 'sizeScale' | 'lyricTint' | 'keywordGlow' | 'fontWeight' | 'glyphMotion' | 'glyphSettleStretch' | 'intensity' | 'followGain' | 'zoomRest' | 'zoomSwell' | 'zoomRelax' | 'panSoft' | 'zoomSoft' | 'rollSoft' | 'turnChance' | 'turnMinDeg' | 'turnMaxDeg' | 'scatter' | 'ghostDrift' | 'holdFade' | 'ghostBlur' | 'exitSeconds' | 'trailInk' | 'trailChance' | 'bracketChance' | 'bracketCrossChance' | 'mouldChance' | 'fieldChance' | 'fieldStrength' | 'fieldSpeed' | 'fieldLength' | 'shakeChance' | 'shakePx' | 'shakeElastic' | 'shakeX' | 'shakeY' | 'shakeDepth' | 'shakeZ' | 'shakeDamping' | 'shakeSpeedDamp' | 'shakeSpeedFrom' | 'shakeRollDeg' | 'shakeAttack' | 'shakeSwing' | 'shakeAt' | 'sealChance' | 'breakChance' | 'underlineChance' | 'arcChance' | 'silhouetteChance' | 'creaseChance' | 'specks' | 'maskChance' | 'gridParallax' | 'gridLens' | 'waveGain' | 'decorAlpha' | 'stagger' | 'showBracket' | 'showSeal' | 'showField' | 'showProgressArc' | 'showMould' | 'showBreak' | 'showArc' | 'showTrail' | 'showHud' | 'rackFocus' | 'dollySplit' | 'handheld' | 'panStreak' | 'settle' | 'lensDistortion' | 'rgbShift' | 'grain' | 'contrast' | 'vignette' | 'showMask' | 'showGrid' | 'showUnderline' | 'showSilhouette' | 'showCrease' | 'showWave' | 'showDebris' | 'showAmbient' | 'ambientRate' | 'dustGain' | 'splashGain' | 'shardGain'
+  | 'paper' | 'ink' | 'accent' | 'followCover' | 'splitLyrics' | 'sizeScale' | 'lyricTint' | 'keywordGlow' | 'fontWeight' | 'glyphMotion' | 'glyphFadeSeconds' | 'glyphSettleStretch' | 'intensity' | 'followGain' | 'zoomRest' | 'zoomSwell' | 'zoomRelax' | 'panSoft' | 'zoomSoft' | 'rollSoft' | 'turnChance' | 'turnMinDeg' | 'turnMaxDeg' | 'scatter' | 'ghostDrift' | 'holdFade' | 'ghostBlur' | 'exitSeconds' | 'trailInk' | 'trailChance' | 'bracketChance' | 'bracketCrossChance' | 'mouldChance' | 'fieldChance' | 'fieldStrength' | 'fieldSpeed' | 'fieldLength' | 'shakeChance' | 'shakePx' | 'shakeElastic' | 'shakeX' | 'shakeY' | 'shakeDepth' | 'shakeZ' | 'shakeDamping' | 'shakeSpeedDamp' | 'shakeSpeedFrom' | 'shakeRollDeg' | 'shakeAttack' | 'shakeSwing' | 'shakeAt' | 'sealChance' | 'breakChance' | 'underlineChance' | 'arcChance' | 'silhouetteChance' | 'creaseChance' | 'specks' | 'maskChance' | 'gridParallax' | 'gridLens' | 'waveGain' | 'decorAlpha' | 'stagger' | 'showBracket' | 'showSeal' | 'showField' | 'showProgressArc' | 'showMould' | 'showBreak' | 'showArc' | 'showTrail' | 'showHud' | 'rackFocus' | 'dollySplit' | 'handheld' | 'panStreak' | 'settle' | 'lensDistortion' | 'rgbShift' | 'grain' | 'contrast' | 'vignette' | 'showMask' | 'showGrid' | 'showUnderline' | 'showSilhouette' | 'showCrease' | 'showWave' | 'showDebris' | 'showAmbient' | 'ambientRate' | 'dustGain' | 'splashGain' | 'shardGain'
   | 'windowLightAlpha' | 'windowLightSpeed' | 'windowLightBands' | 'lightPoolAlpha' | 'lightDust' | 'dustAlpha' | 'airWarp' | 'paperWarmth' | 'settleChance' | 'fiberTex' | 'weatherDepth' | 'weatherPeriod' | 'edgeDispersion' | 'dustOcclude' | 'settleWet' | 'moteStreak' | 'foliage' | 'litGrain' | 'eddy' | 'frameEdge' | 'wallTex' | 'skyLight' | 'seam' | 'lightTrail' | 'secondLight' | 'flashChance' | 'colorDrift' | 'cornerCurl' | 'glassReflect' | 'sill' | 'foregroundGain' | 'lineBreath' | 'lineDip' | 'restCalm' | 'filmScratch' | 'bystander' | 'rainGlass' | 'frameWeave' | 'leafFall' | 'sillScratch' | 'showThrough' | 'cockling' | 'moth' | 'caustics' | 'clearMoment' | 'deckle' | 'edgeBind' | 'aging' | 'rainOutside' | 'cup' | 'flare' | 'lineRing' | 'beam' | 'beamDust' | 'beamSplit' | 'cupWater' | 'inkStain' | 'steam' | 'keyLight' | 'lensBreath' | 'tapedNote' | 'paperEdge' | 'leafShadow' | 'singShake' | 'foreBokeh';
 
 /** [key, label, min, max, step, category, hint] */
@@ -495,6 +493,7 @@ export const OVERLAP_RANGES: [OverlapRangeKey, string, number, number, number, s
   ['keywordGlow', '重点词辉光', 0, 1.5, 0.05, '文字', '重点词唱到时逐渐亮起的光晕，0 关闭'],
   ['sizeScale', '字号倍率', 0.6, 2, 0.02, '文字', '整句字号相对画面的大小'],
   ['fontWeight', '字重', 300, 900, 100, '文字', '笔画粗细'],
+  ['glyphFadeSeconds', '逐字渐显', 0, 0.8, 0.02, '文字', '每个字从透明到清晰的时长（秒）。快唱时自动缩短，设为 0 立即显示。'],
   ['glyphMotion', '逐字动态', 0, 1.5, 0.02, '文字', '每个字入场时的位移与拉伸'],
   ['glyphSettleStretch', '落定拉伸', 0, 1.5, 0.02, '文字', '唱到之后回弹的余量'],
   ['intensity', '运镜强度', 0, 2, 0.02, '运镜', '分镜自身漂移的总强度，0 时画面完全静止'],
@@ -623,7 +622,7 @@ export const OVERLAP_RANGES: [OverlapRangeKey, string, number, number, number, s
   ['handheld', '手持呼吸', 0, 2, 0.05, '镜头', '静止时极轻的位移与倾斜，长间奏不像死图'],
   ['panStreak', '速度拖影', 0, 1.6, 0.05, '镜头', '横移快时画面边缘出现极淡的墨线'],
   ['settle', '落定回弹', 0, 2, 0.05, '镜头', '镜头到位时缩放多冲一点再回正'],
-  ['lensDistortion', '镜头畸变', 0, 2, 0.05, '印刷与画质', '和拼合同一套镜头畸变：中心不动，边缘像透过广角玻璃'],
+  ['lensDistortion', '镜头畸变', -2, 2, 0.05, '印刷与画质', '向左凸出，向右凹入，居中关闭畸变。'],
   ['rgbShift', '色版偏移', 0, 1, 0.05, '印刷与画质', '和拼合同一套印刷色版偏移：红蓝分开一点点，像套印没对准'],
   ['grain', '纸面颗粒', 0, 1, 0.05, '印刷与画质', '纸纤维的细颗粒，0 关闭'],
   ['contrast', '对比度', 0, 1, 0.05, '印刷与画质', '整场的明暗对比'],
@@ -781,7 +780,8 @@ function fxSnapshot(owner: 'flow' | 'wenflash'): OverlapSettings {
 }
 
 /** 面板读取这一档自己的那份参数；返回副本，面板改草稿不会动到正在播的舞台。 */
-export function fxSnapshotSettings(owner: 'flow' | 'wenflash'): OverlapSettings {
+export function fxSnapshotSettings(owner: 'flow' | 'wenflash', reload=false): OverlapSettings {
+  if(reload) delete fxSnapshots[owner];
   return { ...fxSnapshot(owner) };
 }
 
@@ -860,36 +860,14 @@ export function overlapCameraZoomSpeed(t: number): number {
   return Math.max(0.25, Math.min(2.5, Math.pow(cameraCurveSpeed(overlapFx().cameraZoomCurve, t), 1.6)));
 }
 
-/** FlowSettings view of the same settings, with the overlap-only numbers folded in. */
-export function overlapStyleOf(settings: OverlapSettings): FlowSettings & { overlap: OverlapSettings } {
+/** Snapshot shared by the independent player and panel preview. */
+export function overlapStyleOf(settings: OverlapSettings) {
   return {
-    ...FLOW_DEFAULTS,
-    background: settings.followCover ? 'cover' : 'custom',
-    text: settings.followCover ? 'cover' : 'custom',
-    paper: settings.paper,
-    ink: settings.ink,
-    accent: settings.accent,
-    wholeLineLyrics: !settings.splitLyrics,
-    enableTransitions: false,
-    motion: 'horizontal',
-    horizontalDirection: 'right',
-    showBlocks: false,
-    showDecor: false,
-    showCornerMarks: false,
-    fontWeight: settings.fontWeight,
-    sizeScale: settings.sizeScale,
-    intensity: settings.intensity,
-    glyphMotion: settings.glyphMotion,
-    glyphSettleStretch: settings.glyphSettleStretch,
-    mgPlayback: 'overlay',
-    mgMix: 0,
-    // The print pass is the flow stage's own chain (sonnet post-process), so 重合 inherits the
-    // same grain, plate offset, lens bend and vignette instead of carrying a second shader.
+    overlap: settings,
     postProcessLensDistortion: settings.lensDistortion,
     postProcessRgbShift: settings.rgbShift,
     postProcessGrain: settings.grain,
     postProcessContrast: settings.contrast,
     postProcessVignette: settings.vignette,
-    overlap: settings,
   };
 }

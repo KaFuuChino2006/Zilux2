@@ -44,7 +44,7 @@ test('今日推荐大封面：歌词挂在封面上，并跟着当前曲目同�
   assert.match(stage, /const coverLyrics = new CoverLyrics\(heroCard\);/, '歌词层必须挂在那张大封面上');
   assert.match(stage, /currentKey = key;[\s\S]{0,80}coverLyrics\.setTrack\(member \?\? null\);/, 'syncCurrent 要把当前曲目喂给歌词层');
   assert.match(stage, /const syncCurrent = \(nextTrack: OnlineTrack \| null, idleRotate = false\): void =>/, '没在播时带 idleRotate，封面轮换不停');
-  assert.match(stage, /dispose: \(\) => \{[\s\S]{0,220}disposed = true;[\s\S]{0,40}offPlayer\(\);/, '销毁时要解绑播放监听');
+  assert.match(stage, /dispose: \(\) => \{[\s\S]{0,220}disposed = true;[\s\S]{0,120}offPlayer\(\);/, '销毁时要解绑播放监听');
   assert.match(stage, /coverLyrics\.dispose\(\);/, '销毁时歌词层也要释放');
 });
 

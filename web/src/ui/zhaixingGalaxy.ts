@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { galaxyCamera } from './zhaixingCamera';
 import type { CoverColors } from './coverColors';
 import { createStellarLyrics } from './zhaixingVerse';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 import { spectra, type GalaxySettings } from './zhaixingSettings';
 
 // 取色服务给出 sRGB 色板。保留封面的色相，限制发光面的亮度，避免暗封面压黑或亮封面过曝。

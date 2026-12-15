@@ -1,4 +1,4 @@
-import type { TemperaCompositionContext } from './lumiere-folia/components/visualizer/tempera/temperaCompositionContext';
+import type { Artwork } from './collage/artwork';
 import type { FlowMgOptions } from './flowMg';
 
 export const FLOW_GEOMETRY_START=112;
@@ -11,14 +11,14 @@ export const FLOW_GEOMETRY_NAMES=[
 ] as const;
 
 /** Solid, bounded polygon assemblies. Every face inherits the shared camera and timeline. */
-export function drawFlowGeometry(ctx:TemperaCompositionContext,opts:FlowMgOptions):void {
+export function drawFlowGeometry(ctx:Artwork,opts:FlowMgOptions):void {
  const {width:w,height:h,pixi,palette:p}=ctx,u=Math.min(w,h);
  const group=ctx.createGroup(0,w/2,h/2);group.scale.set(opts.scale);
  const colors=[p.blockA,p.blockB,p.blockC,p.accent];
  const n=Math.max(4,Math.min(12,Math.round(8*opts.density)));
  const add=(draw:(g:import('pixi.js').Graphics)=>void,i:number)=>{
   const g=new pixi.Graphics();draw(g);g.fill({color:colors[((i%4)+4)%4],alpha:opts.opacity});
-  ctx.add(g,{delay:(i%12)/20*opts.stagger,span:.5,enterDX:Math.cos(ctx.flowAngle)*u*.07,enterDY:Math.sin(ctx.flowAngle)*u*.07,drift:i%5===0,grow:i%4===0},group);
+  ctx.add(g,{delay:(i%12)/20*opts.stagger,span:.72,enterDX:Math.cos(ctx.flowAngle)*u*.07,enterDY:Math.sin(ctx.flowAngle)*u*.07,drift:i%5===0,grow:i%4===0},group);
  };
  const face=(points:number[],i:number)=>add(g=>g.poly(points,true),i);
  const polygon=(x:number,y:number,r:number,sides:number,angle:number,i:number)=>face(Array.from({length:sides},(_,k)=>[x+Math.cos(angle+k/sides*Math.PI*2)*r,y+Math.sin(angle+k/sides*Math.PI*2)*r]).flat(),i);

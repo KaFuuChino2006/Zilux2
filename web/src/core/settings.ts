@@ -4,8 +4,27 @@
  */
 import { host, hostAvailable, type HostMessage, type UpdateMode } from './bridge';
 import type { StreamQuality } from '../online/types';
+import {
+  DEFAULT_DAY_START_TIME,
+  DEFAULT_NIGHT_START_TIME,
+  formatClockMinutes,
+  normalizeColorSchedule,
+  parseClockMinutes,
+} from './colorSchedule';
 
 export type Theme = 'frost';
+/** 界面明暗模式：system 跟随 Windows，schedule 按本地时间，sun 按所在地日出日落，light / dark 为手动指定。 */
+export type ColorMode = 'system' | 'light' | 'dark' | 'schedule' | 'sun';
+export const COLOR_MODES: readonly ColorMode[] = ['system', 'light', 'dark', 'schedule', 'sun'];
+export const COLOR_MODE_LABELS: ReadonlyArray<readonly [ColorMode, string]> = [
+  ['system', '跟随系统'],
+  ['light', '浅色'],
+  ['dark', '深色'],
+  ['schedule', '自动定时'],
+  ['sun', '跟随日出日落'],
+];
+/** 「跟随日出日落」的位置来源：auto=按公网出口 IP 粗定位；manual=用户从城市搜索结果中选定。 */
+export type SunLocationSource = 'auto' | 'manual';
 export const STREAM_QUALITIES = ['standard', 'high', 'lossless'] as const;
 export type LyricsSize = 'small' | 'medium' | 'large';
 /** 迷你播放器尺寸预设：compact=360×100、standard=420×120、wide=520×150。 */
@@ -142,6 +161,24 @@ export interface ShortcutsSettings {
   appOutput: string;
   /** Windows 默认播放设备轮换（系统级，不影响本软件通道）。 */
   systemOutput: string;
+}
+
+/** 桌面音乐/音频胶囊（宿主 Acrylic OSD）。 */
+export interface OsdSettings {
+  /** 总开关：关闭后不再弹出胶囊，也不再接管系统音量键。 */
+  enabled: boolean;
+  /** 歌曲胶囊悬停后展开上一首/播放暂停/下一首/进度控制。 */
+  hoverControls: boolean;
+  /** 歌曲胶囊显示当前歌词而非只在展开后显示。 */
+  showLyrics: boolean;
+  /** 歌曲胶囊显示系统输出频谱；WASAPI 不可用时宿主自动隐藏。 */
+  showSpectrum: boolean;
+  /** 接管系统音量/静音键并显示 Zilux2 的系统主音量 HUD；关闭后使用 Windows 原生反馈。 */
+  systemVolumeKeys: boolean;
+  /** 检测到全屏应用时暂时隐藏胶囊（不改变音量和播放）。 */
+  avoidFullscreen: boolean;
+  /** 普通歌曲/过渡提示自动收起前保持可见的毫秒数（1500..6000）。 */
+  holdMs: number;
 }
 
 /** 四条可配置的全局快捷键（顺序即设置页展示顺序）。 */
@@ -377,6 +414,23 @@ export interface Settings {
   };
   appearance: {
     theme: Theme;
+    /** 明暗外观：默认跟随 Windows；与只作历史兼容的 theme（frost）互不影响。 */
+    colorMode: ColorMode;
+    /** 自动定时模式：本地时间，从该时刻起使用浅色（HH:mm）。 */
+    dayStartTime: string;
+    /** 自动定时模式：本地时间，从该时刻起使用深色（HH:mm）。 */
+    nightStartTime: string;
+    /** 跟随日出日落：按所在位置换算到本机时区的日出时刻（HH:mm）；空串=尚未取得。 */
+    sunriseTime: string;
+    /** 跟随日出日落：按所在位置换算到本机时区的日落时刻（HH:mm）；空串=尚未取得。 */
+    sunsetTime: string;
+    /** 日出日落所用的地点显示名；自动定位成功或手动搜索选定后写入。 */
+    sunLocation: string;
+    sunLocationSource: SunLocationSource;
+    sunLatitude: number | null;
+    sunLongitude: number | null;
+    /** 最近一次成功取得日出日落预报的时间（ISO 8601，UTC）。 */
+    sunUpdatedAt: string;
     reduceMotion: boolean;
     glow: boolean;
     lyricsSize: LyricsSize;
@@ -429,6 +483,7 @@ export interface Settings {
     appOutputDeviceId: string;
   };
   shortcuts: ShortcutsSettings;
+  osd: OsdSettings;
   downloads: {
     /** 下载目录；空字符串表示 Windows「音乐」目录。 */
     directory: string;
@@ -458,6 +513,7 @@ export type SettingsPatch = {
   appearance?: Partial<Settings['appearance']>;
   playback?: Partial<Settings['playback']>;
   shortcuts?: Partial<Settings['shortcuts']>;
+  osd?: Partial<Settings['osd']>;
   downloads?: Partial<Settings['downloads']>;
   updates?: Partial<Settings['updates']>;
 };
@@ -467,6 +523,16 @@ export const DEFAULT_SETTINGS: Settings = {
   general: { splash: true, splashTitle: 'ZILUX2', splashSubtitle: 'Welcome', startMaximized: false, autoLaunch: false, autoStartHidden: true, watchLocalFolder: true, mediaSession: true, desktopLyrics: false, desktopLyricsLocked: false, desktopLyricsFontSize: 40, desktopLyricsWeight: 'normal', desktopLyricsBackdropOpacity: 40, desktopLyricsTopmost: true, desktopLyricsStyle: 'classic', desktopLyricsFanLines: 9, desktopLyricsFanWidth: 240, backgroundLyrics: false, backgroundLyricsScreens: [], systemOutputRotation: [], uiTemplate: 'standard', closeAction: 'tray' },
   appearance: {
     theme: 'frost',
+    colorMode: 'system',
+    dayStartTime: DEFAULT_DAY_START_TIME,
+    nightStartTime: DEFAULT_NIGHT_START_TIME,
+    sunriseTime: '',
+    sunsetTime: '',
+    sunLocation: '',
+    sunLocationSource: 'auto',
+    sunLatitude: null,
+    sunLongitude: null,
+    sunUpdatedAt: '',
     reduceMotion: false,
     glow: true,
     lyricsSize: 'medium',
@@ -498,6 +564,7 @@ export const DEFAULT_SETTINGS: Settings = {
     appOutputDeviceId: '',
   },
   shortcuts: { ...SHORTCUT_DEFAULTS },
+  osd: { enabled: true, hoverControls: true, showLyrics: true, showSpectrum: true, systemVolumeKeys: true, avoidFullscreen: true, holdMs: 2800 },
   downloads: { directory: '', quality: 'high', maxConcurrent: 2, fileNameTemplate: '{artist} - {title}', openFolderWhenDone: false },
   updates: { autoCheck: true, mode: 'auto', repo: '', directConnection: false },
 };
@@ -637,6 +704,48 @@ function asShortcuts(value: Record<string, unknown>): ShortcutsSettings {
   };
 }
 
+/** 日出日落缓存独立于手动定时：缓存不完整时保留空串，由主题模块回退默认时段并在界面明示。 */
+function normalizeSunAppearance(appearance: Record<string, unknown>): Pick<
+  Settings['appearance'],
+  'sunriseTime' | 'sunsetTime' | 'sunLocation' | 'sunLocationSource' | 'sunLatitude' | 'sunLongitude' | 'sunUpdatedAt'
+> {
+  const clock = (value: unknown): string => {
+    const minutes = parseClockMinutes(value);
+    return minutes === null ? '' : formatClockMinutes(minutes);
+  };
+  let sunriseTime = clock(appearance.sunriseTime);
+  let sunsetTime = clock(appearance.sunsetTime);
+  // 一次成功预报必须成对；单边或相同的时刻视为无效缓存，避免把半份数据当成真实日出日落。
+  if (!sunriseTime || !sunsetTime || sunriseTime === sunsetTime) {
+    sunriseTime = '';
+    sunsetTime = '';
+  }
+  const coordinate = (value: unknown, limit: number): number | null => (
+    typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit
+      ? Math.round(value * 10000) / 10000
+      : null
+  );
+  const sunLocation = typeof appearance.sunLocation === 'string'
+    ? appearance.sunLocation.trim().slice(0, 80)
+    : '';
+  const sunLocationSource = asEnum(appearance.sunLocationSource, ['auto', 'manual'] as const, 'auto');
+  let sunUpdatedAt = '';
+  if (typeof appearance.sunUpdatedAt === 'string' && appearance.sunUpdatedAt.trim()) {
+    const parsed = Date.parse(appearance.sunUpdatedAt);
+    if (Number.isFinite(parsed)) sunUpdatedAt = new Date(parsed).toISOString();
+  }
+  if (!sunriseTime) sunUpdatedAt = '';
+  return {
+    sunriseTime,
+    sunsetTime,
+    sunLocation,
+    sunLocationSource,
+    sunLatitude: sunLocationSource === 'manual' ? coordinate(appearance.sunLatitude, 90) : null,
+    sunLongitude: sunLocationSource === 'manual' ? coordinate(appearance.sunLongitude, 180) : null,
+    sunUpdatedAt,
+  };
+}
+
 /** 深度合并 + 白名单校验：未知字段忽略，非法值回落默认值。 */
 export function normalizeSettings(raw: unknown): Settings {
   const root = asObject(raw);
@@ -644,6 +753,7 @@ export function normalizeSettings(raw: unknown): Settings {
   const appearance = asObject(root.appearance);
   const playback = asObject(root.playback);
   const shortcuts = asObject(root.shortcuts);
+  const osd = asObject(root.osd);
   const downloads = asObject(root.downloads);
   const updates = asObject(root.updates);
 
@@ -679,6 +789,9 @@ export function normalizeSettings(raw: unknown): Settings {
     },
     appearance: {
       theme: asEnum(appearance.theme, THEMES, DEFAULT_SETTINGS.appearance.theme),
+      colorMode: asEnum(appearance.colorMode, COLOR_MODES, DEFAULT_SETTINGS.appearance.colorMode),
+      ...normalizeColorSchedule(appearance.dayStartTime, appearance.nightStartTime),
+      ...normalizeSunAppearance(appearance),
       reduceMotion: asBool(appearance.reduceMotion, DEFAULT_SETTINGS.appearance.reduceMotion),
       glow: asBool(appearance.glow, DEFAULT_SETTINGS.appearance.glow),
       lyricsSize: asEnum(appearance.lyricsSize, LYRICS_SIZES, DEFAULT_SETTINGS.appearance.lyricsSize),
@@ -719,6 +832,15 @@ export function normalizeSettings(raw: unknown): Settings {
           : DEFAULT_SETTINGS.playback.appOutputDeviceId,
     },
     shortcuts: asShortcuts(shortcuts),
+    osd: {
+      enabled: asBool(osd.enabled, DEFAULT_SETTINGS.osd.enabled),
+      hoverControls: asBool(osd.hoverControls, DEFAULT_SETTINGS.osd.hoverControls),
+      showLyrics: asBool(osd.showLyrics, DEFAULT_SETTINGS.osd.showLyrics),
+      showSpectrum: asBool(osd.showSpectrum, DEFAULT_SETTINGS.osd.showSpectrum),
+      systemVolumeKeys: asBool(osd.systemVolumeKeys, DEFAULT_SETTINGS.osd.systemVolumeKeys),
+      avoidFullscreen: asBool(osd.avoidFullscreen, DEFAULT_SETTINGS.osd.avoidFullscreen),
+      holdMs: asClampedInt(osd.holdMs, 1500, 6000, DEFAULT_SETTINGS.osd.holdMs),
+    },
     downloads: {
       directory: typeof downloads.directory === 'string' ? downloads.directory.trim() : '',
       quality: asEnum(downloads.quality, STREAM_QUALITIES, DEFAULT_SETTINGS.downloads.quality),
@@ -865,6 +987,7 @@ function mergePatch(base: Settings, patch: SettingsPatch): Settings {
     general: { ...base.general, ...patch.general },
     appearance: { ...base.appearance, ...patch.appearance },
     playback: { ...base.playback, ...patch.playback },
+    osd: { ...base.osd, ...patch.osd },
     shortcuts: { ...base.shortcuts, ...patch.shortcuts },
     downloads: { ...base.downloads, ...patch.downloads },
     updates: { ...base.updates, ...patch.updates },
@@ -920,4 +1043,3 @@ export function resetSettings(): Settings {
   }
   return next;
 }
-

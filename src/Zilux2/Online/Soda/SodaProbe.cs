@@ -460,10 +460,18 @@ internal static class SodaProbe
         try
         {
             SodaSession.Apply(new[] { new KeyValuePair<string, string>("sessionid", marker) });
-            var written = File.Exists(path) && File.ReadAllText(path).Contains(marker, StringComparison.Ordinal);
+            var raw = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+            var encrypted = raw.Contains("\"dpapi\"", StringComparison.Ordinal) &&
+                !raw.Contains(marker, StringComparison.Ordinal) &&
+                !raw.Contains("sessionid", StringComparison.Ordinal);
+
+            // 加密写盘后再从磁盘读回，确认 DPAPI 往返能还原出同一份 cookie。
+            SodaSession.Reload();
+            var restored = string.Equals(SodaSession.Get("sessionid"), marker, StringComparison.Ordinal);
             SodaSession.Clear();
             var cleared = !File.Exists(path) && !SodaSession.IsLoggedIn;
-            check("session.persist", written && cleared, $"written={written} cleared={cleared}");
+            check("session.persist", encrypted && restored && cleared,
+                $"encrypted={encrypted} restored={restored} cleared={cleared}");
         }
         finally
         {

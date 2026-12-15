@@ -1029,6 +1029,7 @@ to{opacity:1;transform:none}
   width:100%;aspect-ratio:1 / 1;object-fit:cover;border-radius:12px;background:var(--surface-hover);
   transition: width var(--motion-fast) cubic-bezier(.22,1.28,.36,1),border-radius var(--motion-fast) var(--ease),transform var(--motion-base) var(--ease-pop);
 }
+.quick-now .quick-cover[hidden]{display:none}
 .quick-now .quick-now-meta{display:flex;align-items:center;gap:10px;justify-content:space-between;min-width:0}
 .quick-now .quick-track{min-width:0}
 .quick-now .quick-track-title{transition: font-size var(--motion-fast) var(--ease)}
@@ -3880,29 +3881,13 @@ body,
   filter: blur(90px) saturate(1.05) brightness(0.38);
 }
 
-/* 绘光画字模式：歌词大字改由 folia 的 canvas 绘制，DOM 歌词与封面栏让位，画面独占全屏。
-   注意要等 canvas 真正 ready 再藏 DOM 歌词（:has 守卫），否则运行时创建那几百毫秒会露出一页灰。 */
-.lyrics-view.is-lumiere-text:has(.lyrics-stage.is-on.is-ready.is-content.is-painted) .lyrics-frame {
+/* 选中效果后由它独占画面。切换、换歌和重建画布时都不显示底下的双栏歌词。 */
+.lyrics-view.is-lumiere-text .lyrics-frame {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transform: scale(0.985);
-  transition: opacity var(--motion-slow) var(--ease), transform var(--motion-slow) var(--ease);
-}
-
-/* 画布出像、淡出结束之后，DOM 歌词整棵彻底退出渲染：
-   77 行 lyric-line、400+ 个逐字 span 的样式重算/动画/绘制都停掉，
-   房间档的帧率从十几帧回到满帧。由 lyrics.ts 的 is-covered 类控制（延迟 0.52s，避开淡出）。 */
-.lyrics-view.is-covered .lyrics-frame {
   content-visibility: hidden;
-}
-
-/* 舞台起不来（WebGL 失败等）时别把歌词藏没 */
-.lyrics-view.is-lumiere-text:has(.lyrics-stage.is-failed) .lyrics-frame,
-.lyrics-view.is-lumiere-text:has(.lyrics-stage.is-failed) .lyrics-bg,
-.lyrics-view.is-lumiere-text:has(.lyrics-stage.is-failed) .lyrics-scrim {
-  opacity: 1;
-  pointer-events: auto;
-  transform: none;
+  transition: none;
 }
 
 .lyrics-stage.is-failed {
@@ -4373,13 +4358,6 @@ body,
   }
 }
 
-.textbeta-preview-canvas {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-}
 
 /* BETA 的曲线卡片：固定正方形画布，读数单独一行，SVG 不会撑破卡片压到下一段。 */
 .ts-bcurve-row {
@@ -4631,720 +4609,6 @@ body,
   outline-offset: -2px;
 }
 
-.textbeta-sheet .ts-preview-stage {
-  min-height: 150px;
-  background: #f7f3ea;
-}
-
-/*
- * 「动画」工作台：铺满整窗。
- * 左=分区导航；中间上=预览、下=曲线与弹性；右侧=挑动效与参数。
- * 三块各自滚动，整页不滚。
- */
-.anim-shell {
-  position: fixed;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  /*
-   * 这个工作台是纸面浅色：在壳内把 app 的深色变量整体换掉，
-   * 子组件（ts-* 那一套）都靠变量取色，改这一处就够，不用逐个反色。
-   */
-  --bg: #f7f3ea;
-  --bg-soft: #fffdf8;
-  --panel: #fffdf8;
-  --panel-solid: #fffdf8;
-  --line: rgba(40, 31, 21, .13);
-  --line-strong: rgba(40, 31, 21, .24);
-  --text: #241f19;
-  --text-soft: #4b433a;
-  --muted: #6f665b;
-  --overlay-rgb: 40 31 21;
-  --ink-rgb: 255 255 255;
-  --accent: #b8566f;
-  --accent-strong: #9c3f57;
-  background:
-    radial-gradient(120% 90% at 88% -10%, rgba(40, 31, 21, .045), transparent 60%),
-    #f7f3ea;
-  color: var(--text);
-  animation: animShellIn 220ms var(--ease, cubic-bezier(.22, 1, .36, 1));
-}
-
-@keyframes animShellIn {
-  from { opacity: 0; transform: scale(.992); }
-  to { opacity: 1; transform: none; }
-}
-
-.anim-top {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 16px 22px 14px;
-  border-bottom: 1px solid var(--line);
-}
-
-.anim-head-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-
-.anim-title { font-size: 17px; font-weight: 700; letter-spacing: .04em; }
-
-.anim-sub {
-  font-size: 11.5px;
-  letter-spacing: .04em;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.anim-top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-.anim-top-actions .ts-btn:disabled { opacity: 0.4; cursor: default; }
-/* 撤回 / 重做是「常用但次要」的动作：比「恢复默认」轻一点，不抢「完成」的视线。 */
-.anim-top-actions .anim-undo,
-.anim-top-actions .anim-redo { min-height: 28px; padding: 0 12px; font-size: 12px; }
-
-.anim-main {
-  display: grid;
-  grid-template-columns: 148px minmax(0, 1.5fr) minmax(300px, .72fr);
-  min-height: 0;
-  flex: 1 1 auto;
-}
-
-.anim-rail {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 14px 10px;
-  border-right: 1px solid var(--line);
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.anim-rail-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  font: inherit;
-  font-size: 13px;
-  letter-spacing: .04em;
-  padding: 9px 12px;
-  border-radius: 10px;
-  cursor: pointer;
-  opacity: .68;
-  transition: background .16s ease, opacity .16s ease;
-}
-
-.anim-rail-btn:hover { opacity: 1; background: rgba(40, 31, 21, .06); }
-
-.anim-rail-btn.is-on {
-  opacity: 1;
-  background: rgba(40, 31, 21, .1);
-  box-shadow: inset 0 0 0 1px rgba(40, 31, 21, .05);
-}
-
-/* 中栏：上预览、下曲线。预览固定占比，曲线自己滚，画面永远在左上不动。 */
-.anim-left {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-  border-right: 1px solid var(--line);
-}
-
-.anim-preview {
-  flex: 0 0 46%;
-  min-height: 0;
-  display: flex;
-  border-bottom: 1px solid var(--line);
-}
-
-.anim-preview > .ts-preview-col { flex: 1 1 auto; }
-
-.anim-curves {
-  flex: 1 1 56%;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 16px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  scrollbar-width: thin;
-}
-
-.anim-curves .ts-bcurve-row.is-single { grid-template-columns: minmax(0, 1fr); }
-
-/*
- * 曲线区「平展」：不套卡片、不留深底，图直接铺满这一栏的宽度，
- * 高度固定为 190px，横向宽图比方块更好拖点；弹簧参数摊成两列。
- */
-/* 入场 / 出场两张曲线并排常驻，各占一半，不用切页面。 */
-.anim-curves.is-timeline .anim-curve-pair { display: none; }
-/* 时间轴常驻，曲线是切出来的一面：切换条贴在时间轴上方。 */
-.anim-stage-tabs {
-  align-self: flex-start;
-  margin: 0 0 8px 0;
-  padding: 2px;
-}
-.anim-stage-tabs .ts-seg-btn { min-height: 24px; padding: 2px 14px; font-size: 11px; }
-/*
- * 时间轴：AE 那种「一行一个字、条子拖动改时间」的表。
- * 用 SVG 画，宽度吃满左栏，高度按字数长；播放头是单独一条线，每帧只改 x。
- */
-.anim-timeline { display: none; padding: 4px 12px 10px; }
-.anim-timeline.is-on { display: block; }
-.anim-timeline.is-panning,
-.anim-timeline.is-panning * { cursor: grabbing !important; }
-.anim-tl-svg { width: 100%; height: auto; display: block; }
-.anim-tl-grid { stroke: rgba(40, 31, 21, 0.09); stroke-width: 1; }
-.anim-tl-axis { stroke: rgba(40, 31, 21, 0.2); stroke-width: 1; }
-.anim-tl-sep { stroke: rgba(40, 31, 21, 0.07); stroke-width: 1; }
-.anim-tl-row { fill: transparent; }
-.anim-tl-row.is-on { fill: rgba(40, 31, 21, 0.05); }
-.anim-tl-bar { fill: #b8566f; opacity: 0.82; }
-.anim-tl-bar.is-on { fill: #9c3f57; opacity: 1; }
-.anim-tl-bar.is-drag { opacity: 0.6; }
-.anim-tl-exit-bar { fill: rgba(40, 31, 21, 0.28); }
-.anim-tl-handle { fill: transparent; }
-.anim-tl-key { fill: #fffdf8; stroke: #b8566f; stroke-width: 1.5; }
-.anim-tl-key.is-out { fill: #b8566f; }
-.anim-tl-playhead { stroke: #241f19; stroke-width: 1.5; opacity: 0.55; }
-
-/*
- * 整首逐句时间轴：一行一句，块按时间百分比铺在行里，
- * 所以它是一层纯 HTML + 百分比定位，滚动与缩放都交给浏览器。
- */
-/* 时间轴顶部那条：左边是跟随播放的开关，右边是键盘提示。 */
-.anim-tl-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 1px 0 6px;
-}
-.anim-tl-follow {
-  appearance: none;
-  border: 1px solid rgba(40, 31, 21, 0.18);
-  border-radius: 999px;
-  background: transparent;
-  padding: 3px 11px;
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  color: #6f665b;
-  cursor: pointer;
-  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
-}
-.anim-tl-follow:hover { background: rgba(40, 31, 21, 0.06); }
-.anim-tl-follow.is-on {
-  border-color: rgba(184, 86, 111, 0.45);
-  background: rgba(184, 86, 111, 0.12);
-  color: #9c3f57;
-}
-.anim-tl-toolbar-hint {
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  color: #9a9083;
-  white-space: nowrap;
-}
-/* 时间轴的左列是固定的图层名，右列才是时间——像 AE 那样切开。 */
-.anim-tl-ruler {
-  display: flex;
-  height: 20px;
-  margin: 0;
-  border-bottom: 1px solid rgba(40, 31, 21, 0.09);
-}
-.anim-tl-ruler-name {
-  flex: 0 0 136px;
-  width: 136px;
-  padding-left: 6px;
-  font-size: 9px;
-  line-height: 19px;
-  letter-spacing: 0.08em;
-  color: #8a8175;
-}
-.anim-tl-ruler-track { position: relative; flex: 1 1 auto; min-width: 0; }
-.anim-tl-tick {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: rgba(40, 31, 21, 0.12);
-}
-.anim-tl-tick > span {
-  position: absolute;
-  top: -1px;
-  left: 3px;
-  font-size: 9px;
-  letter-spacing: 0.04em;
-  color: #8a8175;
-  white-space: nowrap;
-}
-/* 时间轴不显示滚动条：滚轮/中键拖就够了，条子只会挡住关键帧。 */
-.anim-tl-scroll {
-  max-height: 260px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  position: relative;
-}
-.anim-tl-scroll::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-  display: none;
-}
-.anim-tl-rows { position: relative; }
-.anim-tl-line {
-  display: flex;
-  align-items: stretch;
-  height: 22px;
-  border-bottom: 1px solid rgba(40, 31, 21, 0.055);
-  cursor: pointer;
-}
-.anim-tl-line:hover { background: rgba(40, 31, 21, 0.03); }
-.anim-tl-line.is-on { background: rgba(184, 86, 111, 0.1); }
-/* 拆句出来的段：同一原句隔一句换一档底色，配一枚「段 1/3」的小旗。 */
-.anim-tl-line.is-seg.is-seg-a { background: rgba(120, 142, 168, 0.09); }
-.anim-tl-line.is-seg.is-seg-b { background: rgba(150, 128, 96, 0.09); }
-.anim-tl-line.is-seg.is-seg-a.is-on { background: rgba(184, 86, 111, 0.14); }
-.anim-tl-line.is-seg.is-seg-b.is-on { background: rgba(184, 86, 111, 0.14); }
-.anim-tl-seg {
-  flex: 0 0 auto;
-  margin-right: 3px;
-  padding: 0 4px;
-  border-radius: 4px;
-  font-size: 8px;
-  line-height: 13px;
-  letter-spacing: 0.04em;
-  color: #6f665b;
-  background: rgba(40, 31, 21, 0.08);
-}
-.anim-tl-name {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 0 0 136px;
-  width: 136px;
-  padding: 0 6px;
-  font-size: 10px;
-  line-height: 21px;
-  color: #4a423a;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.anim-tl-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 段名双击后原地变成输入框：宽度跟着左列走，别把时间栏挤歪。 */
-.anim-tl-rename {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 17px;
-  border: 1px solid rgba(184, 86, 111, 0.5);
-  border-radius: 4px;
-  background: #fffdf8;
-  padding: 0 4px;
-  font-size: 10px;
-  color: #241f19;
-  outline: none;
-}
-/* 展开箭头：和 AE 的图层三角一样，点它才展开逐字关键帧，点词仍然是选句。 */
-/* 展开箭头：点击区 18×22，肉眼看得见、也好按。 */
-.anim-tl-caret {
-  flex: 0 0 22px;
-  width: 22px;
-  height: 22px;
-  margin-left: -5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  font-size: 16px;
-  line-height: 1;
-  color: #6f665b;
-  cursor: pointer;
-  user-select: none;
-}
-.anim-tl-caret:hover { background: rgba(40, 31, 21, 0.08); color: #241f19; }
-.anim-tl-caret.is-open { color: #9c3f57; }
-.anim-tl-line.is-child { height: 18px; background: rgba(40, 31, 21, 0.018); }
-.anim-tl-name.is-child {
-  font-size: 9px;
-  line-height: 17px;
-  padding-left: 17px;
-  color: #6f665b;
-}
-.anim-tl-line.is-child .anim-tl-cut {
-  position: absolute;
-  top: 50%;
-  width: 3px;
-  height: 13px;
-  margin-top: -6.5px;
-  border-radius: 2px;
-  background: #6f87a8;
-  box-shadow: 0 0 0 2px rgba(111, 135, 168, 0.16);
-  transform: translateX(-50%);
-  cursor: ew-resize;
-  z-index: 3;
-}
-.anim-tl-cut:hover { background: #4f6b90; }
-.anim-tl-k { width: 6px; height: 6px; margin-top: -3px; border-width: 1.25px; }
-.anim-tl-track { position: relative; flex: 1 1 auto; min-width: 0; }
-.anim-tl-ruler-track { cursor: ew-resize; }
-/* 关键帧：入场起止（空心/实心粉），退场起止（深色小一号），条子不画。 */
-.anim-tl-k {
-  position: absolute;
-  top: 50%;
-  width: 7px;
-  height: 7px;
-  margin: -3.5px 0 0 0;
-  border-radius: 1px;
-  background: #fffdf8;
-  border: 1.5px solid #9c3f57;
-  transform: translateX(-50%) rotate(45deg);
-  pointer-events: none;
-}
-.anim-tl-k.is-out { background: #9c3f57; }
-.anim-tl-k.is-exit {
-  width: 6px;
-  height: 6px;
-  margin-top: -3px;
-  border-width: 1.25px;
-  border-color: rgba(40, 31, 21, 0.48);
-}
-.anim-tl-k.is-exit.is-out { background: rgba(40, 31, 21, 0.48); }
-
-/* 能拖的关键帧：放大命中区、横向箭头；拖起来时提亮放大，并给一条竖向参考线。 */
-.anim-tl-k.is-drag {
-  pointer-events: auto;
-  cursor: ew-resize;
-  width: 11px;
-  height: 11px;
-  margin: -5.5px 0 0 0;
-}
-.anim-tl-line.is-child .anim-tl-k.is-drag { width: 10px; height: 10px; margin-top: -5px; }
-.anim-tl-k.is-dragging {
-  transform: translateX(-50%) rotate(45deg) scale(1.35);
-  box-shadow: 0 0 0 3px rgba(184, 86, 111, 0.18);
-  z-index: 4;
-}
-.anim-tl-guide {
-  position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 1px;
-  background: #b8566f;
-  opacity: 0.55;
-  pointer-events: none;
-}
-/* 框选：选中的菱形加一圈亮边；拉框本身是半透明描边，不挡鼠标。 */
-
-.anim-tl-k.is-set { background: #4f7fa8; border-color: #3d6a91; }
-
-.anim-tl-k.is-selected {
-  border-color: #b8566f;
-  background: #f6dbe2;
-  box-shadow: 0 0 0 2.5px rgba(184, 86, 111, 0.28);
-}
-.anim-tl-k.is-out.is-selected { background: #b8566f; }
-.anim-tl-k.is-selected.is-exit { border-color: rgba(40, 31, 21, 0.55); }
-.anim-tl-marquee {
-  position: fixed;
-  z-index: 290;
-  border: 1px solid rgba(184, 86, 111, 0.75);
-  background: rgba(184, 86, 111, 0.12);
-  pointer-events: none;
-}
-
-.anim-tl-tip {
-  position: fixed;
-  z-index: 300;
-  padding: 3px 8px;
-  border-radius: 7px;
-  background: rgba(36, 31, 25, 0.92);
-  color: #f7f3ea;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  white-space: nowrap;
-}
-/* 播放头只盖时间那一栏：左边 136px（图层名宽）让出来。 */
-.anim-tl-playfield {
-  position: absolute;
-  left: 136px;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  pointer-events: none;
-}
-.anim-tl-play {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: #241f19;
-  opacity: 0.5;
-  pointer-events: none;
-}
-
-.anim-curve-pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 22px;
-  min-width: 0;
-}
-
-.anim-curve-col {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.anim-curves .ts-bcurve-row.is-single .ts-bcurve,
-.anim-curves .ts-bcurve {
-  max-width: none;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  gap: 9px;
-  overflow: visible;
-}
-
-.anim-curves .ts-bcurve-canvas {
-  /* 跟 SVG 同一比例（340:208）：画布铺满这一列，曲线图自然变大，且拖点坐标不偏。 */
-  aspect-ratio: 340 / 208;
-  height: auto;
-  border-radius: 0;
-  background: transparent;
-}
-
-.anim-curves .ts-curve-bg { fill: transparent; stroke: none; }
-
-.anim-curves .ts-bcurve-readout { font-size: 11px; }
-
-.anim-curves .ts-bcurve-spring {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 22px;
-  padding-top: 10px;
-  margin-top: 2px;
-}
-
-/* 宽屏把收尾弹性摊成一行四个：曲线一块、弹性一块，各占整条宽度，不再挤成窄列。 */
-@media (min-width: 1240px) {
-  .anim-curves .ts-bcurve-spring { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-
-/* 「收尾弹性 / 曲线后接弹簧」自己占满一行，四根滑杆另起一行，互不挤压。 */
-.anim-curves .ts-bcurve-spring > .ts-row-head:first-child {
-  grid-column: 1 / -1;
-  padding-bottom: 2px;
-  border-bottom: 1px dashed rgba(40, 31, 21, .14);
-}
-
-.anim-curves .ts-bcurve-param { gap: 4px; }
-
-.anim-curves .ts-bcurve-param .ts-label,
-.anim-curves .ts-bcurve-param .ts-value { white-space: nowrap; }
-
-.anim-curves .ts-bcurve-reset {
-  align-self: flex-start;
-  width: auto;
-  padding: 0 14px;
-}
-
-/* 右侧：挑动效 + 参数，独立滚动。 */
-.anim-right {
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 14px 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-  scrollbar-width: thin;
-}
-
-.anim-curves::-webkit-scrollbar,
-.anim-right::-webkit-scrollbar,
-.anim-rail::-webkit-scrollbar { width: 8px; }
-.anim-curves::-webkit-scrollbar-thumb,
-.anim-right::-webkit-scrollbar-thumb,
-.anim-rail::-webkit-scrollbar-thumb { background: rgba(40, 31, 21, .16); border-radius: 999px; }
-
-/* 分区本体不占格子，只做可见性开关。 */
-.anim-section { display: none; }
-.anim-section.is-on { display: flex; flex-direction: column; gap: 12px; }
-
-.anim-shell .ts-preview-stage { min-height: 180px; background: #fffdf8; border-color: rgba(40, 31, 21, .14); }
-
-/*
- * 曲线那一块在工作台里是「平展」的：不要卡片底色、不要白块，
- * 网格和曲线直接画在纸面上（所以这里只调池子、滑轨、字格的底色）。
- */
-.anim-shell .ts-bcurve { background: transparent; border-color: transparent; }
-.anim-shell .ts-bcurve-canvas { background: transparent; }
-/* 曲线图不要任何底色方块：网格直接浮在纸上（这条必须留在后面，否则被上面的浅色底盖回来）。 */
-.anim-shell .ts-curve-bg { fill: transparent; stroke: none; }
-.anim-shell .ts-picks { background: rgba(40, 31, 21, .05); }
-.anim-shell .ts-range::-webkit-slider-runnable-track { background: rgba(40, 31, 21, .16); }
-.anim-shell .ts-hint.is-warn { color: #a5751f; }
-.anim-shell .ts-glyph { background: rgba(255, 255, 255, .7); border-color: rgba(40, 31, 21, .16); }
-.anim-shell .ts-glyph.is-set { background: rgba(40, 31, 21, .1); border-color: rgba(40, 31, 21, .3); }
-
-/* app.ts 注入的白滑块在纸底上等于隐形，换成淡墨胶囊。 */
-.anim-shell .seg-thumb {
-  background: rgba(40, 31, 21, .1);
-  box-shadow: none;
-}
-
-.anim-main { grid-template-columns: minmax(0, 1fr) clamp(340px, 34vw, 540px); }
-.anim-top, .anim-inspector { background: var(--panel); }
-.anim-inspector { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.anim-region-title, .anim-preview .ts-preview-label {
-  color: var(--text); font-size: 14px; font-weight: 650; letter-spacing: .025em;
-}
-.anim-inspector > .anim-region-title { padding: 18px 18px 10px; }
-.anim-inspector .anim-rail {
-  flex: none; flex-direction: row; margin: 0 16px; padding: 3px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
-}
-.anim-inspector .anim-rail-btn { flex: 1; text-align: center; border-radius: 5px; padding: 7px 4px; }
-.anim-inspector .anim-rail-btn.is-on { background: var(--panel); color: var(--accent-strong); font-weight: 650; }
-.anim-right { flex: 1; padding: 18px; }
-.anim-shell .ts-value, .anim-shell .ts-bcurve-readout { font-variant-numeric: tabular-nums; }
-.anim-left { display: grid; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
-.anim-preview > .ts-preview-col {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: 100%;
-}
-.anim-preview-slot { container-type: size; display: grid; place-items: center; }
-.anim-preview-slot .ts-preview-stage {
-  width: min(100cqw, calc(100cqh * 16 / 9));
-  height: auto;
-  min-height: 0;
-  aspect-ratio: 16 / 9;
-  border: 0;
-}
-.anim-curves {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  overflow: visible;
-  padding: 10px 18px 14px;
-  gap: 6px;
-}
-.anim-curve-col, .anim-curves .ts-bcurve { min-height: 0; }
-.anim-curves .ts-bcurve { flex: 1; gap: 5px; }
-.anim-curves .ts-bcurve-canvas { flex: 1; min-height: 0; aspect-ratio: auto; }
-.anim-curves .anim-curve-pair {
-  grid-template-columns: 136px minmax(0, 1fr);
-  grid-template-rows: 20px minmax(0, 1fr); gap: 0; min-height: 0;
-}
-.anim-graph-head { grid-column: 1 / -1; display: grid; grid-template-columns: 136px 1fr; border-bottom: 1px solid var(--line); }
-.anim-graph-head span { padding-left: 6px; font-size: 10px; line-height: 19px; color: var(--muted); }
-.anim-curve-layers { border-right: 1px solid var(--line); }
-.anim-curve-pick {
-  width: 100%; display: block; text-align: left; padding: 6px 8px;
-  font: inherit; font-size: 11px; border: 0; border-bottom: 1px solid var(--line);
-  color: var(--text); background: transparent; cursor: pointer;
-}
-.anim-curve-pick::before { content: '◆'; color: var(--accent-strong); margin-right: 6px; }
-.anim-curve-pick[data-phase="exit"]::before { color: var(--text-soft); }
-.anim-curve-pick[aria-pressed="true"] { background: rgba(184, 86, 111, .12); }
-.anim-graph-area { min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; }
-/* AE 式曲线图：上面是时间轴里选中的那几个关键帧的速度曲线。 */
-.anim-graph { padding: 4px 12px 8px; }
-.anim-graph-empty { padding: 18px 4px; }
-.anim-graph-empty-title { font-size: 11px; letter-spacing: 0.14em; color: var(--muted); margin-bottom: 6px; }
-.anim-graph-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 2px 0 6px;
-}
-.anim-graph-chips { display: flex; gap: 5px; flex-wrap: wrap; }
-.anim-graph-note { font-size: 10px; color: var(--muted); letter-spacing: 0.03em; }
-.anim-graph-svg { width: 100%; height: auto; display: block; touch-action: none; }
-.anim-graph-grid { stroke: rgba(40, 31, 21, 0.1); stroke-width: 1; }
-.anim-graph-grid.is-emph { stroke: rgba(40, 31, 21, 0.22); stroke-dasharray: 3 3; }
-.anim-graph-tick { fill: #8a8175; font-size: 9px; letter-spacing: 0.04em; }
-.anim-graph-curve { fill: none; stroke: rgba(184, 86, 111, 0.34); stroke-width: 1.4; }
-.anim-graph-curve.is-focus { stroke: #b8566f; stroke-width: 2.2; }
-/* 没聚焦的那几条压淡：选中的关键帧多的时候，一眼看见正在调的是哪条。 */
-.anim-graph-curve.is-muted { stroke: rgba(184, 86, 111, 0.18); stroke-width: 1.1; }
-/* 关键帧在曲线图里只当竖线标记，不再各画一段短曲线。 */
-.anim-graph-guide { stroke: rgba(40, 31, 21, 0.16); stroke-width: 1; stroke-dasharray: 3 3; }
-.anim-graph-guide.is-focus { stroke: rgba(184, 86, 111, 0.55); }
-.anim-graph-key { fill: #fffdf8; stroke: rgba(184, 86, 111, 0.5); stroke-width: 1.2; }
-.anim-graph-key.is-out { fill: #b8566f; }
-.anim-graph-key.is-focus { stroke: #b8566f; }
-.anim-graph-arm { stroke: rgba(40, 31, 21, 0.3); stroke-width: 1; stroke-dasharray: 2 2; }
-.anim-graph-hit {
-  fill: transparent;
-  cursor: grab;
-}
-.anim-graph-hit:active {
-  cursor: grabbing;
-}
-.anim-graph-handle { fill: #fffdf8; stroke: #b8566f; stroke-width: 2; cursor: grab; }
-.anim-graph-handle:active { cursor: grabbing; }
-/* 选中的关键帧用的是哪套出入场：右侧顶部一张小卡。 */
-.anim-selection {
-  padding: 10px 12px 8px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.anim-selection-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  color: var(--text);
-}
-.anim-selection-hint { font-size: 10px; color: var(--muted); letter-spacing: 0.02em; }
-.anim-selection-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.anim-selection-name {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.anim-selection-picks { display: flex; gap: 4px; }
-.anim-graph-key { cursor: ew-resize; }
-.anim-graph-curve.is-exit { stroke-dasharray: 5 4; }
-.anim-graph-readout { font-size: 10px; color: #6f665b; font-variant-numeric: tabular-nums; }
-.anim-graph-detail {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  padding: 9px 12px 12px;
-  border-top: 1px solid var(--line);
-}
-.anim-graph-detail .anim-curve-col { min-height: 0; }
-.anim-graph-area .anim-curve-col { height: 100%; }
-.anim-graph-area .anim-curve-col[hidden] { display: none; }
-.anim-graph-area .ts-bcurve-readout { padding-left: 8px; }
-.anim-graph-tick { fill: var(--muted); font: 10px sans-serif; }
-.anim-graph-key { fill: var(--panel); stroke: var(--accent-strong); }
-.anim-graph-area .ts-curve-dot:active { cursor: grabbing; }
-.anim-curve-controls:not([hidden]) { display: grid; gap: 14px; }
-.anim-inspector .ts-bcurve-spring { display: grid; gap: 10px; }
-@media (max-width: 820px) {
-  .anim-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); }
-  .anim-left { grid-template-rows: minmax(0, 1fr) minmax(130px, .8fr); border-right: 0; }
-  .anim-inspector { border-top: 1px solid var(--line); }
-  .anim-inspector > .anim-region-title { padding-block: 5px; }
-}
 .ts-preview-note {
   margin-top: 2px;
   padding-top: 9px;
@@ -5874,23 +5138,26 @@ body,
   }
 }
 
-/* 进歌词页那一瞬：纯字还没出像时先别露默认封面（on 挂上 is-lumiere-fresh，第一次出像后撤掉） */
-.lyrics-view.is-lumiere-text.is-lumiere-fresh .lyrics-frame {
-  opacity: 0;
-  pointer-events: none;
-  transform: scale(0.99);
-  transition: none;
-}
-
-/* 房间档进页时给一句对应的提示 */
-.lyrics-view.is-room.is-lumiere-fresh::after {
-  content: '房间 · 准备中';
+/* 效果确实无法恢复时提供重试，不替用户切换播放样式。 */
+.lyrics-view .lyrics-stage-retry:not([hidden]) {
+  position: absolute;
+  left: 50%;
+  bottom: 18vh;
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 24px;
+  color: #fff;
+  background: rgb(20 20 26 / 0.76);
+  cursor: pointer;
 }
 
 /* 出像前的暗场里给一句很淡的提示，避免看起来像卡住。
    文案由 lyrics.ts 按当前播放效果写进 data-lumiere-hint（纯字 / 重合 / 拼合 …），
    免得重合档也写着「纯字」；属性缺失时退回一句中性的「准备中」。 */
-.lyrics-view.is-lumiere-text.is-lumiere-fresh::after {
+.lyrics-view.is-lumiere-text.is-lumiere-fresh::after,
+.lyrics-view.is-lumiere-text.is-stage-empty::after {
   content: '准备中';
   content: attr(data-lumiere-hint);
   position: absolute;
@@ -5905,6 +5172,15 @@ body,
   pointer-events: none;
 }
 
+.lyrics-view.is-lumiere-text.is-stage-empty::after {
+  content: '暂无歌词';
+  color: rgb(255 255 255 / 0.8);
+  text-shadow: 0 1px 4px rgb(0 0 0 / 0.7);
+}
+.lyrics-view.is-overlap.is-stage-empty .lyrics-stage.is-flow {
+  opacity: 0;
+}
+
 /* ── 播放效果 · 时之狭间（骨架：一道竖直光缝把时间切成三层） ── */
 .lyrics-stage.is-shijian {
   background: #05070c;
@@ -5915,16 +5191,6 @@ body,
   display: block;
 }
 
-/* ── 播放效果 · BETA（文字动效地基：只有字，没有画面） ── */
-.lyrics-stage.is-textbeta {
-  /* 白纸底：字是深墨色，浅灰未唱字在白底上也能看清 */
-  background: #f7f3ea;
-}
-.lyrics-stage.is-textbeta .textbeta-canvas {
-  position: absolute;
-  inset: 0;
-  display: block;
-}
 
 /* ── 播放效果 · 零散（整页字格翻转换字 + 歌词占格 + 逐句运镜） ── */
 .lyrics-stage.is-zhiye {
@@ -6131,21 +5397,10 @@ body,
   white-space: pre;
 }
 
-/* 话语：整屏都交给 canvas 的聊天气泡，DOM 歌词（含底部那条当前句胶囊）一律不画，
-   免得它压在输入条上方跟草稿重复。舞台起不来时靠 :has(.is-failed) 兜底放回来。 */
-.lyrics-view.is-huayu .lyrics-frame,
+/* 话语的聊天气泡已包含译文，不重复显示底部胶囊。 */
 .lyrics-view.is-huayu .lyrics-transbar {
   opacity: 0;
   pointer-events: none;
-  transform: scale(0.99);
-  transition: opacity var(--motion-slow) var(--ease), transform var(--motion-slow) var(--ease);
-}
-
-.lyrics-view.is-huayu:has(.lyrics-stage.is-failed) .lyrics-frame,
-.lyrics-view.is-huayu:has(.lyrics-stage.is-failed) .lyrics-transbar {
-  opacity: 1;
-  pointer-events: auto;
-  transform: none;
 }
 
 .lyrics-view.is-huayu .lyrics-close {
@@ -6347,17 +5602,6 @@ body,
 }
 .lyrics-view.is-geo .lyrics-bg-btn.is-on {
   color: #ffffff;
-}
-
-/* 进页提示的同优先级覆盖要写在通用规则之后，否则会被「纯字 · 准备中」压掉 */
-.lyrics-view.is-room.is-lumiere-fresh::after {
-  content: '房间 · 准备中';
-}
-.lyrics-view.is-vinyl.is-lumiere-fresh::after {
-  content: '唱片 · 准备中';
-}
-.lyrics-view.is-geo.is-lumiere-fresh::after {
-  content: '几何 · 排版中';
 }
 
 /* ── 播放效果 · PV（文字 PV：五幕换色 / 逐拍硬切 / 图形转场） ──
@@ -10374,11 +9618,6 @@ html.is-bg-lyrics-scene body > .lyrics-view{z-index:1}
 .lyrics-view.is-shijian .lyrics-progress { background: rgb(8 11 19 / 0.78); border-radius: 18px; padding: 12px 18px; }
 .lyrics-view.is-shijian .lyrics-close { background: rgb(8 11 19 / 0.78); color: #e8edf8; }
 
-/* BETA：纯字展厅，封面底压到几乎看不见，控件用深底胶囊。 */
-.lyrics-view.is-textbeta .lyrics-bg { opacity: 0.04; filter: blur(120px) saturate(0.6) brightness(0.5); }
-.lyrics-view.is-textbeta .lyrics-scrim { opacity: 0; }
-.lyrics-view.is-textbeta .lyrics-progress { background: rgb(252 250 245 / 0.82); border-radius: 18px; padding: 12px 18px; color: #3a332a; }
-.lyrics-view.is-textbeta .lyrics-close { background: rgb(252 250 245 / 0.82); color: #3a332a; }
 
 /* Retired canvases must not crossfade over restored DOM lyrics or the next stage. */
 .lyrics-stage:not(.is-on) { visibility: hidden; opacity: 0; transition: none; }

@@ -11,7 +11,7 @@ import { installSettingsSections } from './settingsSections';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
 import { createHuayuStage, type HuayuStage } from './huayu';
-import { lyricsLumiereTheme } from './lyrics';
+import { currentStageTheme } from './lyricStage';
 import {
   DEFAULT_HUAYU_SETTINGS,
   HUAYU_AVATAR_SHAPES,
@@ -31,7 +31,7 @@ import {
   type HuayuSettings,
   type HuayuSideMode,
 } from './huayuSettings';
-import type { LumiereSongInput } from './lumiere';
+import type { LumiereSongInput } from './lyricStage';
 
 const HUAYU_SECTIONS = [
   { id: 'layout', label: '布局', titles: ['布局'] },
@@ -608,7 +608,7 @@ export function openHuayuSettingsSheet(): void {
   try {
     previewStage = createHuayuStage({ clock: () => timeline.position, settings:()=>snapshot });
     previewHost.append(previewStage.root);
-    previewStage.setTheme(lyricsLumiereTheme());
+    previewStage.setTheme(currentStageTheme());
 
     previewStage.setMode('huayu');
     previewStage.activate();

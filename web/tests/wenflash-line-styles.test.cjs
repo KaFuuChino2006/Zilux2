@@ -19,7 +19,7 @@ function pureLoader(){
  };
 }
 
-const stylesPath=path.join(__dirname,'../src/ui/lumiere-folia/components/visualizer/tempera/wenflashLineStyles.ts');
+const stylesPath=path.join(__dirname,'../src/ui/letterStage/wenflashLineStyles.ts');
 const context={
  rect:{x:100,y:200,width:420,height:60},
  box:{x:90,y:190,width:440,height:80},

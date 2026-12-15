@@ -1,6 +1,6 @@
 # lumiere-folia
 
-Folia v0.7.21 的歌词可视化实现快照（`lumiere/`、`tempera/`、`sonnet/`、`pixi/`、`services/`、`shims/`、`types/`、`utils/lyrics/` 等）。
+Folia v0.7.21 的歌词可视化实现快照（`lumiere/`、`sonnet/`、`pixi/`、`services/`、`shims/`、`types/`、`utils/lyrics/` 等）。
 
 - 上游：<https://github.com/chthollyphile/folia-major>
 - 版权：Copyright (c) 2026 chthollyphile 及其贡献者

@@ -47,6 +47,14 @@ function harness({ graph = true } = {}) {
         if (name.includes('advancedReadiness')) return readiness;
         if (name.includes('audioTap')) return audio;
         const base = name.slice(name.lastIndexOf('/') + 1);
+        // WebAudio 图需要真实 AudioContext：返回 null deck，让引擎走标准回落路径。
+        if (base === 'automixV2Graph' || base === 'automixV2Bridge') {
+          return new Proxy({}, {
+            get: (_target, key) => (key === 'ensureAutomixV2Deck'
+              ? () => null
+              : () => Promise.resolve(null)),
+          });
+        }
         // 只放行纯函数依赖；其余（online/analysis 等类型/运行时模块）给空对象。
         const allowed = new Set(['phraseMix', 'transitionMath', 'transitionLoudness', 'loudness', 'advancedHandoff',
           'mixTransitionMode', 'transitionTimeline', 'advancedTransition', 'transitionPlan', 'tempoGate',
@@ -64,12 +72,33 @@ function harness({ graph = true } = {}) {
     play() { this.paused = false; return Promise.resolve(); }
   }
   const engine = load('crossfadeDeck');
-  function analysis(bpm = 120) {
-    return { bpm, bpmConfidence: .9, meter: 4, meterConfidence: .9,
+  function vocalActivity(audibleEndMs, vocalStartMs) {
+    const end = Number.isFinite(audibleEndMs) && audibleEndMs > 0 ? audibleEndMs : 60000;
+    const count = Math.ceil(end / 250);
+    const vocal = new Array(count).fill(0);
+    for (let i = 0; i < count; i += 1) {
+      const ms = i * 250;
+      // 5 帧在唱（1.25s 的唱句）后 7 帧停：有进出动态，vocalPresence 判 vocal。
+      vocal[i] = ms >= vocalStartMs && i % 12 < 5 ? 0.9 : 0;
+    }
+    return { hopMs: 250, vocal, drum: new Array(count).fill(0.5), bass: new Array(count).fill(0.3) };
+  }
+  function analysis(bpm = 120, vocalStartMs = 0) {
+    const value = { bpm, bpmConfidence: .9, meter: 4, meterConfidence: .9,
       firstBeatMs: 0, firstDownbeatMs: 0, beatIntervalMs: 60000 / bpm,
       downbeats: Array.from({ length: 31 }, (_, i) => i * 2000),
       beatsMs: Array.from({ length: 121 }, (_, i) => i * 500),
       sections: [], cueOutMs: 48000, audibleEndMs: 60000, camelot: '8A', warnings: [] };
+    // 人声活动度曲线按 audibleEndMs 现算：歌词衔接适用性门（evaluateLyricHandoff）要求真实曲线。
+    Object.defineProperty(value, 'activity', {
+      configurable: true, enumerable: true,
+      get() { return vocalActivity(this.audibleEndMs, vocalStartMs); },
+      set(replacement) {
+        Object.defineProperty(this, 'activity',
+          { value: replacement, writable: true, configurable: true, enumerable: true });
+      },
+    });
+    return value;
   }
   function options() {
     const active = new Deck(), standby = new Deck();
@@ -77,7 +106,7 @@ function harness({ graph = true } = {}) {
       next: { startAt: 0, track: { source: 'local', id: 'b', durationMs: 60000 } },
       currentPositionMs: 1000, currentDurationMs: 60000,
       currentAnalysis: { analysis: analysis(), durationMs: 60000 },
-      nextAnalysis: { analysis: analysis(), durationMs: 60000 },
+      nextAnalysis: { analysis: analysis(120, 8000), durationMs: 60000 },
       nextVocalStartMs: 8000, currentLastVocalEndMs: 50000,
       nextUrl: 'test.mp3', baseVolume: () => .7, baseRate: () => 1,
       isValid: () => true, onFinish() {} };
@@ -270,7 +299,10 @@ test('short or missing B intro never collapses automatic mixing into a sub-secon
     assert.ok(s, `schedule should exist for intro ${vocalMs}ms`);
     // 前奏再短也只把交叠缩到 MIN_FADE_MS（1.2 s），不会退回「普通淡化」。
     assert.ok(s.fadeMs >= 1200, `intro ${vocalMs}ms collapsed fade to ${s.fadeMs}ms`);
-    assert.equal(s.handoff, true);
+    // 1.3.07 起歌词衔接自动适用性会拒绝首句 < 0.8s 或缺首句时间的配对
+    // （「B 首句 0.10s 早于 0.8s，没有可垫的前奏」），退回结构窗口；
+    // 0.8s 以上的前奏才真正按首句对齐。两种路径都不允许 fadeMs 塌缩。
+    assert.equal(s.handoff, vocalMs >= 800, `intro ${vocalMs}ms handoff=${s.handoff}`);
   }
 });
 
@@ -846,25 +878,49 @@ test('无歌词时 A 播完可听尾奏，B 的 8 秒前奏直接覆盖最后 8 
   opts.currentLastVocalEndMs = 0;
   const plan = h.engine.buildSchedule(opts);
   assert.ok(plan);
-  assert.equal(plan.fadeStartFileMs + plan.fadeMs, 60000);
+  // V2 手法会把换手点吸到自己的网格上（bass swap 可前移 1 个分析 hop 250ms），
+  // 窗口终点因此允许 1 hop 的偏差，仍须完整覆盖 A 尾段最后 8 秒。
+  const fadeEnd = plan.fadeStartFileMs + plan.fadeMs;
+  assert.ok(Math.abs(fadeEnd - 60000) <= 250, `fade ends at ${fadeEnd}`);
   assert.equal(plan.bStartFileMs, 0);
   assert.equal(plan.fadeMs, 8000);
   assert.equal(plan.introBridge, null);
 });
 
-test('按曲对选择器乐铺底：保留有加花的前奏长度，安静前奏沿用自然衔接', () => {
+test('按曲对选择器乐铺底：分轨未就绪时，整段前奏仍有原声交叠', async () => {
   const h=harness();
   h.store.set('mixTransitionMode','automixV2');
   const opts=h.options();
-  const activity = level => ({hopMs:250,drum:Array(240).fill(level),bass:Array(240).fill(.3),vocal:Array(240).fill(0)});
-  opts.currentAnalysis.analysis.activity=activity(.7);
-  opts.nextAnalysis.analysis.activity=activity(.8);
+  // 1.3.07 的歌词衔接自动适用性会拒绝「全程人声墙」或「纯器乐」的活动度，
+  // 所以这里给出真实形态：A 尾段有人声可接、B 首句（8s）前留出前奏空档。
+  const hop = 250, n = 240;
+  const activity = (level, vocalFrom) => ({
+    hopMs: hop,
+    drum: Array(n).fill(level),
+    bass: Array(n).fill(.3),
+    vocal: Array.from({ length: n }, (_, i) => (i * hop >= vocalFrom ? .7 : 0)),
+  });
+  opts.currentAnalysis.analysis.activity = activity(.7, 40000);
+  opts.nextAnalysis.analysis.activity = activity(.8, 8000);
   const drumPlan=h.engine.buildSchedule(opts);
   assert.equal(drumPlan.cleanPickup,true);
   assert.equal(drumPlan.fadeMs,8000);
   assert.equal(drumPlan.bStartFileMs,0);
-  opts.nextAnalysis.analysis.activity=activity(.1);
+  opts.nextAnalysis.analysis.activity=activity(.1, 8000);
   assert.equal(h.engine.buildSchedule(opts).cleanPickup,false);
+  opts.nextAnalysis.analysis.activity=activity(.8, 8000);
+  h.engine.prepareCrossfade(opts);
+  const planned = h.engine.readCrossfadeDebug();
+  opts.active.currentTime = planned.fadeStartPosMs / 1000;
+  h.engine.crossfadeTick(planned.fadeStartPosMs, 60000);
+  await Promise.resolve();
+  const [a,b] = h.calls.filter(c => c[0] === 'scheduleDeckGain').map(c => c[3]);
+  assert.ok(h.calls.some(c => c[0] === 'setDeckMixGain' && c[1] === opts.standby && c[2] === 1));
+  assert.ok(b.length > 20 && b.at(-1).atMs > 7000);
+  assert.ok(b[Math.floor(b.length / 4)].gain > 0.15);
+  for (let i = 0; i < a.length; i++) {
+    assert.ok(Math.abs(a[i].gain ** 2 + b[i].gain ** 2 - 1) < 0.001);
+  }
 });
 
 test('A 的最后一句比最后一击鼓点晚时，过渡不得在唱完之前收尾（m04024 回归）', () => {

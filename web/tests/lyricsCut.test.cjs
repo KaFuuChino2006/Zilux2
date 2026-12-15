@@ -32,7 +32,7 @@ test('放大余量的兜底值必须是 0：没量过就不放大', () => {
 
 test('每次换行都重算放大余量，不只是切动效档位时', () => {
   const body = lyrics.slice(lyrics.indexOf('private syncProgress'));
-  const changed = body.slice(0, Math.max(0, body.indexOf('const activeLine = this.doc.lines')));
+  const changed = body.slice(0, Math.max(0, body.indexOf('const activeEl = this.lineEls[nextIndex]')));
   assert.match(changed, /this\.applyLineEmphasisCap\(nextIndex\)/);
   // 版面变化（窗口尺寸 / 歌词列 ResizeObserver / 字号 / 字体就绪）后也要重算。
   assert.match(lyrics, /private recapEmphasis\(\): void/);

@@ -1,13 +1,12 @@
 import { pageVisible, registerPage } from './pageLifecycle';
-import type { LumiereMode, LumiereSongInput, LumiereStage } from './lumiere';
-import { lumiereThemeForCover } from './lumiere';
+import type { LumiereMode, LumiereSongInput, LumiereStage } from './lyricStage';
+import { lumiereThemeForCover } from './lyricStage';
 import { onPlayer, playerState, peekUpcoming, getTransitionTarget } from './player';
-import { createFlowScene } from './flowScene';
+import type { OnlineTrack } from '../online/types';
 import { coverColorsOf, fallbackColors } from './coverColors';
 import { flowHandoffFrame, flowSongSignature } from './flowHandoff';
-import { lyricsBackgroundMode, preloadLyricSong } from './lyrics';
 import { readCrossfadeDebug } from './crossfadeDeck';
-import type { Theme } from './lumiere-folia/types';
+import type { StageTheme as Theme } from './lyricStage';
 
 import { createOverlapScene, createWenflashScene } from './overlapScene';
 import { perfEvent, perfMark, perfOn } from './perfProbe';
@@ -15,10 +14,25 @@ import { perfEvent, perfMark, perfOn } from './perfProbe';
 let previewPalette:string[]=[];
 export function flowCoverPalette():string[]{return [...previewPalette];}
 export type FlowStage = Pick<LumiereStage,'root'|'setMode'|'setSong'|'activate'|'deactivate'|'dispose'> & {setPalette(colors:string[]):void;setTheme(theme:Theme):void};
-type Slot={scene:Pick<ReturnType<typeof createFlowScene>,'update'|'dispose'|'setSong'|'setTheme'|'setPalette'|'resize'|'setUsageRecording'> & {root:HTMLElement};song:LumiereSongInput;signature:string;colors:string[];ready:boolean;position:number;expectedPosition:number;stamp:number};
+interface PlaybackSurface {
+ readonly root:HTMLElement;
+ update(positionMs:number):void;
+ dispose():void;
+ setSong(input:LumiereSongInput|null):void;
+ setTheme(theme:Theme):void;
+ setPalette(colors:string[]):void;
+ resize():void;
+ setUsageRecording(enabled:boolean):void;
+}
+interface StageServices {
+ createFlowScene(painted:()=>void, failed:(e:unknown)=>void, record:boolean):PlaybackSurface;
+ preloadLyricSong(track:OnlineTrack):Promise<LumiereSongInput>;
+ lyricsBackgroundMode():Parameters<typeof lumiereThemeForCover>[0];
+}
+type Slot={scene:PlaybackSurface;song:LumiereSongInput;signature:string;colors:string[];ready:boolean;position:number;expectedPosition:number;stamp:number};
 
 /** At most two surfaces: the playing scene and one prepared/retiring neighbour. */
-export function createFlowStage():FlowStage {
+export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgroundMode}:StageServices):FlowStage {
  const root=document.createElement('div');root.className='lyrics-stage is-flow';
  let overlap: 'overlap' | 'wenflash' | false = false;
  let current:Slot|null=null,standby:Slot|null=null,outgoing:Slot|null=null;
@@ -143,13 +157,14 @@ export function createFlowStage():FlowStage {
     if(current){
      const position=current.song.trackKey===key?anchor+(playing?now-stamp:0):current.position+(playing?now-current.stamp:0);
      current.position=position;current.stamp=now;current.scene.update(position);
-     if(outgoing){
+     // update 可能同步触发 onError 释放当前场景，不能在同一帧继续访问它。
+     if(current && outgoing){
       const mix=flowHandoffFrame(now-transitionAt);
       outgoing.scene.update(outgoing.position+(playing?now-outgoing.stamp:0));
       outgoing.scene.root.style.opacity=String(mix.outgoingAlpha);outgoing.scene.root.style.transform=`translateX(${mix.outgoingX}px)`;
       current.scene.root.style.opacity=String(mix.incomingAlpha);current.scene.root.style.transform=`translateX(${mix.incomingX}px)`;
       if(mix.done){perfEvent('flow.handoff.done');retire(outgoing);outgoing=null;current.scene.root.style.transform='';pendingKey='';prepareUpcoming();}
-     }else{current.scene.root.style.opacity='1';current.scene.root.style.transform='';}
+     }else if(current){current.scene.root.style.opacity='1';current.scene.root.style.transform='';}
     }
     if(standby&&(!standby.ready||standby.position!==standby.expectedPosition)){standby.position=standby.expectedPosition;standby.scene.update(standby.expectedPosition);}
    }

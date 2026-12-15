@@ -5,8 +5,6 @@ const path=require('node:path');
 const vm=require('node:vm');
 const ts=require('typescript');
 
-// Tempera's program compiler is renderer-free; load it with a tiny TS CommonJS loader so the
-// order test does not need Pixi or a browser.
 function pureLoader(){
  const cache=new Map();
  return function load(file){
@@ -21,24 +19,28 @@ function pureLoader(){
  };
 }
 
-const programPath=path.join(__dirname,'../src/ui/lumiere-folia/components/visualizer/tempera/temperaProgram.ts');
+const {scoreSong}=pureLoader()(path.join(__dirname,'../src/ui/letterStage/score.ts'));
+function compile(lines,trackKey,options){
+ const input={trackKey,title:'',artist:'',lines:lines.map(row=>({
+  text:row.fullText,timeMs:row.startTime*1000,durationMs:(row.endTime-row.startTime)*1000,
+  words:row.words.map(w=>({text:w.text,startMs:w.startTime*1000,endMs:w.endTime*1000})),
+ }))};
+ const split=options.mixedPhrases?'mixed':options.wholeLineLyrics?'whole':'split';
+ return scoreSong(input,[],options.shortPhrases!==undefined||!!options.glyphOrder,split,options.size??2,options.glyphOrder)
+   .filter(p=>!p.card);
+}
 const line={startTime:0,endTime:3,fullText:'一二三四五六',words:'一二三四五六'.split('').map((text,index)=>({
  text,startTime:index*0.5,endTime:index*0.5+0.45,
 }))};
-const segments=program=>program.paragraphs
- .flatMap(paragraph=>paragraph.lines)
- .flatMap(item=>item.segments)
- .filter(segment=>segment.graphemes.length>1)
- .map(segment=>segment.graphemes.map(grapheme=>[grapheme.char,grapheme.startTime,grapheme.endTime]));
+const segments=rows=>rows.filter(p=>p.letters.length>1).map(p=>p.letters.map(g=>[g.char,g.startTime,g.endTime]));
 const times=segment=>segment.map(grapheme=>[grapheme[1],grapheme[2]]);
 const timeSignature=segment=>`${segment[0][1]}-${segment[1][1]}`;
 
 test('split-phrase random glyph order keeps the phrase and permutes entry windows inside it',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
- const ordered=segments(compileTemperaProgram([line],'seed-a',{shortPhrases:true,glyphOrder:'time'}));
+ const ordered=segments(compile([line],'seed-a',{shortPhrases:true,glyphOrder:'time'}));
  let shuffled=ordered;
  for(let seed=0;seed<64;seed++){
-  shuffled=segments(compileTemperaProgram([line],`seed-${seed}`,{shortPhrases:true,glyphOrder:'random'}));
+  shuffled=segments(compile([line],`seed-${seed}`,{shortPhrases:true,glyphOrder:'random'}));
   if(shuffled.some((segment,index)=>timeSignature(segment)!==timeSignature(ordered[index])))break;
  }
  assert.equal(shuffled.length,ordered.length);
@@ -50,28 +52,25 @@ test('split-phrase random glyph order keeps the phrase and permutes entry window
 });
 
 test('split-phrase random glyph order is deterministic for a seed and can produce both orders',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
- const compile=seed=>JSON.stringify(segments(compileTemperaProgram([line],seed,{shortPhrases:true,glyphOrder:'random'})));
- const first=compile('seed-b');
- assert.equal(compile('seed-b'),first);
+ const signature=seed=>JSON.stringify(segments(compile([line],seed,{shortPhrases:true,glyphOrder:'random'})));
+ const first=signature('seed-b');
+ assert.equal(signature('seed-b'),first);
  const variants=new Set();
- for(let seed=0;seed<32;seed++)variants.add(compile(`seed-${seed}`));
+ for(let seed=0;seed<32;seed++)variants.add(signature(`seed-${seed}`));
  assert.ok(variants.size>1,'different seeds must be able to shuffle into a different order');
 });
 
 test('whole-line mode ignores the split-phrase glyph order switch',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
- const ordered=segments(compileTemperaProgram([line],'seed-a',{wholeLineLyrics:true,glyphOrder:'time'}));
- const random=segments(compileTemperaProgram([line],'seed-a',{wholeLineLyrics:true,glyphOrder:'random'}));
+ const ordered=segments(compile([line],'seed-a',{wholeLineLyrics:true,glyphOrder:'time'}));
+ const random=segments(compile([line],'seed-a',{wholeLineLyrics:true,glyphOrder:'random'}));
  assert.deepEqual(random,ordered);
 });
 
 test('all-random shuffles entry order across a whole line without moving glyphs',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
- const ordered=segments(compileTemperaProgram([line],'seed-a',{wholeLineLyrics:true,glyphOrder:'time'}));
+ const ordered=segments(compile([line],'seed-a',{wholeLineLyrics:true,glyphOrder:'time'}));
  let shuffled=ordered;
  for(let seed=0;seed<64;seed++){
-  shuffled=segments(compileTemperaProgram([line],`seed-${seed}`,{wholeLineLyrics:true,glyphOrder:'all-random'}));
+  shuffled=segments(compile([line],`seed-${seed}`,{wholeLineLyrics:true,glyphOrder:'all-random'}));
   if(shuffled.some((segment,index)=>timeSignature(segment)!==timeSignature(ordered[index])))break;
  }
  assert.equal(shuffled.length,ordered.length);
@@ -83,30 +82,22 @@ test('all-random shuffles entry order across a whole line without moving glyphs'
 });
 
 test('omitting shortPhrases keeps the legacy split for overlap and default effects',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
- const shots=program=>program.paragraphs
-  .flatMap(paragraph=>paragraph.shots)
-  .filter(shot=>!shot.isBridge&&shot.slices.length>0);
- const split=shots(compileTemperaProgram([line],'seed-legacy',{wholeLineLyrics:false}));
- const whole=shots(compileTemperaProgram([line],'seed-legacy',{wholeLineLyrics:true}));
+ const shots=rows=>rows;
+ const split=shots(compile([line],'seed-legacy',{wholeLineLyrics:false}));
+ const whole=shots(compile([line],'seed-legacy',{wholeLineLyrics:true}));
  assert.ok(split.length>1,'wholeLineLyrics=false without shortPhrases must still split the line');
  assert.equal(whole.length,1,'wholeLineLyrics=true keeps the line in one shot');
 });
 
 test('legacy split keeps word-grouped chunks while wenflash phrases stay one phrase per shot',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
- const shotSizes=options=>compileTemperaProgram([line],'seed-chunks',options).paragraphs
-  .flatMap(paragraph=>paragraph.shots)
-  .filter(shot=>!shot.isBridge&&shot.slices.length>0)
-  .map(shot=>shot.slices.reduce((count,slice)=>count+(slice.segmentEnd-slice.segmentStart),0));
+ const shotSizes=options=>compile([line],'seed-chunks',options).map(shot=>shot.letters.length);
  const legacy=shotSizes({wholeLineLyrics:false});
  const wenflash=shotSizes({shortPhrases:true});
  assert.ok(legacy.length>0&&legacy.every(count=>count>=2),'overlap still groups several words into one shot');
- assert.ok(wenflash.length>0&&wenflash.every(count=>count===1),'each wenflash short phrase owns its shot');
+ assert.ok(wenflash.length>0&&wenflash.every(count=>count===2),'each wenflash short phrase owns its shot');
 });
 
 test('mixed layout keeps both whole-line and split-phrase shots',()=>{
- const {compileTemperaProgram}=pureLoader()(programPath);
  const lines=Array.from({length:4},(_,lineIndex)=>({
   ...line,
   startTime:lineIndex*3,
@@ -115,9 +106,9 @@ test('mixed layout keeps both whole-line and split-phrase shots',()=>{
    text,startTime:lineIndex*3+index*0.5,endTime:lineIndex*3+index*0.5+0.45,
   })),
  }));
- const program=compileTemperaProgram(lines,'seed-mixed',{shortPhrases:true,mixedPhrases:true});
+ const program=compile(lines,'seed-mixed',{shortPhrases:true,mixedPhrases:true});
  const counts=new Map();
- for(const shot of program.paragraphs.flatMap(paragraph=>paragraph.shots)){
+ for(const shot of program){
   if(shot.isBridge)continue;
   const lineIndex=shot.slices[0]?.lineIndex;
   if(lineIndex===undefined)continue;
@@ -131,9 +122,8 @@ test('mixed layout keeps both whole-line and split-phrase shots',()=>{
 });
 
 test('phrase size controls how many Han characters share a short phrase',()=>{
- const {buildTemperaSegments}=pureLoader()(programPath);
- const texts=size=>buildTemperaSegments(line,true,'time','seed',0,size)
-  .map(segment=>segment.text)
+ const texts=size=>compile([line],'seed',{shortPhrases:true,size})
+  .map(segment=>segment.letters.map(g=>g.char).join(''))
   .filter(text=>/[\u4e00-\u9fff]/u.test(text));
  assert.deepEqual([...texts(1)],['一','二','三','四','五','六']);
  assert.deepEqual([...texts(3)],['一二三','四五六']);
@@ -141,9 +131,8 @@ test('phrase size controls how many Han characters share a short phrase',()=>{
 });
 
 test('phrase size adapts to dense scripts by character and spaced scripts by word',()=>{
- const {buildTemperaSegments}=pureLoader()(programPath);
- const texts=(text,size)=>buildTemperaSegments({startTime:0,endTime:3,fullText:text,words:[]},true,'time','seed',0,size)
-  .map(segment=>segment.text.trim())
+ const texts=(text,size)=>compile([{startTime:0,endTime:3,fullText:text,words:[]}],'seed',{shortPhrases:true,size})
+  .map(segment=>segment.letters.map(g=>g.char).join('').trim())
   .filter(Boolean);
  assert.deepEqual([...texts('あいうえお',2)],['あい','うえ','お']);
  assert.deepEqual([...texts('hello beautiful world',2)],['hello beautiful','world']);

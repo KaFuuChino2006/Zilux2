@@ -18,7 +18,7 @@ internal sealed class SettingsService : IDisposable
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions FileJsonOptions = new() { WriteIndented = true };
 
-    private static readonly string[] KnownTopLevelKeys = { "version", "general", "appearance", "playback", "downloads", "updates", "shortcuts", "remote", "wallpaper" };
+    private static readonly string[] KnownTopLevelKeys = { "version", "general", "appearance", "playback", "downloads", "updates", "shortcuts", "remote", "wallpaper", "osd" };
 
     /// <summary>快捷键字符串的最大长度；超长按非法值回落，避免把垃圾写进 settings.json。</summary>
     private const int MaxShortcutChars = 64;
@@ -279,6 +279,131 @@ internal sealed class SettingsService : IDisposable
         }
     }
 
+    /// <summary>界面明暗：system 跟随 Windows，light / dark 为手动固定，schedule 按本地时间表。</summary>
+    internal string ColorMode
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.ColorMode;
+            }
+        }
+    }
+
+    internal string DayStartTime
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.DayStartTime;
+            }
+        }
+    }
+
+    internal string NightStartTime
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.NightStartTime;
+            }
+        }
+    }
+
+    internal string SunriseTime
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunriseTime;
+            }
+        }
+    }
+
+    internal string SunsetTime
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunsetTime;
+            }
+        }
+    }
+
+    internal string SunLocation
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunLocation;
+            }
+        }
+    }
+
+    internal string SunLocationSource
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunLocationSource;
+            }
+        }
+    }
+
+    internal double? SunLatitude
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunLatitude;
+            }
+        }
+    }
+
+    internal double? SunLongitude
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunLongitude;
+            }
+        }
+    }
+
+    internal string SunUpdatedAt
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Appearance.SunUpdatedAt;
+            }
+        }
+    }
+
+    /// <summary>按当前设置解析此刻是否深色（定时模式取本地时钟，日出日落模式取缓存预报并兼容缺省）。</summary>
+    internal bool IsAppDarkNow()
+    {
+        lock (_gate)
+        {
+            return AppearanceSettings.IsColorModeDark(
+                _state.Appearance.ColorMode,
+                _state.Appearance.DayStartTime,
+                _state.Appearance.NightStartTime,
+                sunriseTime: _state.Appearance.SunriseTime,
+                sunsetTime: _state.Appearance.SunsetTime);
+        }
+    }
+
     /// <summary>下载目录（空字符串表示用 Windows 音乐目录）。</summary>
     internal string DownloadDirectory
     {
@@ -453,6 +578,29 @@ internal sealed class SettingsService : IDisposable
     /// <summary><c>wallpaper</c> 段被 patch/reset 后触发，宿主据此重配壁纸运行时（可能来自 UI 线程）。</summary>
     internal event Action? WallpaperChanged;
 
+    /// <summary><c>osd</c> 段被 patch/reset 后触发；MainWindow 据此即时应用胶囊开关与行为。</summary>
+    internal event Action? OsdChanged;
+
+    /// <summary><c>appearance</c> 段被 patch/reset 后触发；宿主据此同步定时器与原生灵动岛明暗。</summary>
+    internal event Action? AppearanceChanged;
+
+    internal double PlaybackVolume
+    {
+        get { lock (_gate) return _state.Playback.Volume; }
+    }
+
+    /// <summary>桌面胶囊设置的线程安全副本。</summary>
+    internal OsdSettings OsdSnapshot
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state.Osd.Clone();
+            }
+        }
+    }
+
     /// <summary>壁纸设置的完整副本（宿主/端点读取时用，避免持有可变状态）。</summary>
     internal WallpaperSettings WallpaperSnapshot
     {
@@ -515,6 +663,8 @@ internal sealed class SettingsService : IDisposable
         var shortcutsChanged = false;
         var generalChanged = false;
         var wallpaperChanged = false;
+        var osdChanged = false;
+        var appearanceChanged = false;
         lock (_gate)
         {
             if (_disposed)
@@ -561,6 +711,8 @@ internal sealed class SettingsService : IDisposable
             shortcutsChanged = keys.Exists(key => key.StartsWith("shortcuts.", StringComparison.Ordinal));
             generalChanged = keys.Exists(key => key.StartsWith("general.", StringComparison.Ordinal));
             wallpaperChanged = keys.Exists(key => key.StartsWith("wallpaper.", StringComparison.Ordinal));
+            osdChanged = keys.Exists(key => key.StartsWith("osd.", StringComparison.Ordinal));
+            appearanceChanged = keys.Exists(key => key.StartsWith("appearance.", StringComparison.Ordinal));
         }
 
         // 回调放到锁外：监听方（MainWindow）会回头读 ShortcutsSnapshot 并注销/注册热键，
@@ -578,6 +730,16 @@ internal sealed class SettingsService : IDisposable
         if (wallpaperChanged)
         {
             RaiseWallpaperChanged();
+        }
+
+        if (osdChanged)
+        {
+            RaiseOsdChanged();
+        }
+
+        if (appearanceChanged)
+        {
+            RaiseAppearanceChanged();
         }
     }
 
@@ -602,6 +764,8 @@ internal sealed class SettingsService : IDisposable
         RaiseGeneralChanged();
         // wallpaper 段：壁纸运行时按默认值重配（关掉/回到 60fps 等）。
         RaiseWallpaperChanged();
+        RaiseOsdChanged();
+        RaiseAppearanceChanged();
     }
 
     public void Dispose()
@@ -685,6 +849,42 @@ internal sealed class SettingsService : IDisposable
         {
             // 壁纸运行时重配失败同样只记日志：设置本身已经落地，不该回滚。
             HostLog.Error("[settings] wallpaper changed handler failed", exception);
+        }
+    }
+
+    private void RaiseOsdChanged()
+    {
+        var handler = OsdChanged;
+        if (handler is null)
+        {
+            return;
+        }
+
+        try
+        {
+            handler();
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("[settings] osd changed handler failed", exception);
+        }
+    }
+
+    private void RaiseAppearanceChanged()
+    {
+        var handler = AppearanceChanged;
+        if (handler is null)
+        {
+            return;
+        }
+
+        try
+        {
+            handler();
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("[settings] appearance changed handler failed", exception);
         }
     }
 
@@ -806,7 +1006,10 @@ internal sealed class SettingsService : IDisposable
             or "desktopLyricsStyle" or "desktopLyricsFanLines" or "desktopLyricsFanWidth"
             or "uiTemplate" or "closeAction",
         "appearance" => name is "theme" or "reduceMotion" or "glow" or "lyricsSize"
-            or "playerBarExpanded" or "miniSize" or "miniAlwaysOnTop" or "motionBlur",
+            or "playerBarExpanded" or "miniSize" or "miniAlwaysOnTop" or "motionBlur" or "colorMode"
+            or "dayStartTime" or "nightStartTime"
+            or "sunriseTime" or "sunsetTime" or "sunLocation" or "sunLocationSource"
+            or "sunLatitude" or "sunLongitude" or "sunUpdatedAt",
         "playback" => name is "defaultSource" or "searchLimit" or "volume" or "audioReactive" or "quality"
             or "eqEnabled" or "eqPreset" or "eqGains" or "fadeEnabled" or "fadeMs"
             or "fadeOutMs" or "fadeInMs" or "fadeCurve" or "fadeVocal" or "fadeVocalTailMs"
@@ -817,6 +1020,8 @@ internal sealed class SettingsService : IDisposable
             or "volumeUp" or "volumeDown" or "mute" or "like" or "mode" or "mini" or "desktopLyrics" or "crossfade"
             or "appOutput" or "systemOutput" or "wallpaperNext" or "wallpaperPause",
         "remote" => name is "enabled" or "port",
+        "osd" => name is "enabled" or "hoverControls" or "showLyrics" or "showSpectrum"
+            or "systemVolumeKeys" or "avoidFullscreen" or "holdMs",
         "wallpaper" => name is "enabled" or "inAppEnabled" or "audioEnabled" or "audioVolume" or "audioFollowSystem"
             or "musicDuckMs" or "musicRestoreMs" or "occludeThreshold" or "closeToTray" or "autoLaunch"
             or "pageNormal" or "pageImmersive" or "pageRoom" or "pageLogin"
@@ -1026,6 +1231,48 @@ internal sealed class SettingsService : IDisposable
         {
             state.Appearance.Theme = ReadEnum(
                 appearance, "theme", AppearanceSettings.Themes, state.Appearance.Theme, "appearance.theme", keys);
+            state.Appearance.ColorMode = ReadEnum(
+                appearance, "colorMode", AppearanceSettings.ColorModes, state.Appearance.ColorMode, "appearance.colorMode", keys);
+            var rawDayStart = ReadPlainString(
+                appearance, "dayStartTime", 5, state.Appearance.DayStartTime, "appearance.dayStartTime", keys);
+            var rawNightStart = ReadPlainString(
+                appearance, "nightStartTime", 5, state.Appearance.NightStartTime, "appearance.nightStartTime", keys);
+            if (!ColorSchedule.TryParseMinutes(rawDayStart, out _))
+                rawDayStart = state.Appearance.DayStartTime;
+            if (!ColorSchedule.TryParseMinutes(rawNightStart, out _))
+                rawNightStart = state.Appearance.NightStartTime;
+            var schedule = ColorSchedule.Normalize(rawDayStart, rawNightStart);
+            state.Appearance.DayStartTime = schedule.DayStartTime;
+            state.Appearance.NightStartTime = schedule.NightStartTime;
+            var rawSunrise = ReadPlainString(
+                appearance, "sunriseTime", 5, state.Appearance.SunriseTime, "appearance.sunriseTime", keys);
+            var rawSunset = ReadPlainString(
+                appearance, "sunsetTime", 5, state.Appearance.SunsetTime, "appearance.sunsetTime", keys);
+            var sunTimes = ColorSchedule.NormalizeSunTimes(rawSunrise, rawSunset);
+            state.Appearance.SunriseTime = sunTimes.SunriseTime;
+            state.Appearance.SunsetTime = sunTimes.SunsetTime;
+            state.Appearance.SunLocation = ReadPlainString(
+                appearance, "sunLocation", 80, state.Appearance.SunLocation, "appearance.sunLocation", keys);
+            state.Appearance.SunLocationSource = ReadEnum(
+                appearance, "sunLocationSource", AppearanceSettings.SunLocationSources,
+                state.Appearance.SunLocationSource, "appearance.sunLocationSource", keys);
+            var hadSunCoordinates = state.Appearance.SunLatitude is not null || state.Appearance.SunLongitude is not null;
+            state.Appearance.SunLatitude = ReadOptionalNullableDoubleInRange(
+                appearance, "sunLatitude", -90, 90, state.Appearance.SunLatitude, "appearance.sunLatitude", keys);
+            state.Appearance.SunLongitude = ReadOptionalNullableDoubleInRange(
+                appearance, "sunLongitude", -180, 180, state.Appearance.SunLongitude, "appearance.sunLongitude", keys);
+            if (state.Appearance.SunLocationSource == AppearanceSettings.SunLocationAuto ||
+                state.Appearance.SunLatitude is null || state.Appearance.SunLongitude is null)
+            {
+                // 自动定位不信任持久化坐标；手动地点必须经纬度成对，半套坐标同样不保留。
+                state.Appearance.SunLatitude = null;
+                state.Appearance.SunLongitude = null;
+                if (hadSunCoordinates && !keys.Contains("appearance.sunLatitude")) keys.Add("appearance.sunLatitude");
+                if (hadSunCoordinates && !keys.Contains("appearance.sunLongitude")) keys.Add("appearance.sunLongitude");
+            }
+
+            state.Appearance.SunUpdatedAt = ReadPlainString(
+                appearance, "sunUpdatedAt", 40, state.Appearance.SunUpdatedAt, "appearance.sunUpdatedAt", keys);
             state.Appearance.ReduceMotion = ReadBool(appearance, "reduceMotion", state.Appearance.ReduceMotion, "appearance.reduceMotion", keys);
             state.Appearance.Glow = ReadBool(appearance, "glow", state.Appearance.Glow, "appearance.glow", keys);
             state.Appearance.LyricsSize = ReadEnum(
@@ -1287,6 +1534,18 @@ internal sealed class SettingsService : IDisposable
                 wallpaper, "cacheKeepDays", 0, 365, w.CacheKeepDays, "wallpaper.cacheKeepDays", keys);
             w.DiagnosticsOpen = ReadBool(
                 wallpaper, "diagnosticsOpen", w.DiagnosticsOpen, "wallpaper.diagnosticsOpen", keys);
+        }
+
+        if (TryGetObject(document, "osd", out var osd))
+        {
+            var o = state.Osd;
+            o.Enabled = ReadBool(osd, "enabled", o.Enabled, "osd.enabled", keys);
+            o.HoverControls = ReadBool(osd, "hoverControls", o.HoverControls, "osd.hoverControls", keys);
+            o.ShowLyrics = ReadBool(osd, "showLyrics", o.ShowLyrics, "osd.showLyrics", keys);
+            o.ShowSpectrum = ReadBool(osd, "showSpectrum", o.ShowSpectrum, "osd.showSpectrum", keys);
+            o.SystemVolumeKeys = ReadBool(osd, "systemVolumeKeys", o.SystemVolumeKeys, "osd.systemVolumeKeys", keys);
+            o.AvoidFullscreen = ReadBool(osd, "avoidFullscreen", o.AvoidFullscreen, "osd.avoidFullscreen", keys);
+            o.HoldMs = ReadIntInRange(osd, "holdMs", 1500, 6000, o.HoldMs, "osd.holdMs", keys);
         }
 
         return keys;
@@ -1828,6 +2087,40 @@ internal sealed class SettingsService : IDisposable
         }
 
         HostLog.Warn($"[settings] invalid key={key} expected=number range fallback={fallback?.ToString(CultureInfo.InvariantCulture) ?? "<null>"}");
+        return fallback;
+    }
+
+    /// <summary>可清空的可空 double 区间读取（日出日落地点经纬度）。显式 null 表示清空，越界/类型错误保留当前值。</summary>
+    private static double? ReadOptionalNullableDoubleInRange(
+        JsonElement parent,
+        string name,
+        double min,
+        double max,
+        double? fallback,
+        string key,
+        List<string> keys)
+    {
+        if (!parent.TryGetProperty(name, out var value))
+        {
+            return fallback;
+        }
+
+        keys.Add(key);
+        if (value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number &&
+            value.TryGetDouble(out var number) &&
+            double.IsFinite(number) &&
+            number >= min &&
+            number <= max)
+        {
+            return Math.Round(number, 4, MidpointRounding.AwayFromZero);
+        }
+
+        HostLog.Warn($"[settings] invalid key={key} expected=nullable number range fallback={fallback?.ToString(CultureInfo.InvariantCulture) ?? "<null>"}");
         return fallback;
     }
 

@@ -5,7 +5,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const ts=require('typescript');
 
-const root=path.join(__dirname,'../src/ui/lumiere-folia/components/visualizer');
+const root=path.join(__dirname,'../src/ui/letterStage');
 const loadCache=new Map();
 function load(file){
  if(loadCache.has(file))return loadCache.get(file);
@@ -22,8 +22,8 @@ function load(file){
  });
  return exports;
 }
-const printMarks=()=>load(path.join(root,'tempera/wenflashPrintMarks.ts'));
-const inkField=()=>load(path.join(root,'tempera/wenflashInkField.ts'));
+const printMarks=()=>load(path.join(root,'wenflashPrintMarks.ts'));
+const inkField=()=>load(path.join(root,'wenflashInkField.ts'));
 
 test('print layout keeps every mark outside the text frame and inside the stage',()=>{
  const {computeWenflashPrintLayout}=printMarks();

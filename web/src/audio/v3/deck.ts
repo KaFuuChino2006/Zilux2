@@ -435,6 +435,13 @@ export class SixStemDeck {
     return this.pitchNode?.parameters.get('pitch')?.value ?? 0;
   }
 
+  /** 按实际起播位置检查拉伸后的六条音轨是否覆盖计划。 */
+  covers(offsetSec: number, planSeconds: number): boolean {
+    const offset = offsetSec - this.span.startSec;
+    return offset >= -0.05 && SIX_STEMS.every(stem =>
+      this.span.stems[stem]?.duration * this.stretchRate >= Math.max(0, offset) + planSeconds * this.tempoRate);
+  }
+
   /** 开始（或重新开始）排程。when 为 ctx 秒；offsetSec 为计划 t=0 对应的曲目绝对秒。 */
   start(when: number, offsetSec?: number): void {
     try {
@@ -539,14 +546,15 @@ export class SixStemDeck {
       if (stem !== '*' && key !== stem) continue;
       if (bed.endCtx <= when) continue;
       try {
-        bed.gain.gain.cancelScheduledValues(now);
-        bed.gain.gain.setValueAtTime(Math.max(0.0001, bed.gain.gain.value), now);
+        // 未来的 stop 不能从现在就开始淡出，保留引用供 seek / 取消时停掉旧源。
+        bed.gain.gain.cancelScheduledValues(when);
+        bed.gain.gain.setValueAtTime(1, when);
         bed.gain.gain.linearRampToValueAtTime(0.0001, when + 0.01);
+        bed.endCtx = when + 0.012;
         bed.source.stop(when + 0.012);
       } catch (error) {
         this.fail(error, `bed stop event ${key}`);
       }
-      this.beds.delete(key);
     }
   }
 
@@ -578,6 +586,7 @@ export class SixStemDeck {
       }
       // element 模式以 start() 的锚点为准，applyPlan 不重复对齐。
 
+      if (this.beds.size !== SIX_STEMS.length) return false;
       const from = Math.max(0, this.currentPlanTime());
       this.cancelAllVoices(0.01);
       this.scheduleDefaultGains(plan, startCtxTime);
@@ -854,6 +863,8 @@ export class SixStemDeck {
         const targets = automation.stem === '*' ? [...this.lanes.values()] : [this.lane(automation.stem)];
         for (const lane of targets) {
           if (!lane) continue;
+          if (automation.stem === '*' && automation.param === 'gain' &&
+              plan.automations.some(a => a.deck === this.deck && a.param === 'gain' && a.stem !== '*' && this.lane(a.stem) === lane)) continue;
           const param = this.paramFor(lane, automation.param);
           if (param) this.scheduleParam(param, automation.points, fromPlanTime, (v) => v);
         }
