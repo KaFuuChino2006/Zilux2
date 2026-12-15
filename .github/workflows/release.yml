@@ -143,9 +143,9 @@ jobs:
           $file = Join-Path $dir $name
           if (-not (Test-Path $file)) {
             $urls = @(
-              'https://hf-mirror.com/itamiArika/htdemucs-int8-memory/resolve/main/' + $name,
-              'https://github.com/KaFuuChino2006/Zilux2/releases/download/v1.3.11/' + $name,
-              'https://huggingface.co/itamiArika/htdemucs-int8-memory/resolve/main/' + $name
+              ('https://hf-mirror.com/itamiArika/htdemucs-int8-memory/resolve/main/' + $name),
+              ('https://github.com/KaFuuChino2006/Zilux2/releases/download/v1.3.11/' + $name),
+              ('https://huggingface.co/itamiArika/htdemucs-int8-memory/resolve/main/' + $name)
             )
             foreach ($url in $urls) {
               try {
