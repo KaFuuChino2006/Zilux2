@@ -123,7 +123,10 @@ jobs:
         shell: pwsh
         working-directory: web
         run: |
-          node --test tests/
+          # Node 22 的 --test 不接受目录参数；逐个传入测试文件，避免 Runner 版本差异。
+          $tests = @(Get-ChildItem -LiteralPath tests -Filter '*.test.cjs' -File | Sort-Object Name | ForEach-Object FullName)
+          if ($tests.Count -eq 0) { throw '未找到前端测试文件' }
+          node --test @tests
           if ($LASTEXITCODE -ne 0) { throw "node --test 失败（退出码 $LASTEXITCODE）" }
 
       # -SkipWebBuild：前端已在上一步构建好，避免 publish.ps1 再跑一遍。
