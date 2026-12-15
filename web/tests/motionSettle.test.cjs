@@ -9,7 +9,8 @@ const block = read('src', 'ui', 'blockEntrance.ts');
 const title = read('src', 'ui', 'titleEntrance.ts');
 const motion = read('src', 'ui', 'motion.ts');
 const css = read('src', 'styles', 'app.css');
-const docs = read('..', 'docs', 'zilux2-ui-templates.md');
+const docsPath = path.join(__dirname, '..', '..', 'docs', 'zilux2-ui-templates.md');
+const docs = fs.existsSync(docsPath) ? fs.readFileSync(docsPath, 'utf8') : null;
 
 // 维护者 2026-11-22 连着报了两个症状：
 //   ①「动画结束后那些变化的字体之类的会微动一次，像是挤压变化一样的」/「感觉位移了一下」
@@ -122,7 +123,7 @@ test('标题落定时不改文本节点（换文本会重新排版）', () => {
   assert.match(title, /if \(cell\.textContent !== ch\) cell\.textContent = ch;/);
 });
 
-test('文档口径同步：变体只许 2D、逐块落定留层', () => {
+test('文档口径同步：变体只许 2D、逐块落定留层', { skip: !docs && '内部界面约定文档不在发布仓库中' }, () => {
   assert.match(docs, /is-block-settled/);
   assert.match(docs, /is-motion-settled/);
   assert.match(docs, /2D/);

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const ts = require('E:/Zilux2开发/web/node_modules/typescript');
+const ts = require('typescript');
 const vm = require('node:vm');
 
 const SRC = path.resolve(__dirname, '../src/core/automix/vocalOverlay.ts');
