@@ -142,8 +142,25 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $file = Join-Path $dir $name
           if (-not (Test-Path $file)) {
-            $url = 'https://hf-mirror.com/itamiArika/htdemucs-int8-memory/resolve/main/' + $name
-            Invoke-WebRequest -Uri $url -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
+            $urls = @(
+              'https://hf-mirror.com/itamiArika/htdemucs-int8-memory/resolve/main/' + $name,
+              'https://github.com/KaFuuChino2006/Zilux2/releases/download/v1.3.11/' + $name,
+              'https://huggingface.co/itamiArika/htdemucs-int8-memory/resolve/main/' + $name
+            )
+            foreach ($url in $urls) {
+              try {
+                if (Test-Path $file) { Remove-Item $file -Force }
+                Write-Host "下载模型资产：$url"
+                Invoke-WebRequest -Uri $url -OutFile $file -MaximumRetryCount 2 -RetryIntervalSec 5
+                if ((Get-Item $file).Length -gt 10MB) { break }
+                Write-Warning "下载结果体积异常，尝试下一个来源：$url"
+              } catch {
+                Write-Warning "模型资产来源不可用：$url — $($_.Exception.Message)"
+              }
+            }
+            if (-not (Test-Path $file) -or (Get-Item $file).Length -le 10MB) {
+              throw "无法从镜像、历史 Release 或 Hugging Face 下载人声分离模型资产 $name"
+            }
           }
           Write-Host ("model asset: {0:N0} bytes (仅作 Release 资产，不进安装包)" -f (Get-Item $file).Length)
       - name: 发布宿主程序（tools/publish.ps1）
