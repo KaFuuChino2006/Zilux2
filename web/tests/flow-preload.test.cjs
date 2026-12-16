@@ -70,6 +70,11 @@ for(const mode of ['flow','overlap','wenflash'])test(mode+' hands off to the pre
  nextTrack={source:'qq',id:'C',title:'C',artist:'Artist'};listeners.forEach(fn=>fn());await flush();
  assert.equal(scenes.length,2,'pooling must reuse the spare instead of building a third surface');
  assert.equal(scenes.filter(scene=>!scene.disposed).length,2);
+ // 池里的热运行时由微任务直接确认并接班，不依赖下一次 rAF；被遮住的直播窗也能正常轮到 C。
+ state={...state,track:{source:'qq',id:'C'},positionMs:0};nextTrack=null;listeners.forEach(fn=>fn());
+ assert.equal(scenes[0].usage,true,'warm spare takes over without another rAF tick');
+ assert.equal(scenes[1].usage,false,'the previous current surface steps down during handoff');
+ step(650);assert.ok(scenes[0].positions.at(-1)>0,'promoted pooled surface is driven by the frame loop');
  state={...state,track:{source:'qq',id:'D'},positionMs:0};nextTrack=null;listeners.forEach(fn=>fn());stage.setSong(song('D'));await flush();
  assert.equal(scenes.filter(scene=>!scene.disposed).length,2,'manual skip created a third live surface');
  step(1200);assert.equal(scenes.filter(scene=>!scene.disposed).length,2,'after handoff exactly current + spare may stay alive');

@@ -506,6 +506,14 @@ export interface Settings {
     /** 检查更新/下载时直连 GitHub（绕过系统代理）；代理出口 IP 被限流时打开 */
     directConnection: boolean;
   };
+  /** 直播歌词输出：独立渲染，不参与主界面歌词与音频。 */
+  liveLyrics: {
+    enabled: boolean;
+    width: number;
+    height: number;
+    background: 'transparent' | 'solid' | 'green';
+    solidColor: string;
+  };
 }
 
 export type SettingsPatch = {
@@ -516,6 +524,7 @@ export type SettingsPatch = {
   osd?: Partial<Settings['osd']>;
   downloads?: Partial<Settings['downloads']>;
   updates?: Partial<Settings['updates']>;
+  liveLyrics?: Partial<Settings['liveLyrics']>;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -567,6 +576,7 @@ export const DEFAULT_SETTINGS: Settings = {
   osd: { enabled: true, hoverControls: true, showLyrics: true, showSpectrum: true, systemVolumeKeys: true, avoidFullscreen: true, holdMs: 2800 },
   downloads: { directory: '', quality: 'high', maxConcurrent: 2, fileNameTemplate: '{artist} - {title}', openFolderWhenDone: false },
   updates: { autoCheck: true, mode: 'auto', repo: '', directConnection: false },
+  liveLyrics: { enabled: false, width: 960, height: 300, background: 'transparent', solidColor: '#101014' },
 };
 
 const STORAGE_KEY = 'zilux2.settings';
@@ -756,6 +766,7 @@ export function normalizeSettings(raw: unknown): Settings {
   const osd = asObject(root.osd);
   const downloads = asObject(root.downloads);
   const updates = asObject(root.updates);
+  const live = asObject(root.liveLyrics);
 
   return {
     version: 1,
@@ -860,6 +871,13 @@ export function normalizeSettings(raw: unknown): Settings {
       mode: asEnum(updates.mode, UPDATE_MODES, DEFAULT_SETTINGS.updates.mode),
       repo: typeof updates.repo === 'string' ? updates.repo.trim() : '',
       directConnection: asBool(updates.directConnection, DEFAULT_SETTINGS.updates.directConnection),
+    },
+    liveLyrics: {
+      enabled: asBool(live.enabled, false),
+      width: asClampedInt(live.width, 480, 3840, 960),
+      height: asClampedInt(live.height, 160, 2160, 300),
+      background: asEnum(live.background, ['transparent', 'solid', 'green'] as const, 'transparent'),
+      solidColor: typeof live.solidColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(live.solidColor) ? live.solidColor : '#101014',
     },
   };
 }
@@ -991,6 +1009,7 @@ function mergePatch(base: Settings, patch: SettingsPatch): Settings {
     shortcuts: { ...base.shortcuts, ...patch.shortcuts },
     downloads: { ...base.downloads, ...patch.downloads },
     updates: { ...base.updates, ...patch.updates },
+    liveLyrics: { ...base.liveLyrics, ...patch.liveLyrics },
   };
 }
 

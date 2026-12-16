@@ -9,7 +9,7 @@ import { host } from '../core/bridge';
 import { onWindowActivity } from './pageLifecycle';
 import { pageImmersiveEnabled, refreshPageWallpaperSwitches } from '../wallpaper/client';
 import { getSettings, loadSettings, onSettingsChange } from '../core/settings';
-import { initOnline, onlineEndpoint, onOnlineChange } from '../online/client';
+import { initOnline, onlineEndpoint, onOnlineChange, type StreamInfo } from '../online/client';
 import type { OnlineTrack } from '../online/types';
 import {
   BG_BLUR_KEY,
@@ -27,8 +27,10 @@ import {
 } from './bgLyricsCover';
 import { currentLyricDoc, LyricsView, loadLyricDoc, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
 import { lumiereMode } from './lyricStage';
+import { reloadLyricFont } from './lyricFont';
 import { applyExternalPlayback, getTransitionTarget, onPlayer, peekUpcoming, playerState, setExternalPlaybackCommandSink } from './player';
 import { readCrossfadeDebug } from './crossfadeDeck';
+import { liveClockAtArrival, liveClockJumped, liveMediaAtArrival } from './liveOutputClock';
 
 /** 主窗口解析好的歌词文档快照键（含曲目与逐字时间轴）。 */
 const DOC_KEY = 'zilux2.bgLyricsDoc';
@@ -45,21 +47,32 @@ interface MediaPayload {
   durationMs?: number;
   positionMs?: number;
   playing?: boolean;
+  rate?: number;
+  sentAt?: number;
   title?: string;
   artist?: string;
   album?: string;
   coverUrl?: string;
   queue?: unknown[];
   queueIndex?: number;
+  streamInfo?: StreamInfo | null;
+  streamQuality?: string;
   spectrum?: number[];
   /** 无缝过渡进行中：AM 样式的「智能过渡」徽标靠它切字。 */
   transitioning?: boolean;
   transitionRemainingMs?: number;
 }
 
+/** 直播输出复用主程序的真实背景歌词舞台；唯一入口是 OBS 浏览器源的 /live/ 令牌路径。 */
+export function isLiveLyricsOutputScene(): boolean {
+  try {
+    return window.location.pathname.startsWith('/live/');
+  } catch { return false; }
+}
+
 export function isBackgroundLyricsScene(): boolean {
   try {
-    return new URLSearchParams(window.location.search).get('scene') === 'backgroundLyrics';
+    return new URLSearchParams(window.location.search).get('scene') === 'backgroundLyrics' || isLiveLyricsOutputScene();
   } catch {
     return false;
   }
@@ -135,7 +148,7 @@ export function installBackgroundLyricsPublisher(): void {
   let upcomingSignature='';
   let cueCheckedAt=-Infinity,cue={phase:'idle',nextTitle:'',bStartFileMs:0};
   const publishUpcoming=()=>{
-    if(!getSettings().general.backgroundLyrics)return;
+    if(!(getSettings().general.backgroundLyrics || getSettings().liveLyrics.enabled))return;
     const state=playerState();if(!state.track)return;
     const target=getTransitionTarget()??peekUpcoming()?.track??null;
     if(performance.now()-cueCheckedAt>=500){cue=readCrossfadeDebug();cueCheckedAt=performance.now();}
@@ -151,7 +164,7 @@ export function installBackgroundLyricsPublisher(): void {
 }
 
 function publishCurrent(force = false): void {
-  if (!getSettings().general.backgroundLyrics) {
+  if (!(getSettings().general.backgroundLyrics || getSettings().liveLyrics.enabled)) {
     publishedKey = '';
     settledEmptyKey = '';
     publishedSignature = '';
@@ -274,6 +287,9 @@ const STYLE_KEYS = new Set([
   'zilux2.lyricOffsets',
   'zilux2.lyricManual',
 ]);
+const STYLE_DYNAMIC_PREFIXES = ['zilux2.lyricFont.mode.', 'zilux2.lyricText.'] as const;
+const isStyleKey = (key: string | null): boolean => Boolean(key)
+  && (STYLE_KEYS.has(key as string) || STYLE_DYNAMIC_PREFIXES.some((prefix) => key!.startsWith(prefix)));
 
 let appliedSavedAt = -1;
 let appliedTrackKey = '';
@@ -309,6 +325,118 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
   // 首帧先别露歌词：行高/居中/字号都要等字体与布局算完，
   // 否则会先按兜底字体画一帧再跳到正确位置（用户看到的就是「闪现位移」）。
   document.documentElement.classList.add('is-bg-booting');
+  const liveOutput = isLiveLyricsOutputScene();
+  const liveBrowser = window.location.pathname.startsWith('/live/');
+  type LiveFrame = {
+    version?: number; sentAt?: number; media?: MediaPayload; track?: OnlineTrack | null;
+    doc?: LyricDoc | null; styles?: Record<string, string | null>;
+    output?: { width?: number; height?: number; background?: string; solidColor?: string };
+  };
+  let initialLiveFrame: LiveFrame | null = null;
+  const liveStateUrl = new URL('state', window.location.href).toString();
+  if (liveBrowser) {
+    // OBS 浏览器源是独立来源，不能读取主窗口的 localStorage；从随机令牌保护的只读端点取首帧，
+    // 在创建真实 LyricsView 之前写入同一组渲染数据与样式键。
+    try {
+      initialLiveFrame = await (await fetch(liveStateUrl, { cache: 'no-store' })).json() as LiveFrame;
+    } catch { initialLiveFrame = null; }
+    if (initialLiveFrame?.styles) {
+      for (const [key, value] of Object.entries(initialLiveFrame.styles)) {
+        try { if (value === null) window.localStorage.removeItem(key); else window.localStorage.setItem(key, value); } catch { /* ignore */ }
+      }
+    }
+    // 字体模块在导入时已经读过旧的 localStorage；首帧样式写入后必须再读一次，
+    // 否则浏览器源会拿空字体起舞台，直到用户再次打开设置才刷新。
+    reloadLyricFont();
+    if (initialLiveFrame?.track && initialLiveFrame.doc) {
+      try { window.localStorage.setItem(DOC_KEY, JSON.stringify({ track: initialLiveFrame.track, doc: initialLiveFrame.doc, savedAt: Date.now() })); } catch { /* ignore */ }
+    }
+  }
+  // 直播帧比主窗口的播放事件稀疏。所有时间快照（宿主 media 与直播帧）先合入同一条
+  // 单调本地时钟，再由 pushClock 平滑外推；不能让每个直播帧直接重置舞台锚点，
+  // 否则「文闪」等逐字/逐帧效果会被 140ms 一次的原始位置反复拉回，看起来像慢放。
+  // 浏览器源的首帧在启动 fetch 时就已经到达：先按帧龄补偿锚定，避免视图创建后
+  // 立即把 0ms/暂停写进共享时钟，等到第一次 160ms 轮询才跳回真实位置。
+  const initialMedia = liveOutput && liveBrowser ? initialLiveFrame?.media : undefined;
+  const initialClock = liveClockAtArrival(initialMedia, initialLiveFrame?.sentAt, Date.now());
+  const clock = { ...initialClock, syncedAt: performance.now() };
+  // 有首帧即可立即发布补偿后的真实位置；没有首帧的直播场景则等第一份有效快照，
+  // 不用占位的 0ms/暂停覆盖主播放器。普通桌面背景仍沿用原来的立即发布节奏。
+  let clockAnchored = !liveOutput || Boolean(initialMedia);
+  let pushedPositionMs = clockAnchored ? clock.positionMs : 0;
+  let lastTrackKeyPushed = initialMedia ? 'initial-live-frame' : '';
+  let lastPushedSignature = '';
+
+  const pushClock = (): void => {
+    // 窗口被遮住/最小化时不需要每 100ms 让歌词页全量重算一遍。
+    if (document.hidden && !liveOutput) return;
+    if (!clockAnchored) return;
+    const elapsed = clock.playing ? performance.now() - clock.syncedAt : 0;
+    let position = clock.positionMs + elapsed;
+    if (clock.durationMs > 0) position = Math.min(position, clock.durationMs);
+    // 宿主快照比本地外推略旧；四舍五入回跳会让行索引来回抖，
+    // 所以播放中只允许向前（真的 seek 由下面的跳变判断放行）。
+    if (clock.playing) position = Math.max(position, pushedPositionMs);
+    pushedPositionMs = position;
+    // 过渡状态也算进签名：过渡开始/结束那一下位置可能几乎没动。
+    const signature = `${clock.playing ? 1 : 0}|${Math.round(position)}|${Math.round(clock.durationMs)}|${clock.transitioning ? 1 : 0}`;
+    if (signature === lastPushedSignature) return;
+    lastPushedSignature = signature;
+    applyExternalPlayback({
+      positionMs: position,
+      durationMs: clock.durationMs,
+      playing: clock.playing,
+      transitioning: clock.transitioning,
+    });
+  };
+
+  /** 合入一份主播放器时间快照并立即平滑推出一帧。 */
+  const synchronizeExternalClock = (payload: {
+    positionMs?: number; durationMs?: number; playing?: unknown;
+    transitioning?: unknown; transitionRemainingMs?: unknown;
+  }): void => {
+    const previous = clock.positionMs;
+    const next = typeof payload.positionMs === 'number' && Number.isFinite(payload.positionMs)
+      ? Math.max(0, payload.positionMs) : previous;
+    // 明显跳转或落在已外推位置后方较远处，都是用户回退/seek，重置单调基线；
+    // 少量回正留给正常快照的传输抖动。固定 2 秒门限会把 10s→9s 这类短回退钉住。
+    if (liveClockJumped(next, previous, pushedPositionMs)) pushedPositionMs = next;
+    clock.positionMs = next;
+    if (typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs)) {
+      clock.durationMs = Math.max(0, payload.durationMs);
+    }
+    clock.playing = payload.playing === true;
+    clock.transitioning = payload.transitioning === true
+      || (typeof payload.transitionRemainingMs === 'number' && payload.transitionRemainingMs > 0);
+    clock.syncedAt = performance.now();
+    clockAnchored = true;
+    const track = playerState().track;
+    if (track) {
+      const key = trackKey(track);
+      if (key !== lastTrackKeyPushed) {
+        lastTrackKeyPushed = key;
+        pushedPositionMs = next;
+      }
+    }
+    pushClock();
+  };
+
+  if (liveOutput) {
+    document.documentElement.classList.add('is-live-output');
+    const media = initialLiveFrame?.media;
+    if (liveBrowser && (media || initialLiveFrame?.track)) {
+      applyExternalPlayback({
+        playing: clock.playing,
+        positionMs: clock.positionMs,
+        durationMs: clock.durationMs,
+        track: initialLiveFrame?.track ?? null,
+        queue: (media?.queue ?? []) as OnlineTrack[],
+        index: media?.queueIndex ?? 0,
+        streamInfo: media?.streamInfo ?? null,
+        streamQuality: media?.streamQuality ?? '',
+      });
+    }
+  }
   setExternalLyricMode(true);
   // 背景页也要拿到宿主的在线源端点：封面是回环绝对地址，重启后端口会变，需要按当前端点重拼。
   initOnline();
@@ -322,7 +450,26 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
 
   const view = new LyricsView(() => undefined);
   view.root.classList.add('is-background-lyrics');
+  if (liveOutput) view.root.classList.add('is-live-output');
   document.body.append(view.root);
+  // 直播输出只改变舞台外的画布底色；舞台内部仍完全由真实歌词效果、字体、动效和颜色设置决定。
+  const defaultLook = getSettings().liveLyrics;
+  let liveLook: { width?: number; height?: number; background?: string; solidColor?: string } = initialLiveFrame?.output ?? defaultLook;
+  const applyLiveLook = (next?: LiveFrame['output']): void => {
+    if (!liveOutput) return;
+    if (next) liveLook = { ...liveLook, ...next };
+    const background = liveLook.background === 'green' || liveLook.background === 'solid' ? liveLook.background : 'transparent';
+    const solid = typeof liveLook.solidColor === 'string' && /^#[0-9a-f]{6}$/i.test(liveLook.solidColor) ? liveLook.solidColor : '#101014';
+    const bg = background === 'green' ? '#00ff00' : background === 'solid' ? solid : 'transparent';
+    document.documentElement.dataset.liveBackground = background;
+    document.documentElement.style.setProperty('--live-output-bg', bg);
+    document.documentElement.style.background = bg;
+    document.body.style.background = bg;
+  };
+  applyLiveLook();
+  if (liveOutput && liveBrowser && initialLiveFrame?.media) {
+    view.applyExternalSpectrum(initialLiveFrame.media.spectrum ?? []);
+  }
 
   // 壁纸由 main.ts 的 startWallpaperLayer() 铺好（#wallpaper-root 挂在 body 上）。
   // 这一页**不再**自己新建一层：那会把同一段视频解第二遍，用户看到的就是「两个壁纸」。
@@ -636,6 +783,7 @@ window.addEventListener('storage', (event) => {
       applyExternalPlayback({ track: snapshot.track });
     }
     view.applyExternalDoc(snapshot.doc);
+    view.root.classList.toggle('is-live-empty', snapshot.doc.lines.length === 0);
     applyCoverStyle(false);
     // 换歌时封面走预载 + 交叉淡化；同一首只是歌词来源刷新，不动封面。
     applyCoverImage(trackChanged);
@@ -700,37 +848,95 @@ window.addEventListener('storage', (event) => {
       return;
     }
     // 样式/偏移类设置改了才重绘；其它键（播放进度、统计、封面缓存…）不碰歌词树。
-    if (event.key && STYLE_KEYS.has(event.key)) view.refreshSharedStyle();
+    if (isStyleKey(event.key)) view.refreshSharedStyle();
   });
 
-  const clock = { positionMs: 0, durationMs: 0, playing: false, syncedAt: performance.now(), transitioning: false };
-  let pushedPositionMs = 0;
-  let lastTrackKeyPushed = '';
-  let lastPushedSignature = '';
-
-  const pushClock = (): void => {
-    // 窗口被遮住/最小化时不需要每 100ms 让歌词页全量重算一遍。
-    if (document.hidden) return;
-    const elapsed = clock.playing ? performance.now() - clock.syncedAt : 0;
-    let position = clock.positionMs + elapsed;
-    if (clock.durationMs > 0) position = Math.min(position, clock.durationMs);
-    // 宿主快照 1 秒才来一次，采样点比本地外推略旧；四舍五入回跳会让行索引来回抖，
-    // 所以播放中只允许向前（真的 seek 由下面的跳变判断放行）。
-    if (clock.playing) position = Math.max(position, pushedPositionMs);
-    pushedPositionMs = position;
-    // 暂停且位置/时长都没变时跳过：重复推同一帧只会触发一次没有任何变化的整页同步。
-    // 过渡状态也算进签名：过渡开始/结束那一下位置可能几乎没动，
-    // 不算进来就会整段过渡都推不出「智能过渡」徽标要的切换。
-    const signature = `${clock.playing ? 1 : 0}|${Math.round(position)}|${Math.round(clock.durationMs)}|${clock.transitioning ? 1 : 0}`;
-    if (signature === lastPushedSignature) return;
-    lastPushedSignature = signature;
-    applyExternalPlayback({
-      positionMs: position,
-      durationMs: clock.durationMs,
-      playing: clock.playing,
-      transitioning: clock.transitioning,
-    });
-  };
+  if (liveOutput) {
+    let lastFrameAt = 0;
+    let lastDocJson = '';
+    let lastStyles = '';
+    // 浏览器源从回环只读事件流收帧，再交给真实 LyricsView：
+    // 文档、播放时钟、外观键完全沿用主界面。
+    const applyLiveFrame = (frame: LiveFrame | undefined): void => {
+      if (!frame || frame.version !== 2 || typeof frame.sentAt !== 'number' || frame.sentAt === lastFrameAt) return;
+      lastFrameAt = frame.sentAt;
+      const styles = JSON.stringify(frame.styles ?? {});
+      if (styles !== lastStyles) {
+        lastStyles = styles;
+        for (const [key, value] of Object.entries(frame.styles ?? {})) {
+          try {
+            if (value === null) {
+              if (window.localStorage.getItem(key) !== null) window.localStorage.removeItem(key);
+            } else if (window.localStorage.getItem(key) !== value) window.localStorage.setItem(key, value);
+          } catch { /* ignore */ }
+        }
+        reloadLyricFont(true);
+        reloadSharedLyricSettings();
+        view.refreshSharedStyle();
+      }
+      const docJson = JSON.stringify(frame.doc ?? null);
+      if (frame.track && frame.doc && docJson !== lastDocJson) {
+        lastDocJson = docJson;
+        writeSnapshot(frame.track, frame.doc);
+        view.root.classList.remove('is-live-empty');
+        receiveSnapshot(true);
+      } else if (!frame.doc && lastDocJson !== 'null') {
+        lastDocJson = 'null';
+        // 纯音乐、加载中或当前确实没有歌词：清掉上一首的文档，舞台不留旧歌词。
+        try { window.localStorage.removeItem(DOC_KEY); } catch { /* ignore */ }
+        view.applyExternalDoc(null);
+        view.root.classList.add('is-live-empty');
+      }
+      const media = frame.media;
+      if (media) {
+        if (Array.isArray(media.spectrum)) view.applyExternalSpectrum(media.spectrum);
+        // 歌名/队列可以随帧刷新；时钟必须交给统一外推器，不能直接拿稀疏快照重置舞台。
+        applyExternalPlayback({
+          track: frame.track ?? undefined,
+          queue: (media.queue ?? []) as OnlineTrack[],
+          index: media.queueIndex ?? 0,
+          streamInfo: media.streamInfo ?? null,
+          streamQuality: media.streamQuality ?? '',
+        });
+        // 帧龄时间戳来自发布器写在帧顶层的 sentAt（浏览器 JSON 和原生消息共用）。
+        // 同机 Date.now 可比：把排队与传输时间按播放速率补进位置，避免稳定晚于主窗。
+        // 偶发时钟回拨、暂停帧或异常大的延迟夹到 [0, 1000]ms，不让时间轴倒退或飞跳。
+        synchronizeExternalClock(liveMediaAtArrival(media, frame.sentAt, Date.now()));
+      }
+      applyLiveLook(frame.output);
+    };
+    const applyFrameText = (text: string): void => {
+      try { applyLiveFrame(JSON.parse(text) as LiveFrame); } catch { /* 损坏的帧不覆盖上一帧。 */ }
+    };
+    if (liveBrowser) {
+      // OBS 浏览器源没有 WebView2 宿主桥。优先使用一条持久事件流：宿主每次 Publish
+      // 立即推送最新完整帧，省掉 160ms 轮询建连、整帧排队和 JSON 重复解析的抖动。
+      const liveEventsUrl = new URL('events', window.location.href).toString();
+      if (typeof EventSource === 'function') {
+        const events = new EventSource(liveEventsUrl);
+        events.onmessage = (event) => {
+          if (typeof event.data === 'string' && event.data.length <= 16 * 1024 * 1024) applyFrameText(event.data);
+        };
+        window.addEventListener('pagehide', () => events.close(), { once: true });
+      }
+      // 极旧引擎没有 EventSource 时退回只读轮询；有事件流时不叠加定时器。
+      // 事件流由浏览器自动重连，主程序退出时连接断开、页面保留最后一张稳定帧。
+      if (typeof EventSource !== 'function') {
+      let polling = false;
+      const timer = window.setInterval(async () => {
+        if (polling) return;
+        polling = true;
+        try {
+          const response = await fetch(liveStateUrl, { cache: 'no-store' });
+          if (!response.ok) return;
+          applyLiveFrame(await response.json() as LiveFrame);
+        } catch { /* 直播结束或主程序退出时静默等待，页面保持最后一帧 */ }
+        finally { polling = false; }
+      }, 160);
+      window.addEventListener('pagehide', () => window.clearInterval(timer), { once: true });
+      }
+    }
+  }
 
   host.onMessage((message) => {
     if (message.type !== 'media') return;
@@ -744,26 +950,14 @@ window.addEventListener('storage', (event) => {
       applyExternalPlayback({ queue, index });
     }
     if (Array.isArray(payload.spectrum)) view.applyExternalSpectrum(payload.spectrum);
-    const previous = clock.positionMs;
-    const next = typeof payload.positionMs === 'number' ? Math.max(0, payload.positionMs) : previous;
-    // 明显的前后跳（>2 秒）视为用户 seek，重置单调基线；正常刷新允许小幅回正。
-    if (Math.abs(next - previous) > 2000) pushedPositionMs = next;
-    clock.positionMs = next;
-    if (typeof payload.durationMs === 'number') clock.durationMs = Math.max(0, payload.durationMs);
-    clock.playing = payload.playing === true;
-    // 背景页没有播放引擎，过渡状态只能由主窗口转发；只认 true，缺失即「没在过渡」。
-    clock.transitioning = payload.transitioning === true
-      || (typeof payload.transitionRemainingMs === 'number' && payload.transitionRemainingMs > 0);
-    clock.syncedAt = performance.now();
-    const track = playerState().track;
-    if (track) {
-      const key = trackKey(track);
-      if (key !== lastTrackKeyPushed) {
-        lastTrackKeyPushed = key;
-        pushedPositionMs = next;
-      }
+    if ('streamInfo' in payload || 'streamQuality' in payload) {
+      applyExternalPlayback({
+        streamInfo: payload.streamInfo ?? null,
+        streamQuality: payload.streamQuality ?? '',
+      });
     }
-    pushClock();
+    // 背景页没有播放引擎，过渡状态只能由主窗口转发；只认 true，缺失即「没在过渡」。
+    synchronizeExternalClock(payload);
   });
 
   clockId = window.setInterval(pushClock, CLOCK_INTERVAL_MS);

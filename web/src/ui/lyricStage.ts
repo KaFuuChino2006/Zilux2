@@ -1,11 +1,12 @@
 import { lyricDominantLang, lyricFontFamilyFor } from './lyricFont';
 
 /** 播放效果标识与历史存档兼容。 */
-export type LumiereMode = 'off' | 'pixel' | 'candy' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'zhaixing' | 'shijian' | 'poem' | 'pressure' | 'am';
+export type LumiereMode = 'off' | 'pixel' | 'candy' | 'signal' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'zhaixing' | 'shijian' | 'poem' | 'pressure' | 'am';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
   { id: 'pixel', label: '像素旅途', hint: '和围巾小狐一起踩过歌词，在落日海港、森林与星河间穿行。' },
   { id: 'candy', label: '糖果飞行', hint: '糖衣字逐词弹出，镜头在分层画面间穿越、下落与翻转，可跟随封面配色。' },
+  { id: 'signal', label: '失真频道', hint: '歌词在弧面电视上接力点亮，镜头绕到背面站台时，整句汇入主屏。' },
   { id: 'flow', label: '拼合', hint: '按句分镜排版、镜头连续推移，歌词逐字入场；网点几何底纹配反色大字，强节奏的歌最带感' },
   { id: 'wenflash', label: '文闪', hint: '逐字落位，旧句停留后散开' },
   { id: 'overlap', label: '重合', hint: '逐字运镜，上一句留在画面中，隔一句再退出' },
@@ -31,6 +32,11 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/** 直播输出在另一个窗口/浏览器来源写入了共享设置；丢弃本窗口的缓存，下一次读取以存储为准。 */
+export function reloadLumiereMode(): void {
+  cachedLumiereMode = null;
+}
+
 /** 当前播放效果（只在歌词页生效）。已删掉的「几何 / PV / 绘光 / 光场」存档统一回落到「关闭」。 */
 export function lumiereMode(): LumiereMode {
   if (cachedLumiereMode !== null) return cachedLumiereMode;
@@ -39,7 +45,7 @@ export function lumiereMode(): LumiereMode {
     const raw = localStorage.getItem(STORE_KEY);
     // 「房间」「唱片」是后加的整页场景；「几何」「PV」已删除；「光场」已删除不再复活；
     // 「绘光」被「纯字」取代，存档直接落到纯字。
-    if (raw === 'pixel' || raw === 'candy') mode = raw;
+    if (raw === 'pixel' || raw === 'candy' || raw === 'signal') mode = raw;
     else if (raw === 'room') mode = 'room';
     else if (raw === 'sakura') mode = 'sakura';
     else if (raw === 'vinyl') mode = 'vinyl';

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import type { backdropFrame } from './candyBackdrop';
 
 export function candySky(scene: T.Scene, plane: T.PlaneGeometry) {
   const uniforms = {
@@ -6,6 +7,7 @@ export function candySky(scene: T.Scene, plane: T.PlaneGeometry) {
     sun: { value: new T.Color() },
     ice: { value: new T.Color() },
     drift: { value: new T.Vector2() },
+    lens: { value: new T.Vector4() },
     time: { value: 0 },
     aspect: { value: 1 },
     light: { value: 0 },
@@ -18,10 +20,13 @@ export function candySky(scene: T.Scene, plane: T.PlaneGeometry) {
  void main(){ v=uv; gl_Position=vec4(position.xy*2.,.999,1.); }`,
     fragmentShader: `uniform vec3 paper,sun,ice;
  uniform vec2 drift;
+ uniform vec4 lens;
  uniform float time,aspect,light;
  varying vec2 v;
  void main(){
- vec2 p=v-.5;
+ vec2 p=(v-.5)*vec2(aspect,1.);
+ p=mat2(lens.x,-lens.y,lens.y,lens.x)*p-lens.zw;
+ p.x/=aspect;
  vec3 base=mix(paper,sun,smoothstep(.0,1.25,length(p-vec2(.4,.28))));
  base=mix(base,ice,.72*exp(-4.*dot(p+vec2(-.31,.23),p+vec2(-.31,.23))));
  float glow=.37*exp(-3.*dot(p,p));
@@ -46,7 +51,17 @@ export function candySky(scene: T.Scene, plane: T.PlaneGeometry) {
   scene.add(sky);
   const temp = new T.Color();
   return {
-    update(from: string[], to: string[], t: number, sec: number, aspect: number, x: number, y: number, light: number) {
+    update(
+      from: string[],
+      to: string[],
+      t: number,
+      sec: number,
+      aspect: number,
+      x: number,
+      y: number,
+      light: number,
+      frame: ReturnType<typeof backdropFrame>,
+    ) {
       uniforms.paper.value.set(from[0]).lerp(temp.set(to[0]), t);
       uniforms.sun.value.set(from[1]).lerp(temp.set(to[1]), t);
       uniforms.ice.value.set(from[3]).lerp(temp.set(to[3]), t);
@@ -54,6 +69,12 @@ export function candySky(scene: T.Scene, plane: T.PlaneGeometry) {
       uniforms.light.value = light;
       uniforms.aspect.value = aspect;
       uniforms.drift.value.set(x, y);
+      uniforms.lens.value.set(
+        Math.cos(frame.angle) / frame.zoom,
+        Math.sin(frame.angle) / frame.zoom,
+        frame.driftX,
+        frame.driftY,
+      );
     },
     dispose() {
       mat.dispose();

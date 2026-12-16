@@ -188,6 +188,9 @@ internal sealed class WebViewHost : IDisposable
 {
     private const int MaxMessageChars = 64 * 1024;
     private const int MaxAirPlayMessageChars = 8 * 1024;
+    // 直播歌词帧包含真实逐字歌词、完整外观快照和当前队列，会超过普通控制消息的 64K 上限。
+    // 该通道只接收主页面发来的只读展示数据，单独放宽上限，其余消息仍严格保持原限制。
+    private const int MaxLiveLyricsMessageChars = 1024 * 1024;
 
     // Contract 3.2: keep Chromium from throttling a mostly-static, occasionally occluded window.
     private static readonly string BrowserArguments =
@@ -320,36 +323,76 @@ internal sealed class WebViewHost : IDisposable
     const hardEdgeAt = (x, y) => x <= HARD_EDGE || x >= window.innerWidth - HARD_EDGE ||
         y <= HARD_EDGE || y >= window.innerHeight - HARD_EDGE;
 
+    // 与 pointerdown 使用同一套判定：可交互元素/滚动条上不抢缩放，最外 2px 例外。
+    // 这样光标提示和实际能拖的区域完全一致。
+    const resizeEdgeAt = (event) => {
+        const edge = edgeAt(event.clientX, event.clientY);
+        if (!edge) return '';
+        if (hardEdgeAt(event.clientX, event.clientY)) return edge;
+        const onInteractive = event.target instanceof Element && !!event.target.closest(INTERACTIVE);
+        if (onInteractive) return '';
+        if (isOverScrollbar(event)) return '';
+        return edge;
+    };
+
+    const EDGE_CURSORS = {
+        left: 'ew-resize', right: 'ew-resize', top: 'ns-resize', bottom: 'ns-resize',
+        topleft: 'nwse-resize', bottomright: 'nwse-resize',
+        topright: 'nesw-resize', bottomleft: 'nesw-resize',
+    };
+    const EDGE_NAMES = Object.keys(EDGE_CURSORS);
+    let edgeCursorStyle = null;
+    const setResizeCursor = (edge) => {
+        if (!document.documentElement) return;
+        if (!edgeCursorStyle) {
+            edgeCursorStyle = document.createElement('style');
+            edgeCursorStyle.textContent = EDGE_NAMES.map((name) =>
+                `html.zl-edge-${name}, html.zl-edge-${name} * { cursor: ${EDGE_CURSORS[name]} !important; }`
+            ).join('\n');
+            document.documentElement.appendChild(edgeCursorStyle);
+        }
+        for (const name of EDGE_NAMES) {
+            document.documentElement.classList.toggle(`zl-edge-${name}`, name === edge);
+        }
+    };
+
     window.addEventListener('pointerdown', (event) => {
         if (event.button !== 0 || event.defaultPrevented) return;
-        const edge = edgeAt(event.clientX, event.clientY);
+        const edge = resizeEdgeAt(event);
         if (!edge) return;
-
-        // 页面边缘的交互元素优先：按钮/链接/输入框贴着边时不能被抢成窗口缩放。
-        // 但最外 2px 例外，否则贴边按钮会吃掉整条缩放热区。
-        const onInteractive = event.target instanceof Element && !!event.target.closest(INTERACTIVE);
-        if (onInteractive && !hardEdgeAt(event.clientX, event.clientY)) return;
-        if (!hardEdgeAt(event.clientX, event.clientY) && isOverScrollbar(event)) return;
 
         event.preventDefault();
         event.stopPropagation();
-        window.chrome.webview.postMessage({ v: 1, type: 'resize', edge });
+        // 把按下瞬间的页面坐标一并交给宿主：宿主用客户区在屏幕上的原点 + 当前 DPI
+        // 还原成物理屏幕坐标再启动系统缩放循环。若宿主收到消息时现取 GetCursorPos，
+        // 快速拖动期间光标已经移开的距离会被当成新的抓取偏移，窗口边缘就会一直
+        // 落后光标一段（手感上就是「鼠标位置不准」）。
+        window.chrome.webview.postMessage({
+            v: 1, type: 'resize', edge,
+            x: Math.round(event.clientX * 100) / 100,
+            y: Math.round(event.clientY * 100) / 100,
+        });
     }, true);
 
-    // 光标提示：靠近边缘时换成缩放光标，用户能看出「这里可以拖」。
-    // 只在指针状态变化时写一次 style，避免每次移动都改 DOM。
+    // 光标提示：靠近边缘时换成缩放光标。页面里的 canvas / 标题栏经常自带
+    // grab / pointer / default，只写 documentElement.style.cursor 会被子元素
+    // 覆盖，所以用 html 上的 zl-edge-* 类 + !important 规则强制统一。
     let cursorEdge = '';
-    window.addEventListener('pointermove', (event) => {
-        const next = edgeAt(event.clientX, event.clientY);
+    const updateCursor = (event) => {
+        const next = resizeEdgeAt(event);
         if (next === cursorEdge) return;
         cursorEdge = next;
-        const map = {
-            left: 'ew-resize', right: 'ew-resize', top: 'ns-resize', bottom: 'ns-resize',
-            topleft: 'nwse-resize', bottomright: 'nwse-resize',
-            topright: 'nesw-resize', bottomleft: 'nesw-resize',
-        };
-        document.documentElement.style.cursor = map[next] ?? '';
-    }, { passive: true });
+        setResizeCursor(next);
+    };
+    const clearCursor = () => {
+        if (!cursorEdge) return;
+        cursorEdge = '';
+        setResizeCursor('');
+    };
+    window.addEventListener('pointermove', updateCursor, { passive: true });
+    window.addEventListener('pointercancel', clearCursor, { passive: true });
+    window.addEventListener('pointerleave', clearCursor, { passive: true });
+    window.addEventListener('blur', clearCursor);
 })();
 """;
 
@@ -867,7 +910,7 @@ internal sealed class WebViewHost : IDisposable
                 return;
             }
 
-            if (json.Length > MaxMessageChars)
+            if (json.Length > MaxLiveLyricsMessageChars)
             {
                 HostLog.Warn($"webview2.message rejected: too large ({json.Length} chars)");
                 return;
@@ -888,6 +931,11 @@ internal sealed class WebViewHost : IDisposable
             }
 
             var type = ReadString(root, "type");
+            if (!string.Equals(type, "liveLyricsState", StringComparison.Ordinal) && json.Length > MaxMessageChars)
+            {
+                HostLog.Warn($"webview2.message rejected: too large ({json.Length} chars)");
+                return;
+            }
             // 契约 §12：AirPlay 单条消息 ≤8KB（整体 64KB 上限保留给 local 等批量通道）。
             if (string.Equals(type, "airplay", StringComparison.Ordinal) && json.Length > MaxAirPlayMessageChars)
             {
@@ -950,7 +998,10 @@ internal sealed class WebViewHost : IDisposable
                     break;
 
                 case "resize":
-                    _window.BeginResize(ReadString(root, "edge") ?? string.Empty);
+                    _window.BeginResize(
+                        ReadString(root, "edge") ?? string.Empty,
+                        ReadFiniteDoubleOrNull(root, "x"),
+                        ReadFiniteDoubleOrNull(root, "y"));
                     break;
 
                 case "log":
@@ -971,6 +1022,15 @@ internal sealed class WebViewHost : IDisposable
                     HandleMediaMessage(root);
                     // 桌面背景歌词窗口没有自己的播放引擎：把主页面这一份媒体快照原样转发过去。
                     _window.ForwardToBackgroundLyrics(json);
+                    break;
+                case "liveLyricsState":
+                    if (root.TryGetProperty("state", out var liveState) && liveState.ValueKind == JsonValueKind.Object)
+                    {
+                        _window.ForwardToLiveLyrics(liveState.GetRawText());
+                    }
+                    break;
+                case "liveLyricsInfo":
+                    SendLiveLyricsInfo();
                     break;
                 case "audio":
                     HandleAudioMessage(root);
@@ -2864,6 +2924,11 @@ internal sealed class WebViewHost : IDisposable
         PostJson("{\"v\":1,\"type\":\"command\",\"action\":\"openQuickSettings\"}");
     }
 
+    internal void SendLiveLyricsInfo()
+    {
+        PostJson("{\"v\":1,\"type\":\"liveLyricsInfo\",\"info\":" + _window.GetLiveLyricsInfoJson() + "}");
+    }
+
     private void PostJson(string json)
     {
         // 调用方可能来自 HTTP 线程（在线服务与更新推送）：CoreWebView2 是 UI 线程亲和对象，
@@ -3115,6 +3180,16 @@ internal sealed class WebViewHost : IDisposable
         }
 
         return element.TryGetDouble(out var value) && double.IsFinite(value) ? value : 0;
+    }
+
+    private static double? ReadFiniteDoubleOrNull(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var element) || element.ValueKind != JsonValueKind.Number)
+        {
+            return null;
+        }
+
+        return element.TryGetDouble(out var value) && double.IsFinite(value) ? value : null;
     }
 
     private static int ReadInt(JsonElement root, string name, int fallback)

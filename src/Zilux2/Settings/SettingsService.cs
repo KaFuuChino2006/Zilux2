@@ -18,7 +18,7 @@ internal sealed class SettingsService : IDisposable
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions FileJsonOptions = new() { WriteIndented = true };
 
-    private static readonly string[] KnownTopLevelKeys = { "version", "general", "appearance", "playback", "downloads", "updates", "shortcuts", "remote", "wallpaper", "osd" };
+    private static readonly string[] KnownTopLevelKeys = { "version", "general", "appearance", "playback", "downloads", "updates", "shortcuts", "remote", "wallpaper", "osd", "liveLyrics" };
 
     /// <summary>快捷键字符串的最大长度；超长按非法值回落，避免把垃圾写进 settings.json。</summary>
     private const int MaxShortcutChars = 64;
@@ -641,6 +641,25 @@ internal sealed class SettingsService : IDisposable
         return Path.Combine(HostFolders.Root, "settings.json");
     }
 
+    internal LiveLyricsSettings LiveLyricsSnapshot
+    {
+        get { lock (_gate) { return _state.LiveLyrics.Clone(); } }
+    }
+
+    internal event Action? LiveLyricsChanged;
+
+    internal void UpdateLiveLyrics(Action<LiveLyricsSettings> mutate)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            mutate(_state.LiveLyrics);
+            MarkDirtyLocked();
+        }
+        try { LiveLyricsChanged?.Invoke(); }
+        catch (Exception exception) { HostLog.Error("[liveLyrics] changed handler failed", exception); }
+    }
+
     // Full snapshot pushed to the page (contract section 3.2). Serialized under the lock so a
     // concurrent patch can never hand out a half-updated state.
     internal string CreateSnapshotJson()
@@ -665,6 +684,7 @@ internal sealed class SettingsService : IDisposable
         var wallpaperChanged = false;
         var osdChanged = false;
         var appearanceChanged = false;
+        var liveLyricsChanged = false;
         lock (_gate)
         {
             if (_disposed)
@@ -713,6 +733,7 @@ internal sealed class SettingsService : IDisposable
             wallpaperChanged = keys.Exists(key => key.StartsWith("wallpaper.", StringComparison.Ordinal));
             osdChanged = keys.Exists(key => key.StartsWith("osd.", StringComparison.Ordinal));
             appearanceChanged = keys.Exists(key => key.StartsWith("appearance.", StringComparison.Ordinal));
+            liveLyricsChanged = keys.Exists(key => key.StartsWith("liveLyrics.", StringComparison.Ordinal));
         }
 
         // 回调放到锁外：监听方（MainWindow）会回头读 ShortcutsSnapshot 并注销/注册热键，
@@ -741,6 +762,11 @@ internal sealed class SettingsService : IDisposable
         {
             RaiseAppearanceChanged();
         }
+        if (liveLyricsChanged)
+        {
+            try { LiveLyricsChanged?.Invoke(); }
+            catch (Exception exception) { HostLog.Error("[liveLyrics] changed handler failed", exception); }
+        }
     }
 
     internal void Reset()
@@ -766,6 +792,8 @@ internal sealed class SettingsService : IDisposable
         RaiseWallpaperChanged();
         RaiseOsdChanged();
         RaiseAppearanceChanged();
+        try { LiveLyricsChanged?.Invoke(); }
+        catch (Exception exception) { HostLog.Error("[liveLyrics] changed handler failed", exception); }
     }
 
     public void Dispose()
@@ -1036,6 +1064,7 @@ internal sealed class SettingsService : IDisposable
             or "visualizerEnabled" or "visualizerStyle" or "beatStrength"
             or "gridDensity" or "thumbConcurrency" or "watchFolders"
             or "cacheKeepDays" or "diagnosticsOpen",
+        "liveLyrics" => name is "enabled" or "mode" or "width" or "height" or "background" or "solidColor",
         _ => false,
     };
 
@@ -1546,6 +1575,20 @@ internal sealed class SettingsService : IDisposable
             o.SystemVolumeKeys = ReadBool(osd, "systemVolumeKeys", o.SystemVolumeKeys, "osd.systemVolumeKeys", keys);
             o.AvoidFullscreen = ReadBool(osd, "avoidFullscreen", o.AvoidFullscreen, "osd.avoidFullscreen", keys);
             o.HoldMs = ReadIntInRange(osd, "holdMs", 1500, 6000, o.HoldMs, "osd.holdMs", keys);
+        }
+
+        if (TryGetObject(document, "liveLyrics", out var liveLyrics))
+        {
+            var l = state.LiveLyrics;
+            l.Enabled = ReadBool(liveLyrics, "enabled", l.Enabled, "liveLyrics.enabled", keys);
+            // 旧版的 mode（window/browser）已退役：保留未知键原样写回，避免覆盖用户旧配置；
+            // 运行时不再读取它，直播歌词只有浏览器源一种输出方式。
+            l.Width = ReadIntInRange(liveLyrics, "width", 480, 3840, l.Width, "liveLyrics.width", keys);
+            l.Height = ReadIntInRange(liveLyrics, "height", 160, 2160, l.Height, "liveLyrics.height", keys);
+            l.Background = ReadEnum(liveLyrics, "background", LiveLyricsSettings.Backgrounds,
+                l.Background, "liveLyrics.background", keys);
+            var color = ReadPlainString(liveLyrics, "solidColor", 7, l.SolidColor, "liveLyrics.solidColor", keys);
+            if (System.Text.RegularExpressions.Regex.IsMatch(color, "^#[0-9a-fA-F]{6}$")) l.SolidColor = color.ToLowerInvariant();
         }
 
         return keys;

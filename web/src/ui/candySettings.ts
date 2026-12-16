@@ -4,6 +4,7 @@ import { layouts } from './candyDesign';
 import { styles } from './candyMotion';
 export const candyKey = 'zilux2.candy';
 export const reveals = ['自动混合', '逐词', '逐字母'];
+export const holds = ['自动轮换', '果冻摇晃', '汽泡鼓起', '丝带起伏', '手风琴', '吊糖钟摆', '星环螺旋'];
 export const defaults = {
   deepEnabled: true,
   dropEnabled: true,
@@ -15,6 +16,8 @@ export const defaults = {
   routeIds: [] as number[],
   layoutIds: [] as number[],
   styleIds: [] as number[],
+  holdIds: [] as number[],
+  hold: 0,
   paletteIds: [] as number[],
   reveal: 0,
   route: 0,
@@ -28,6 +31,8 @@ export const defaults = {
   cameraSpring: 1,
   levity: 1,
   travel: 1050,
+  quickCut: 1600,
+  returnTime: 1250,
   bank: 1,
   pull: 1,
   beat: 1,
@@ -49,10 +54,12 @@ export const sliders = [
   ['depth', '纵深距离', 0.55, 1.65, 0.05],
   ['spacing', '画面间距', 1, 1.9, 0.01],
   ['spring', '文字弹性', 0, 1.5, 0.05],
-  ['jelly', '长音果冻摇晃', 0, 1.5, 0.05],
+  ['jelly', '长音动效强度', 0, 1.5, 0.05],
   ['cameraSpring', '镜头回弹', 0, 1.5, 0.05],
   ['levity', '漂浮幅度', 0, 1.5, 0.05],
   ['travel', '换镜时长', 450, 1550, 50],
+  ['quickCut', '快切阈值', 0, 3200, 100],
+  ['returnTime', '回到全景时长', 500, 2400, 50],
   ['bank', '旋转幅度', 0, 1.3, 0.05],
   ['pull', '推拉幅度', 0, 1.5, 0.05],
   ['guidance', '逐词引导幅度', 0, 1.4, 0.05],
@@ -81,6 +88,7 @@ export function candyOptions(): CandyOptions {
       ['route', 'routeIds', 1, routes.length],
       ['layout', 'layoutIds', 1, layouts.length],
       ['style', 'styleIds', 1, styles.length],
+      ['hold', 'holdIds', 1, holds.length],
       ['palette', 'paletteIds', 0, 5],
     ] as const) {
       const raw: unknown[] = Array.isArray(v[pool]) ? v[pool] : [result[field]];

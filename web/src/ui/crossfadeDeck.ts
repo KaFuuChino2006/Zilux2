@@ -8947,13 +8947,13 @@ export function buildCrossfadeSection(scope: Disposers | null): HTMLElement {
       {
         value: true,
         label: '开启',
-        title: '按两首分析出的 LUFS 预调 B 的增益（±6 dB 内），避免下一首明显更轻或更响（需要两首都已分析）',
+        title: '按两首分析出的 LUFS 预调 B 的增益（±3 dB 内），避免下一首明显更轻或更响（需要两首都已分析）',
       },
     ],
     onPick: (value) => {
       writeCrossfadeSettings({ loudnessMatch: value });
       paint();
-      toast(value ? '响度对齐：已开启（B 按 LUFS 预调 ±6 dB）' : '响度对齐：已关闭');
+      toast(value ? '响度对齐：已开启（B 按 LUFS 预调 ±3 dB）' : '响度对齐：已关闭');
     },
   });
   const handoffRow = segmentedControl<boolean>({

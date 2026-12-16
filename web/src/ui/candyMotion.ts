@@ -15,7 +15,12 @@ export const styles = [
   '摇摆接力',
   '花瓣展开',
   '波浪落笔',
+  '气球悬停',
+  '水母舒展',
+  '流光冲线',
 ];
+export const letterVariant = -1;
+export const balloonVariant = 12;
 type Glyph = Anchor & { letter?: boolean; time: number; w: number; h: number; rot: number; row: number; word: number };
 
 // Unit step response with zero initial velocity. Window the last oscillation
@@ -69,7 +74,7 @@ export function wordPose(
     sy = 1;
   let cut = 0;
   const direction = g.word % 2 ? -1 : 1;
-  if (variant === 12) {
+  if (variant === letterVariant) {
     // Short, overlapping lifts keep even a narrow i or l on its own track.
     y = -lag * 0.39 + lift * 0.44;
     z = -lag * 76;
@@ -79,6 +84,35 @@ export function wordPose(
     sy = 1 - 0.54 * lag + 0.09 * flex;
   } else
     switch (variant) {
+      case balloonVariant: {
+        // The basket lags behind the rising envelope, then swings to rest.
+        const sway = Math.sin(t * Math.PI * 2.4) * (1 - t) ** 2;
+        y = -0.89 * lag + spring * 0.65 * lift;
+        x = direction * 0.29 * sway;
+        rz = direction * (0.24 * lag - 0.41 * sway);
+        sx = 1 - 0.38 * lag;
+        sy = 1 - 0.22 * lag;
+        break;
+      }
+      case 13: {
+        const pulse = Math.sin(t * Math.PI * 3) * (1 - t) ** 2;
+        y = 0.51 * lag - 0.66 * lift;
+        z = -186 * lag;
+        rx = 0.76 * lag;
+        rz = direction * 0.16 * pulse;
+        sx = 1 - 0.51 * lag + spring * 0.34 * pulse;
+        sy = 1 + 0.27 * lag - spring * 0.48 * pulse;
+        break;
+      }
+      case 14:
+        x = -0.94 * lag;
+        y = -0.17 * lag;
+        z = -491 * lag;
+        ry = -1.21 * lag;
+        sx = 1 + 0.93 * lag;
+        sy = 1 - 0.79 * lag;
+        cut = 1 - ease(3.6 * t);
+        break;
       case 8:
         z = lag * 231;
         rx = -lag * 0.46;

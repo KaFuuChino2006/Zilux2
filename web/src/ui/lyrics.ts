@@ -26,8 +26,8 @@ import type { DesktopLyricsLinePayload } from '../core/bridge';
 import { matchMinScore, matchTranslation, matchWordLyrics, setMatchMinScore, type LyricMatchResult } from './lyricMatch';
 import { coverColorsOf, fallbackColors } from './coverColors';
 import { createLumiereStage, type LumiereStage } from './lumiere';
-import { LyricStageWatch, type StageStatus } from './lyricStageWatch';
-import { setPreviewSource, lumiereMode, lumiereThemeForCover, setLumiereMode, type LumiereMode, type LumiereSongInput } from './lyricStage';
+import { newLyricStageWatch, type StageStatus } from './lyricStageWatch';
+import { setPreviewSource, lumiereMode, reloadLumiereMode, lumiereThemeForCover, setLumiereMode, type LumiereMode, type LumiereSongInput } from './lyricStage';
 import { createRoomStage, applyRoomStyleSettings, setRoomLyricTintProvider, type RoomStage } from './room';
 import { SakuraStage, sakuraLight } from './sakura';
 import { createVinylStage, applyVinylStyleSettings, setVinylLyricTintProvider, type VinylStage } from './vinyl';
@@ -36,6 +36,7 @@ import { createShijianStage } from './shijian';
 import { createZhiyeStage } from './zhiye';
 import { createPixelStage } from './pixel';
 import { createCandyStage } from './candy';
+import { createSignalStage } from './signal';
 import { createZhaixingStage } from './zhaixing';
 import { createFlowStage, type FlowStage } from './flow';
 import { createFlowScene } from './flowScene';
@@ -44,7 +45,7 @@ import { createPoemStage, type PoemStage } from './poem';
 import { createPressureStage, type PressureStage } from './pressure';
 import { AmStage } from './amStage';
 import type { StageTheme as Theme } from './lyricStage';
-import type { LyricTextSettings } from './lumiereSettings';
+import { lyricTextSettingsFor, type LyricTextSettings } from './lumiereSettings';
 import { LYRIC_STYLES, lyricStyle, lyricStyleNeedsCharTiming, onLyricStyle, reloadLyricStyle } from './lyricStyle';
 import { BG_BLUR_PX, BG_COVER_EVENT, bgLyricsBlurLevel, bgLyricsBrightness, effectiveBgLyricsCoverStyle, lumiereEffectOn } from './bgLyricsCover';
 import { applyLyricFontVar, lyricLangOf, onLyricFont } from './lyricFont';
@@ -719,6 +720,7 @@ export function reloadSharedLyricSettings(): void {
   for (const key of Object.keys(lyricOffsets)) delete lyricOffsets[key];
   Object.assign(lyricOffsets, offsets);
   reloadLyricStyle();
+  reloadLumiereMode();
 }
 
 /** 打开快捷设置/歌词页之前先把歌词拉下来，这样来源与当前句立刻可见。 */
@@ -1548,12 +1550,13 @@ export class LyricsView {
   private zhaixingStage: LumiereStage | null = null;
   private pixelStage: LumiereStage | null = null;
   private candyStage: LumiereStage | null = null;
+  private signalStage: LumiereStage | null = null;
   private poemStage: PoemStage | null = null;
   private pressureStage: PressureStage | null = null;
   /** 播放效果（AM 样式）：独立 DOM 舞台，左侧大封面 + 右侧弹簧歌词列。 */
   private amStage: AmStage | null = null;
   private activeStage: (Pick<LumiereStage, 'root' | 'activate' | 'deactivate'> & Partial<Pick<LumiereStage, 'setSong'>>) | null = null;
-  private stageWatch = new LyricStageWatch('off');
+  private stageWatch = newLyricStageWatch('off');
   private stageStatus: StageStatus = 'ready';
   private readonly stageRetry = h('button', { class: 'lyrics-stage-retry', text: '效果暂时无法显示，点击重试' });
   /** 默认歌词页的播放样式（见 lyricStyle.ts）：只切 root 上的 lyric-style-<id> class，动画全在 CSS 里。 */
@@ -1644,7 +1647,7 @@ export class LyricsView {
 
     this.stageRetry.hidden = true;
     this.stageRetry.addEventListener('click', () => {
-      this.stageWatch = new LyricStageWatch(this.stageWatch.mode);
+      this.stageWatch = newLyricStageWatch(this.stageWatch.mode);
       this.restartStage();
     });
     const scrim = h('div', { class: 'lyrics-scrim' });
@@ -2301,6 +2304,7 @@ export class LyricsView {
       this.zhaixingStage?.root,
       this.pixelStage?.root,
       this.candyStage?.root,
+      this.signalStage?.root,
       this.poemStage?.root,
       this.pressureStage?.root,
     ].filter((item): item is HTMLDivElement => Boolean(item));
@@ -2325,10 +2329,11 @@ export class LyricsView {
     const zhiyeOn = mode === 'zhiye';
     const pixelOn = mode === 'pixel';
     const candyOn = mode === 'candy';
+    const signalOn = mode === 'signal';
     const zhaixingOn = mode === 'zhaixing';
     const poemOn = mode === 'poem';
     const pressureOn = mode === 'pressure';
-    const anyOn = pixelOn || candyOn || textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || zhiyeOn || zhaixingOn || amOn;
+    const anyOn = pixelOn || candyOn || signalOn || textOn || roomOn || sakuraOn || vinylOn || flowOn || huayuOn || shijianOn || poemOn || pressureOn || zhiyeOn || zhaixingOn || amOn;
     // 只建当前模式要用的舞台：九个 canvas 一起建会让第一次进歌词页明显卡一下。
     // 其它舞台等切到该模式时再补建，下面所有使用处都有 null 守卫。
     let createdStage = false;
@@ -2388,6 +2393,12 @@ export class LyricsView {
       this.pixelStage = stage;
       createdStage = true;
     }
+    if (signalOn && !this.signalStage) {
+      const stage = createSignalStage();
+      this.mountStage(stage.root);
+      this.signalStage = stage;
+      createdStage = true;
+    }
     if (candyOn && !this.candyStage) {
       const stage = createCandyStage();
       this.mountStage(stage.root);
@@ -2437,6 +2448,7 @@ export class LyricsView {
     this.root.classList.toggle('is-zhiye', zhiyeOn);
     this.root.classList.toggle('is-pixel', pixelOn);
     this.root.classList.toggle('is-candy', candyOn);
+    this.root.classList.toggle('is-signal', signalOn);
     this.root.classList.toggle('is-zhaixing', zhaixingOn);
     // 重合单独一个类：壁纸在背后时它要保留纸底（不能走 screen 混合，否则纸和字一起被滤掉）。
     this.root.classList.toggle('is-overlap', mode === 'overlap' || mode === 'wenflash');
@@ -2457,6 +2469,7 @@ export class LyricsView {
       : mode === 'zhiye' ? '零散'
       : mode === 'pixel' ? '像素旅途'
       : mode === 'candy' ? '糖果飞行'
+      : mode === 'signal' ? '失真频道'
       : mode === 'zhaixing' ? '摘星'
       : mode === 'am' ? 'AM'
       : '歌词';
@@ -2517,6 +2530,8 @@ export class LyricsView {
     else this.pixelStage?.deactivate();
     if (candyOn) this.candyStage?.activate();
     else this.candyStage?.deactivate();
+    if (signalOn) this.signalStage?.activate();
+    else this.signalStage?.deactivate();
     const zhaixing = this.zhaixingStage;
     if (zhaixing) {
       zhaixing.setMode(zhaixingOn ? 'zhaixing' : 'off');
@@ -2531,11 +2546,11 @@ export class LyricsView {
     else am?.deactivate();
     // 同一个舞台可承载多种效果。切换时同时更新显示权和首帧检查，停用的舞台不参与判断。
     const changed = mode !== this.stageWatch.mode;
-    this.activeStage = (pixelOn ? this.pixelStage : candyOn ? this.candyStage : sakuraOn ? this.sakuraStage
+    this.activeStage = (signalOn ? this.signalStage : pixelOn ? this.pixelStage : candyOn ? this.candyStage : sakuraOn ? this.sakuraStage
       : amOn ? am : pressureOn ? pressure : poemOn ? poem : huayuOn ? huayu : shijianOn ? shijian
       : zhiyeOn ? zhiye : zhaixingOn ? zhaixing : flowOn ? flow : roomOn ? room : vinylOn ? vinyl
       : textOn ? stage : null);
-    if (changed) this.stageWatch = new LyricStageWatch(mode);
+    if (changed) this.stageWatch = newLyricStageWatch(mode);
     if (this.activeStage) {
       this.syncLumiereSong(createdStage || changed);
       this.syncStageStatus();
@@ -2611,7 +2626,7 @@ export class LyricsView {
   /** 应用「文字设置」：歌词页舞台与面板里的实时预览都走这里。 */
   applyLumiereTextSettings(settings?: LyricTextSettings): void {
     if (this.disposed) return;
-    this.lumiereText?.applyTextSettings(settings);
+    this.lumiereText?.applyTextSettings(settings ?? lyricTextSettingsFor('text'));
   }
 
   /** 组装交给播放效果舞台的整首歌（歌词页与「文字设置」预览面板共用）。 */
@@ -3045,6 +3060,8 @@ export class LyricsView {
     this.applyLyricSolidColor();
     // 「文字设置」也是导入时读一次：背景窗口在运行时改字号/字重也要重放一遍调参。
     this.applyLumiereTextSettings();
+    // 直播输出（同窗口写 localStorage）不会触发 storage 事件；失真频道要主动重读参数。
+    this.signalStage?.applyTextSettings();
   }
 
   /**
@@ -4047,6 +4064,8 @@ export class LyricsView {
     this.zhiyeStage = null;
     this.pixelStage?.dispose();
     this.candyStage?.dispose();
+    this.signalStage?.dispose();
+    this.signalStage = null;
     this.pixelStage = null;
     this.candyStage = null;
     this.zhaixingStage?.dispose();

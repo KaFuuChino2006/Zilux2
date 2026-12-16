@@ -10,6 +10,19 @@ type Print = (image: HTMLCanvasElement, order: number) => T.Mesh<T.PlaneGeometry
 type Letter = ReturnType<typeof compose>['glyphs'][number] & { mesh: ReturnType<Print> };
 const { cos, sin, PI, max, min } = Math;
 
+function ferrisStand(colors: string[]) {
+  const c = surface(768, 768);
+  const { path, box, fade } = tools(c);
+  c.translate(384, 64);
+  const legs = 'M-302 632 L0 0 L302 632';
+  path(legs, colors[5] + '66', 64);
+  path(legs, white, 54);
+  path(legs, fade(0, 0, 0, 620, colors[2], white, colors[1]), 29);
+  box(-361, 608, 722, 70, 35, white);
+  box(-350, 619, 700, 48, 24, colors[1]);
+  return c.canvas;
+}
+
 function wheel(id: number, colors: string[]) {
   const c = surface(936);
   const { orb, turn, box, fade, star } = tools(c);
@@ -107,13 +120,21 @@ export function theatre(
   kit: ReturnType<typeof confectionery>,
 ) {
   const background = print(mural(id, colors), -440);
-  // Mirror the bleed beyond the artwork so a large camera tilt never
-  // exposes the rectangular edge of the canvas.
-  const map = background.material.map!;
-  map.wrapS = map.wrapT = T.MirroredRepeatWrapping;
-  map.offset.set(-0.27, -0.27);
-  map.repeat.set(1.54, 1.54);
   const spin = id === 28 || id === 36 ? print(wheel(id, colors), -297) : null;
+  const stand = id === 36 ? print(ferrisStand(colors), -298) : null;
+  const hub = spin ? new T.Object3D() : null;
+  if (hub && spin) {
+    group.add(hub);
+    hub.position.set(-width * (id === 28 ? 0.453 : 0.372), id === 28 ? 0 : 19, -202);
+    hub.add(spin);
+    if (stand) {
+      // The stand's apex is at (384, 64). Keep it exactly at the centre
+      // of the 936px wheel, even when viewed edge-on or during a bounce.
+      stand.scale.set(768 / 936, 768 / 936, 1);
+      stand.position.y = (64 - 384) / 936;
+      hub.add(stand);
+    }
+  }
   const byLine = id === 25 || id === 30;
   const cards: [Letter, ...Letter[]][] = [];
   if ([25, 26, 29, 30, 31, 38].includes(id)) {
@@ -164,32 +185,15 @@ export function theatre(
         })
       : [];
   return {
-    animate(
-      ms: number,
-      seconds: number,
-      motion: number,
-      enter: number,
-      exit: number,
-      opacity: number,
-      hit: number,
-      pulse: number,
-    ) {
+    background,
+    animate(ms: number, seconds: number, motion: number, enter: number, exit: number, opacity: number, hit: number) {
       const fade = opacity * (motion ? ease(enter * 1.94) * (1 - ease((exit - 0.26) / 0.66)) : 1);
-      const scale = 1.24 * (1 + 0.019 * hit + 0.016 * pulse);
-      background.position.set(16 * sin(seconds * 0.62), 12 * sin(seconds * 0.81), -318);
-      background.scale.set(width * 1.31 * 1.54 * scale, 1320 * 1.54 * scale, 1);
-      background.rotation.set(
-        motion * 0.043 * cos(seconds * 0.51),
-        0.043 * sin(seconds * 0.38),
-        0.017 * sin(seconds * 0.66),
-      );
-      background.material.opacity = fade * (id === 39 ? 1 : 0.93);
-      if (spin) {
+      if (spin && hub) {
         const progress = motion ? bounce(clamp((enter - 0.16) * 1.54), 0.53) : 1;
         const r = (id === 28 ? 1012 : 948) * min(1, Math.sqrt(width / 1470)) * progress * (1 + hit * 0.071);
-        spin.position.set(-width * (id === 28 ? 0.453 : 0.372), id === 28 ? 0 : 19, -202);
+        hub.scale.set(r, r, 1);
         spin.rotation.z = (id === 28 ? -0.76 : 0.24) * seconds + hit * 0.086;
-        spin.scale.set(r, r, 1);
+        if (stand) stand.material.opacity = fade;
         spin.material.opacity = fade;
       }
       for (const [j, { first, set, x, y, rot, w, height, mesh }] of plates.entries()) {

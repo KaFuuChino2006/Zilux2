@@ -250,19 +250,18 @@ export function onLyricFont(listener: FontListener): () => void {
   return () => listeners.delete(listener);
 }
 
-/** 从 localStorage 重新读一遍（背景歌词窗口收到跨窗口 storage 事件后调用）。 */
-export function reloadLyricFont(): void {
+/** 从 localStorage 重新读一遍；直播浏览器源写入样式后也要通知当前舞台刷新字体。 */
+export function reloadLyricFont(notifyListeners = false): void {
   current = readFamily();
   overrides = readOverrides();
   applyLyricFontVar();
+  if (notifyListeners) notify();
 }
 
 applyLyricFontVar();
 
 window.addEventListener('storage', (event) => {
-  if (event.key !== LYRIC_FONT_KEY && event.key !== LYRIC_FONTS_KEY && event.key !== null) return;
-  current = readFamily();
-  overrides = readOverrides();
-  applyLyricFontVar();
-  notify();
+  if (event.key !== null && event.key !== LYRIC_FONT_KEY && event.key !== LYRIC_FONTS_KEY
+    && !event.key.startsWith(MODE_FONT_PREFIX)) return;
+  reloadLyricFont(true);
 });

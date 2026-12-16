@@ -4613,8 +4613,15 @@ internal sealed partial class LocalMusicServer : IDisposable
                host.Equals("qlogo.cn", StringComparison.OrdinalIgnoreCase);
     }
 
-    // 只信任应用自己托管的页面；不再通配 Origin，也不答 Private Network Access。
-    private static readonly string[] AllowedCorsOrigins = { "https://zilux2.local" };
+    // 只信任应用自己托管的页面与固定回环端口的直播歌词源；不通配 Origin，也不答 Private Network Access。
+    // 直播歌词的浏览器源需要用 <img crossOrigin> / canvas 读取同一宿主 /api/cover 返回的封面像素与配色；
+    // 它运行在 127.0.0.1:48620（LiveLyricsServer.FixedPort），与此处在线源使用不同端口，属于跨源请求。
+    private static readonly string[] AllowedCorsOrigins =
+    {
+        "https://zilux2.local",
+        $"http://127.0.0.1:{LiveLyricsServer.FixedPort}",
+        $"http://localhost:{LiveLyricsServer.FixedPort}",
+    };
 
     private void ApplyCors(HttpListenerContext context)
     {
@@ -5004,7 +5011,6 @@ internal sealed partial class LocalMusicServer : IDisposable
         public DateTimeOffset LastAccessUtc { get; set; }
     }
 }
-
 
 
 

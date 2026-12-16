@@ -13,7 +13,10 @@ import {
 } from './candyFloat';
 import { BACK, DEEP_MIX, FALL, HALO, VALLEY, deepNames, depthSpan, flight, isDeep } from './candyDepth';
 import { ease, mix, clamp } from './candyScore';
+import { UPDRAFT, CURRENT, EXPRESS, VOYAGE_MIX, voyageRoutes } from './candyVoyage';
 const { sin, PI } = Math;
+// Internal transition only. Keep the picked route for matching layouts.
+export const QUICK = -1;
 
 // These numbers are also the saved settings. Append new routes at the end.
 export const DIVE = 1,
@@ -59,6 +62,7 @@ export const routes = [
   '蓄力甩镜',
   ...floatNames,
   ...dropNames,
+  ...voyageRoutes,
 ];
 export function trackSeed(key: string) {
   let s = 101;
@@ -110,32 +114,46 @@ export function itinerary(
   selected: readonly number[] = [],
   drops = true,
   height = 1,
+  preferred: readonly number[] = [],
+  quickCut = 0,
 ) {
   let x = 0,
     y = 0,
     z = 0,
     roll = 0;
-  const normal = (n: number) => {
-    const k = enabled ? n : n + 1;
-    return k <= MATCH ? k : k + DEEP_MIX - MATCH;
-  };
+  const journeys = [UPDRAFT, CURRENT, EXPRESS];
+  const regular = [
+    ...Array.from({ length: MATCH }, (_, i) => i + 1).filter((id) => enabled || id !== DIVE),
+    DOLLY,
+    FAN,
+    EIGHT,
+    SLING,
+    ...journeys,
+  ];
+  const normal = (n: number) => regular[n - 1];
   const pool = (selected.length ? selected : [choice]).filter(
     (id) => id > 0 && (enabled || !depthRoute(id)) && (drops || !(isDrop(id) || id === DROP_MIX)),
   );
   const pick = rotationPool(
     pool.flatMap((id) =>
-      id === DEEP_MIX
-        ? Array.from({ length: VALLEY - HALO + 1 }, (_, i) => HALO + i)
-        : id === FLOAT_MIX
-          ? Array.from({ length: FLOAT_MIX - LIFT }, (_, i) => LIFT + i)
-          : id === DROP_MIX
-            ? Array.from({ length: DROP_MIX - PLUNGE }, (_, i) => PLUNGE + i)
-            : [id],
+      id === VOYAGE_MIX
+        ? journeys
+        : id === DEEP_MIX
+          ? Array.from({ length: VALLEY - HALO + 1 }, (_, i) => HALO + i)
+          : id === FLOAT_MIX
+            ? Array.from({ length: FLOAT_MIX - LIFT }, (_, i) => LIFT + i)
+            : id === DROP_MIX
+              ? Array.from({ length: DROP_MIX - PLUNGE }, (_, i) => PLUNGE + i)
+              : [id],
     ),
     seed ^ 0x58bb,
   );
   const fixed = pool.length === 1 ? pool[0] : 0;
-  const draw = deck(MATCH + (enabled ? 4 : 3), seed, (k) => families[normal(k)] ?? [1, 3, 5, 4][normal(k) - DOLLY]);
+  const draw = deck(regular.length, seed, (k) => {
+    const id = normal(k);
+    if (id >= UPDRAFT) return [2, 4, 5][id - UPDRAFT];
+    return families[id] ?? [1, 3, 5, 4][id - DOLLY];
+  });
   const deep = deck(VALLEY - HALO + 1, seed ^ 0x43afd1, (k) => k, 1);
   const floats = deck(FLOAT_MIX - LIFT, seed ^ 0xb64c9, (k) => k);
   const falls = deck(DROP_MIX - PLUNGE, seed ^ 0x79e36, (k) => k, 1);
@@ -147,7 +165,7 @@ export function itinerary(
     // Leave a gentler move between long runs. Prefer longer musical phrases,
     // but keep occasional depth moves in a fast verse.
     const due = enabled && i - lastDrop >= 2 && (i - lastFlight >= 4 || (i - lastFlight >= 3 && gap > 1750));
-    const selectedRoute = pool.length > 1 ? pick() : fixed;
+    const selectedRoute = pool.length > 1 || fixed === VOYAGE_MIX ? pick() : fixed || preferred[i];
     const falling =
       selectedRoute === DROP_MIX ||
       (!selectedRoute && drops && !due && i - lastFlight >= 2 && i - lastDrop >= 7 && gap >= 1580);
@@ -172,9 +190,34 @@ export function itinerary(
                     : 0,
               ),
             );
-    if (isDeep(route)) lastFlight = i;
     const dir = trackSeed(seed + '|' + i) % 7 < 3 ? 1 : -1;
-    const key = { x, y, z, roll, route, dir, deep: isDeep(route), float: isFloat(route), drop: isDrop(route) };
+    const nextGap = (lines[i + 2]?.timeMs ?? Infinity) - (lines[i + 1]?.timeMs ?? 0);
+    const span = Math.min(gap, nextGap);
+    const quick = span < quickCut;
+    const key = {
+      x,
+      y,
+      z,
+      roll,
+      route: quick ? QUICK : route,
+      designRoute: route,
+      dir,
+      deep: !quick && isDeep(route),
+      float: !quick && isFloat(route),
+      drop: !quick && isDrop(route),
+      quick,
+    };
+    if (quick) {
+      // Reduce distance instead of running the next lyric late. No tunnel
+      // or large change of bank on either side of a very short line.
+      const step = 0.12 + 0.17 * clamp(span / quickCut);
+      x += dir * step;
+      y += 155 * step * sin(i * 1.7);
+      z -= 264 * step;
+      roll *= 0.42;
+      return key;
+    }
+    if (isDeep(route)) lastFlight = i;
     if (key.drop) {
       lastDrop = i;
       const [dx, dy, dz] = dropSpan(route, gap);
@@ -199,6 +242,20 @@ export function itinerary(
       return key;
     }
     switch (route) {
+      case UPDRAFT:
+        x += dir * 0.29;
+        y += 804;
+        z -= 158;
+        break;
+      case CURRENT:
+        x += dir * 0.65;
+        y -= 290;
+        z += 115;
+        break;
+      case EXPRESS:
+        x += dir * 0.46;
+        z -= 740;
+        break;
       case DOLLY:
         z -= 463;
         break;
@@ -295,6 +352,12 @@ export function bend(route: number, dir: number, u: number, width: number) {
     wave = sin(2 * PI * u);
   if (isFloat(route)) return floatBend(route, dir, u, width);
   switch (route) {
+    case UPDRAFT:
+      return { x: -dir * width * 0.14 * s, y: -108 * wave, z: 225 * s };
+    case CURRENT:
+      return { x: dir * width * 0.085 * wave, y: -243 * s + 108 * wave, z: 186 * wave };
+    case EXPRESS:
+      return { x: -dir * width * 0.155 * s, y: -126 * s, z: 115 * wave };
     case FAN:
       return { x: dir * 0.104 * width * s, y: -255 * s, z: 163 * s };
     case EIGHT:
@@ -331,6 +394,23 @@ export function lens(path: Path, p: number, width: number, spacing: number, bank
   const a = stop(path, i, width, spacing, bank),
     b = stop(path, i + 1, width, spacing, bank);
   const { route, dir } = a;
+  if (a.quick) {
+    const u = t * t * (3 - 2 * t) + 0.057 * sin(2 * PI * t) * sin(PI * t);
+    const arc = sin(PI * t) ** 2;
+    return {
+      x: mix(a.x, b.x, u),
+      y: mix(a.y, b.y, u),
+      z: mix(a.z, b.z, u),
+      roll: mix(a.roll, b.roll, u),
+      swivel: dir * 0.045 * arc,
+      tilt: 0,
+      pull: 55 * arc,
+      free: 1 - 0.46 * arc,
+      focus: 0,
+      wide: 0,
+      u,
+    };
+  }
   if (a.drop) {
     const f = descent(route, dir, t, width);
     return {
@@ -385,6 +465,30 @@ export function lens(path: Path, p: number, width: number, spacing: number, bank
     free = 1 - 0.74 * s;
   }
   switch (route) {
+    case UPDRAFT:
+      tilt = -0.43 * wave;
+      swivel = dir * 0.24 * s;
+      twist = 0.18 * wave;
+      pull = 158 * s;
+      free = 1 - s;
+      wide = 4 * s;
+      break;
+    case CURRENT:
+      tilt = 0.29 * s;
+      swivel = -dir * 0.49 * wave;
+      twist = -0.46 * s;
+      pull = 190 * s - 95 * wave;
+      wide = -3 * s;
+      free = 1 - 0.8 * s;
+      break;
+    case EXPRESS:
+      swivel = -dir * 0.42 * s;
+      tilt = -0.27 * s;
+      twist = 0.35 * wave;
+      pull = -205 * s;
+      wide = 13 * s * s;
+      free = 1 - s;
+      break;
     case DOLLY:
       pull = 674 * s;
       wide = -15 * s;
@@ -567,6 +671,24 @@ export function boardPose(path: Path, i: number, phase: number, bank: number) {
     }
   }
   if (route === DIVE && leaving) opacity = 1 - ease((t - 0.29) / 0.3);
+  if (route === QUICK) {
+    opacity = 1 - ease((t - 0.28) / 0.42);
+    ry = side * dir * 0.12 * turn;
+    scale = 1 - 0.07 * turn;
+  }
+  if (route === UPDRAFT) {
+    rx = -side * 0.48 * turn;
+    rz = side * dir * 0.16 * turn * bank;
+  }
+  if (route === CURRENT) {
+    ry = -side * dir * 0.51 * turn;
+    y = side * 93 * turn;
+  }
+  if (route === EXPRESS) {
+    ry = side * dir * 0.73 * turn;
+    x = -side * dir * turn * 204;
+    opacity = 1 - ease((t - (leaving ? 0.19 : 0.47)) / 0.34);
+  }
   if (route === FLIP) {
     ry = side * dir * turn * 1.63;
     z = -160 * turn;

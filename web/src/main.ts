@@ -27,6 +27,7 @@ import { startAppearanceLink } from './ui/wallpaperAutoPreset';
 import { bootWallpaperScene, isWallpaperScene } from './ui/wallpaperScene';
 import { initAudio } from './core/audio';
 import { bootBackgroundLyricsScene, installBackgroundLyricsPublisher, isBackgroundLyricsScene } from './ui/backgroundLyrics';
+import { installLiveLyricsPublisher } from './core/liveLyricsOutput';
 import { installGpuStarvationGuard } from './core/gpuGuard';
 import { seedMixTransitionModeDefault } from './core/mixTransitionMode';
 
@@ -253,6 +254,7 @@ async function main(): Promise<void> {
   app.mount(root);
   installGuides();
   installBackgroundLyricsPublisher();
+  installLiveLyricsPublisher();
   restoreLastPlayback();
   host.ready();
   host.setChromeColor(currentBackground(), getThemeState().theme);

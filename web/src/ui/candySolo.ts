@@ -17,6 +17,7 @@ type Letter = {
   mesh: T.Mesh<T.PlaneGeometry, T.MeshBasicMaterial>;
 };
 type Phrase = {
+  style: number;
   lastGlyph: number;
   text: string;
   mark: Mark;
@@ -39,13 +40,15 @@ export function jellySurface() {
   const uv = geometry.getAttribute('uv');
   vertices.setUsage(T.DynamicDrawUsage);
   let bent = false;
-  function wobble(age: number, part: number, amount: number, aspect: number) {
+  function wobble(age: number, part: number, amount: number, aspect: number, style: number) {
     if (!amount && !bent) return;
     bent = !!amount;
     // Weight shifts first at the foot. The crown lags and sways farther.
     const phase = age * 0.0116 + 0.19 * sin(age * 0.005) - part * 1.52;
     const side = amount * Math.min(1.24, aspect);
     const squash = amount * (0.087 * sin(phase - 0.48) + 0.026 * sin(2 * phase - 0.92));
+    const swell = amount * (0.54 + 0.46 * sin(age * 0.0076 - part * 2));
+    const twist = 0.44 * amount * sin(phase * 0.67);
     for (let row = 0; row <= 12; row++) {
       const h = 1 - row / 12;
       const bend = side * (0.009 + h * h * 0.094) * sin(phase - 1.18 * h);
@@ -54,7 +57,28 @@ export function jellySurface() {
       for (let col = 0; col <= 10; col++) {
         const j = row * 11 + col,
           x = uv.getX(j) - 0.5;
-        vertices.setXY(j, x * width + bend, y + x * x * squash * (0.6 - h));
+        const dy = h - 0.5;
+        if (style === 2) {
+          // A convex bubble with a slower rim and a raised centre.
+          const dome = swell * Math.max(0, 1 - 4 * (x * x + dy * dy));
+          vertices.setXYZ(j, x * (1 + 0.23 * dome), dy * (1 + 0.23 * dome), 56 * dome);
+        } else if (style === 3) {
+          const ripple = phase * 0.82 - x * 5.1 - part * 3;
+          vertices.setXYZ(j, x, dy + 0.076 * amount * sin(ripple), 32 * amount * cos(ripple));
+        } else if (style === 4) {
+          const fold = 0.5 + 0.5 * cos(phase);
+          vertices.setXYZ(j, x * (1 - 0.2 * fold * amount), dy * (1 + 0.12 * fold * amount),
+            27 * fold * amount * cos(6 * PI * x));
+        } else if (style === 5) {
+          vertices.setXYZ(j, x + 0.047 * side * sin(phase * 0.62) * (1 - h) ** 2, dy, 0);
+        } else if (style === 6) {
+          const angle = twist * (1 - 2 * (x * x + dy * dy));
+          const ratio = Math.min(1.7, Math.max(0.6, aspect));
+          vertices.setXYZ(j, x * cos(angle) - dy * ratio * sin(angle), dy * cos(angle) + x / ratio * sin(angle),
+            68 * twist * sin(PI * h));
+        } else {
+          vertices.setXYZ(j, x * width + bend, y + x * x * squash * (0.6 - h), 0);
+        }
       }
     }
     vertices.needsUpdate = true;
@@ -88,6 +112,7 @@ export function solos(
   colors: string[],
   index: number,
   flat: T.PlaneGeometry,
+  heldStyles: ReadonlyMap<number, number>,
 ) {
   const acts: Phrase[] = [];
   const links = letters.map((g, k) => {
@@ -97,6 +122,7 @@ export function solos(
     let act = last;
     if (!act || act.row !== g.row || act.mark !== m) {
       act = {
+        style: heldStyles.get(m.start) ?? 1,
         text: g.text,
         lastGlyph: g.time,
         mark: m,
@@ -284,7 +310,9 @@ export function solos(
     const power = a.power,
       p = a.progress;
     const part = (g.x - a.x) / a.span;
-    g.jelly?.wobble(ms - a.start, part, jelly * clamp(power), v.h / Math.max(1, v.w));
+    const age = ms - a.start;
+    const strength = jelly * clamp(power);
+    g.jelly?.wobble(age, part, strength, v.h / Math.max(1, v.w), a.style);
     const wave = sin(PI * (2 * p - part * 0.91));
     const lift = held ? 0.095 * wave : repeat ? 0.175 * sin(PI * p) : 0.067;
     const scale = power * (key ? 0.096 : held ? 0.064 : 0.074);
@@ -294,6 +322,31 @@ export function solos(
     v.rz += power * (held ? 0.054 * wave : repeat ? 0.084 * (repeat.beat % 2 ? -1 : 1) : 0.031);
     v.w *= 1 + scale;
     v.h *= 1 + scale + (held ? 0.073 * power * wave : 0);
+    if (held && strength) {
+      const phase = age * 0.0072 - part * 1.9;
+      if (a.style === 2) {
+        const swell = strength * (0.5 + 0.5 * sin(phase));
+        v.z += 66 * swell;
+        v.y += em * 0.082 * swell;
+      } else if (a.style === 3) {
+        v.y += em * 0.12 * strength * sin(phase - part * 4);
+        v.rx += 0.28 * strength * cos(phase);
+      } else if (a.style === 4) {
+        v.x -= (g.x - a.x) * 0.17 * strength * (0.5 + 0.5 * cos(age * 0.0116));
+        v.ry += 0.21 * strength * sin(phase);
+      } else if (a.style === 5) {
+        // Swing the entire word about a point above its centre.
+        const angle = 0.24 * strength * sin(age * 0.0064);
+        const x = g.x - a.x, y = g.y - a.y - em * 0.92;
+        v.x += x * (cos(angle) - 1) - y * sin(angle);
+        v.y += x * sin(angle) + y * (cos(angle) - 1);
+        v.rz += angle;
+      } else if (a.style === 6) {
+        v.ry += 0.39 * strength * cos(phase);
+        v.z += 57 * strength * sin(phase);
+        v.rz += 0.11 * strength * sin(phase);
+      }
+    }
     const t = held ? p * 1.43 - 0.21 : p * 1.44 - 0.22;
     shine.set(0.5 + ((t - 0.5) * a.span - (g.x - a.x)) / Math.max(v.w, 1), 0.84 * clamp(power));
   }
@@ -321,8 +374,8 @@ export function solos(
     get light() {
       return light;
     },
-    focus(ms: number) {
-      return soloFocus(acts, ms, index);
+    focus(ms: number, returnTime: number) {
+      return soloFocus(acts, ms, index, returnTime);
     },
     pose,
     echo,

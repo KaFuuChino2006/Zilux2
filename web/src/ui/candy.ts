@@ -18,7 +18,9 @@ export function createCandyStage(): LumiereStage {
     dirty = true,
     epoch = 0,
     frame = 0,
-    timer = 0;
+    timer = 0,
+    livePump = 0,
+    lastRafAt = 0;
   let anchor = 0,
     last = 0,
     clock = 0,
@@ -60,6 +62,8 @@ export function createCandyStage(): LumiereStage {
     dirty = true;
   }
   function clear() {
+    cancelAnimationFrame(frame);
+    frame = 0;
     world?.dispose();
     world = null;
     root.replaceChildren();
@@ -67,14 +71,18 @@ export function createCandyStage(): LumiereStage {
   }
   function fail(error: unknown) {
     console.warn('[糖果飞行] 场景不可用', error);
-    cancelAnimationFrame(frame);
+    // 停 rAF、直播泵、订阅与观察器，并让 active 归零，交给舞台看门狗或用户重新激活。
+    deactivate();
+    clearTimeout(timer);
+    timer = 0;
     clear();
     root.classList.add('is-failed');
   }
-  function tick(now: number) {
+  function drawFrame(now: number) {
     if (!active || !world) return;
-    frame = requestAnimationFrame(tick);
-    if (!song || !state || document.hidden || !root.clientWidth || !root.clientHeight) return;
+    // 输出窗被遮挡/最小化时 Chromium 会压低 rAF；直播仍在采集，不能把渲染一起停掉。
+    const canSleep = !document.documentElement.classList.contains('is-live-output');
+    if (!song || !state || (canSleep && document.hidden) || !root.clientWidth || !root.clientHeight) return;
     updateCover(song, state);
     const dt = last ? now - last : 0;
     const rate = state.playing && !state.loading ? state.rate : 0;
@@ -93,6 +101,18 @@ export function createCandyStage(): LumiereStage {
       fail(error);
     }
   }
+  function tick(now: number) {
+    if (!active || !world) return;
+    frame = requestAnimationFrame(tick);
+    lastRafAt = performance.now();
+    drawFrame(now);
+  }
+  function liveTick() {
+    const now = performance.now();
+    // 正常 rAF 约 60Hz 时这里的 30Hz 泵自动让位，不重复计步；只有 rAF 被压低时才接手。
+    if (now - lastRafAt < 34) return;
+    drawFrame(now);
+  }
   async function start(id: number) {
     try {
       if (!world) {
@@ -101,7 +121,7 @@ export function createCandyStage(): LumiereStage {
         const canvas = document.createElement('canvas');
         world = candyWorld(canvas);
         canvas.addEventListener('webglcontextlost', () => {
-          if (canvas.parentElement === root) fail('WebGL context lost');
+          if (active && canvas.parentElement === root) fail('WebGL context lost');
         });
         root.replaceChildren(canvas);
       }
@@ -116,9 +136,13 @@ export function createCandyStage(): LumiereStage {
     if (!active) return;
     active = false;
     epoch++;
+    window.clearInterval(livePump);
+    livePump = 0;
     off();
+    off = () => {};
     observer.disconnect();
     cancelAnimationFrame(frame);
+    frame = 0;
     root.classList.remove('is-on', 'is-failed');
     timer = window.setTimeout(clear, 760);
   }
@@ -148,6 +172,7 @@ export function createCandyStage(): LumiereStage {
         state = s;
         anchor = performance.now();
       });
+      if (document.documentElement.classList.contains('is-live-output')) livePump = window.setInterval(liveTick, 33);
       void start(++epoch);
     },
     deactivate,

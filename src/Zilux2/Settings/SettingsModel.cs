@@ -30,7 +30,30 @@ internal sealed class SettingsModel
     // 桌面音乐/音频胶囊（Acrylic OSD）。追加在最后，旧文件顺序不变。
     public OsdSettings Osd { get; set; } = new();
 
+    // 直播歌词输出（仅本机浏览器源）。只保存输出偏好，不保存令牌或歌词内容。
+    public LiveLyricsSettings LiveLyrics { get; set; } = new();
+
     public static SettingsModel CreateDefaults() => new();
+}
+
+internal sealed class LiveLyricsSettings
+{
+    public const string BackgroundTransparent = "transparent";
+    public const string BackgroundSolid = "solid";
+    public const string BackgroundGreen = "green";
+    internal static readonly string[] Backgrounds = { BackgroundTransparent, BackgroundSolid, BackgroundGreen };
+
+    public bool Enabled { get; set; }
+    public int Width { get; set; } = 960;
+    public int Height { get; set; } = 300;
+    public string Background { get; set; } = BackgroundTransparent;
+    public string SolidColor { get; set; } = "#101014";
+
+    public LiveLyricsSettings Clone() => new()
+    {
+        Enabled = Enabled, Width = Width, Height = Height,
+        Background = Background, SolidColor = SolidColor,
+    };
 }
 
 internal sealed class OsdSettings

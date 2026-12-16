@@ -17,6 +17,8 @@ export function createPixelStage(): LumiereStage {
     disposed = false,
     dirty = true;
   let frame = 0,
+    livePump = 0,
+    lastRafAt = 0,
     anchor = 0,
     last = 0,
     clock = 0,
@@ -38,6 +40,7 @@ export function createPixelStage(): LumiereStage {
   }
   function clear() {
     cancelAnimationFrame(frame);
+    frame = 0;
     world?.dispose();
     world = undefined;
     root.replaceChildren();
@@ -45,13 +48,17 @@ export function createPixelStage(): LumiereStage {
   }
   function fail(error: unknown) {
     console.warn('[像素旅途] 无法绘制', error);
-    clear();
+    // 与主动切换走同一条清理路径：停泵、退订、释放上下文并把 active 归零。
+    // 这样首帧重试或手动重试可以重新 activate，不会留下一个 33ms 空转的定时器。
+    deactivate();
     root.classList.add('is-failed');
   }
-  function tick(now: number) {
+  function drawFrame(now: number) {
     if (!active || !world) return;
-    frame = requestAnimationFrame(tick);
-    if (!song || !state || document.hidden || !root.clientWidth || !root.clientHeight) return;
+    // OBS 的透明窗/浏览器源经常被主窗口或游戏遮住。Chromium 会因此暂停或压低 rAF，
+    // 但直播抓取仍需要连续画面；输出端不再按 document.hidden 自我停帧，而由活泵补帧。
+    const canSleep = !document.documentElement.classList.contains('is-live-output');
+    if (!song || !state || (canSleep && document.hidden) || !root.clientWidth || !root.clientHeight) return;
     const rate = state.playing && !state.loading ? state.rate : 0;
     const dt = now - last;
     if (!dirty && ((!rate && clock === state.positionMs) || dt < (reduced.matches ? 40 : 15))) return;
@@ -66,6 +73,18 @@ export function createPixelStage(): LumiereStage {
     } catch (error) {
       fail(error);
     }
+  }
+  function tick(now: number) {
+    if (!active || !world) return;
+    frame = requestAnimationFrame(tick);
+    lastRafAt = performance.now();
+    drawFrame(now);
+  }
+  function liveTick() {
+    const now = performance.now();
+    // rAF 正常时让浏览器自己控帧；只有窗口被遮挡而降频时才由 output 的 30Hz 泵接手。
+    if (now - lastRafAt < 34) return;
+    drawFrame(now);
   }
   async function start(id: number) {
     try {
@@ -82,10 +101,12 @@ export function createPixelStage(): LumiereStage {
     }
   }
   function deactivate() {
-    if (!active) return;
     active = false;
     epoch++;
+    window.clearInterval(livePump);
+    livePump = 0;
     off();
+    off = () => {};
     observer.disconnect();
     root.classList.remove('is-on', 'is-failed');
     clear();
@@ -115,6 +136,7 @@ export function createPixelStage(): LumiereStage {
         state = s;
         anchor = performance.now();
       });
+      if (document.documentElement.classList.contains('is-live-output')) livePump = window.setInterval(liveTick, 33);
       void start(++epoch);
     },
     deactivate,

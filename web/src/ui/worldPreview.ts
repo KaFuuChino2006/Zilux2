@@ -7,17 +7,19 @@ import { coverColorsOf, coverColorsOfUrl, type CoverColors } from './coverColors
 import type { LumiereSongInput } from './lyricStage';
 import { usesCover, type CandyOptions } from './candySettings';
 import type { PixelOptions } from './pixelSettings';
+import type { SignalOptions } from './signalSettings';
 
 import type { GalaxySettings } from './zhaixingSettings';
 
 type Effect =
   | { id: 'zhaixing'; draft: GalaxySettings; sample: LumiereSongInput }
   | { id: 'pixel'; draft: PixelOptions }
-  | { id: 'candy'; draft: CandyOptions }
-;
+  | { id: 'signal'; draft: SignalOptions }
+  | { id: 'candy'; draft: CandyOptions };
 interface Preview {
   resize?(w: number, h: number): void;
   invalidate?(): void;
+  needsFrame?(): boolean;
   draw(
     song: LumiereSongInput,
     ms: number,
@@ -30,7 +32,37 @@ interface Preview {
   dispose(): void;
 }
 
-async function loadScene(effect: Effect): Promise<(canvas: HTMLCanvasElement) => Preview> {
+async function loadScene(
+  effect: Effect, stage: HTMLDivElement, signal: AbortSignal,
+): Promise<(canvas: HTMLCanvasElement) => Preview | Promise<Preview>> {
+  if (effect.id === 'signal') {
+    const [{ createSignalWorld }, { signalScore }] = await Promise.all([
+      import('./signalWorld.js'), import('./signalScore'),
+    ]);
+    return async (canvas) => {
+      const world = await createSignalWorld(stage, canvas, signal);
+      const { draft } = effect;
+      let score: ReturnType<typeof signalScore> | undefined;
+      let lastSong: LumiereSongInput | undefined, lastQuiet: boolean, chance: number, gap: number;
+      return {
+        resize: world.resize,
+        needsFrame: world.needsFrame,
+        dispose: world.dispose,
+        invalidate() { score = undefined; },
+        draw(song, ms, _dt, cover, quiet, pulse) {
+          // Only the camera plan is baked into cues. Lights and CRT effects read the live draft.
+          if (!score || lastSong !== song || lastQuiet !== quiet || chance !== draft.chance || gap !== draft.restMs) {
+            score = signalScore(song, draft, quiet);
+            lastSong = song;
+            lastQuiet = quiet;
+            chance = draft.chance;
+            gap = draft.restMs;
+          }
+          world.draw(score(ms, pulse, cover));
+        },
+      };
+    };
+  }
   if (effect.id === 'zhaixing') {
     // The galaxy stage owns its orbit controls, font loading, cover and
     // WebGL fallback. Only supply the independent preview clock and draft.
@@ -85,31 +117,30 @@ async function loadScene(effect: Effect): Promise<(canvas: HTMLCanvasElement) =>
   throw new Error('未知的歌词预览类型');
 }
 
-function sample(id: 'pixel' | 'candy' | 'zhaixing'): LumiereSongInput {
+function sample(id: 'pixel' | 'candy' | 'signal'): LumiereSongInput {
   const lyrics =
     id === 'pixel'
       ? ['穿|过|橘色|的|海', '风|吹起|小小的|帆', '跳|跳|跳|向云端', '听|森林|轻轻|呼吸', '星星|落在|水面上', 'Run |into |the |night', '雨|点亮了|整座|城市', '让|月光|带我|回家', '我们|追着|风|穿过|天边|最后|一抹|绚烂的|晚霞', '一路|奔向|更远的|星海']
       : id === 'candy'
-      ? ['把|重力|关掉', 'Float |away', '星光|绕着|你|旋转', '慢慢|慢慢|升空', 'Weightless', '我们|悬在|银河里']
-      : [
-          '沿着|光|走进|远方',
-          '风|穿过|长廊',
-          '旧日|在|水面|倒映',
-          '一束|光|穿过|玻璃',
-          '静静|等待|天亮',
-          '云端|又|升起|白昼',
-        ];
-  const span = id === 'candy' ? 3200 : 4200;
+      ? ['把|重力|关掉', 'Float |away', '星光|绕着|你|旋转', '跳|一下', '转|一圈', '向|上飞', '慢慢|慢慢|升空', 'Weightless', '我们|悬在|银河里']
+      : ['光|穿过|夜|空', '听见|远处|传来|回声', '把|频道|调到|午夜', '一闪', '一瞬', '又亮起', '霓虹|沿着|街角|流动', '我们|在|光里|相遇'];
+  // A rest after the opening line and three quick cuts let both camera
+  // timing controls be previewed without loading a particular song.
+  const spans = id === 'candy' ? [4400, 3200, 3200, 1000, 1100, 1200, 3200, 3200, 3200]
+    : id === 'signal' ? [4000, 5200, 4100, 800, 800, 1200, 4200, 4400] : lyrics.map(() => 4200);
+  let clock = 0;
   return {
-    trackKey: id + '-settings-demo',
-    title: id === 'pixel' ? '像素旅途' : id === 'candy' ? '糖果飞行' : '摘星',
+    trackKey: id === 'signal' ? 'signal-stage' : id + '-settings-demo',
+    title: id === 'pixel' ? '像素旅途' : id === 'candy' ? '糖果飞行' : '失真频道',
     artist: 'Zilux2',
     album: '',
-    durationMs: lyrics.length * span,
+    durationMs: spans.reduce((a, b) => a + b, 0),
     lyricOffsetMs: 0,
     lines: lyrics.map((line, i) => {
       const parts = line.split('|'),
-        timeMs = i * span;
+        timeMs = clock,
+        span = spans[i];
+      clock += span;
       const at = (n: number) =>
         timeMs + (id === 'pixel' && i === 0 ? [0, 490, 1560, 2300, 2670, 4020][n] : id === 'candy' && i === 0 ? [0, 360, 1760, 2464][n] : Math.round((span * 0.77 * n) / parts.length));
       return {
@@ -168,6 +199,8 @@ export function worldPreview(effect: Effect) {
       text:
         effect.id === 'zhaixing'
           ? '左键环视，中键或右键平移，滚轮缩放，双击复位。'
+          : effect.id === 'signal'
+            ? '拖动画面环视：左键旋转，中键或右键平移，滚轮缩放，双击复位。拖动预览不会改变歌曲进度。'
           : effect.id === 'pixel' ? '示例歌词约 34 秒处有连续长句。拖动预览不会改变歌曲进度。'
           : '拖动进度条检查换句和文字入场，预览不会改变歌曲进度。',
     }),
@@ -187,8 +220,8 @@ export function worldPreview(effect: Effect) {
   const quiet = matchMedia('(prefers-reduced-motion: reduce)');
   function update() {
     dirty = true;
-    if (effect.id === 'zhaixing' || effect.id === 'pixel') return;
-    const needsCover = effect.id === 'candy' ? usesCover(effect.draft) : false;
+    const needsCover = (effect.id === 'candy' && usesCover(effect.draft)) ||
+      (effect.id === 'signal' && effect.draft.followCover);
     if (!requested && needsCover) {
       requested = true;
       const load = state.track?.cover ? coverColorsOf(state.track) : coverColorsOfUrl(current?.coverUrl);
@@ -291,7 +324,8 @@ export function worldPreview(effect: Effect) {
     if (time.textContent !== elapsedText) time.textContent = elapsedText;
     seek.value = String(position);
     try {
-      const ms = effect.id === 'zhaixing' ? position : position + song.lyricOffsetMs;
+      // Galaxy and Signal each apply their own lyric offset.
+      const ms = effect.id === 'zhaixing' || effect.id === 'signal' ? position : position + song.lyricOffsetMs;
       // A repeatable beat lets the user compare settings even with audio paused.
       const pulse =
         (linked && effect.id !== 'zhaixing' ? playbackPulse()?.level : undefined) ??
@@ -303,10 +337,13 @@ export function worldPreview(effect: Effect) {
     }
   }
   select(song);
-  void loadScene(effect)
-    .then((create) => {
+  const load = new AbortController();
+  void loadScene(effect, stage, load.signal)
+    .then(async (create) => {
       if (closed) return;
-      world = create(canvas);
+      const ready = await create(canvas);
+      if (closed) return ready.dispose();
+      world = ready;
       resize();
       observer.observe(stage);
       frame = requestAnimationFrame(tick);
@@ -318,6 +355,7 @@ export function worldPreview(effect: Effect) {
     title,
     dispose() {
       closed = true;
+      load.abort();
       cancelAnimationFrame(frame);
       observer.disconnect();
       offFont();

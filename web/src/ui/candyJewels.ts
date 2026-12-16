@@ -1,5 +1,6 @@
 import type { wordGuide } from './candyGuide';
 import { firstFloat, isFloat } from './candyFloat';
+import { isVoyage, LAGOON } from './candyVoyage';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as T from 'three';
 import { clamp, ease } from './candyScore';
@@ -163,7 +164,7 @@ export function sculpt(
   const { make } = kit;
   const dir = i % 2 ? 1 : -1,
     unit = Math.min(1, Math.sqrt(width / 1480));
-  const edge = Array.from({ length: mode >= 24 ? 10 : 14 }, (_, j) => {
+  const edge = Array.from({ length: isVoyage(mode) ? 0 : mode >= 24 ? 10 : 14 }, (_, j) => {
     const front = j > 2 && j % 3 === 1;
     const shapes = ['coil', 'hoop', 'curl', 'star'] as const;
     const kind = j < 3 ? shapes[(i + j + mode) % 4] : j % 5 === 0 ? 'star' : j % 4 === 0 ? 'strand' : 'pearl';
@@ -197,8 +198,8 @@ export function sculpt(
     const r = (j < 3 ? [278, 198, 147][j] : 23 + 23 * (1 + cos(angle * 3.1))) * unit * (mode >= 24 ? 0.71 : 1);
     return { mesh, x, y, z, r, angle };
   });
-  const bubbles = Array.from({ length: mode >= firstFloat ? 8 : 0 }, (_, j) =>
-    make(group, 'bubble', colors[1 + (j % 4)], j % 3 === 0 ? 245 : 74 + j),
+  const bubbles = Array.from({ length: mode >= firstFloat && (!isVoyage(mode) || mode === LAGOON) ? 8 : 0 }, (_, j) =>
+    make(group, 'bubble', colors[1 + (j % 4)], mode !== LAGOON && j % 3 === 0 ? 245 : 74 + j),
   );
   const tunnel = Array.from({ length: 17 }, (_, j) =>
     make(

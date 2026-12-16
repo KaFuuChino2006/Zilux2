@@ -5263,6 +5263,17 @@ body,
 }
 .lyrics-stage.is-pixel canvas,.world-sheet.is-pixel .ts-preview-stage canvas { image-rendering: pixelated; }
 /* 摘星。轨道相机只接管舞台，保留上层播放器控件。 */
+.lyrics-view.is-signal:has(.is-signal.is-painted) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
+.lyrics-view.is-signal :is(.lyrics-close,.lyrics-bg-control) { background:#071424ad; color:white; }
+.lyrics-view.is-signal :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:white !important; text-shadow:0 1px 4px #061023,0 1px 9px #061023;
+}
+.lyrics-stage.is-signal.is-on.is-painted { pointer-events:auto; touch-action:none; cursor:grab; }
+.lyrics-stage.is-signal canvas { position:absolute; inset:0; touch-action:none; }
+.lyrics-stage.is-signal:active { cursor:grabbing; }
+.world-sheet.is-signal .ts-preview-stage canvas { touch-action:none; cursor:grab; }
+.world-sheet.is-signal .ts-preview-stage canvas:active { cursor:grabbing; }
+.world-sheet.is-signal .world-choices:has(.world-swatch) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .lyrics-view.is-candy:has(.is-candy.is-painted) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
 .lyrics-view.is-candy:has(.is-candy.is-painted) .lyrics-transbar { display:none; }
 .lyrics-view.is-candy :is(.lyrics-close,.lyrics-bg-control) { background:#361347a8; color:white; }
@@ -10770,6 +10781,8 @@ html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiti
 
 /* 两侧始终平分空间，收放时上一首和下一首在主按钮两边对称展开。 */
 .playerbar .pb-leading, .playerbar .pb-trailing { display: contents; }
+/* 直播歌词入口会被独立模块动态挂到播放条上；它不占三栏网格，
+   否则会自动落到隐式第二行，把封面、标题和控制键整体挤到条子顶部。 */
 .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar {
   display: grid;
   grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
@@ -14298,3 +14311,25 @@ body.is-am-open .pb-seamless-hint {
   .anim-shell .anim-preview .ts-preview-col {gap:5px;padding:7px 12px;}
   .anim-shell .world-transport .ts-btn {height:24px;padding-inline:8px;font-size:12px}
 }
+
+/* ── 直播歌词：复用真实歌词舞台，只加透明/纯色/绿幕底板，不显示主程序外壳 ── */
+html.is-live-output,
+html.is-live-output body {
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  background: var(--live-output-bg, transparent) !important;
+  background-image: none !important;
+}
+html.is-live-output body::before,
+html.is-live-output body::after { content: none !important; display: none !important; }
+html.is-live-output #wallpaper-root,
+html.is-live-output .wallpaper-root,
+html.is-live-output .bg-wall-dim,
+html.is-live-output .bg-cover-left,
+html.is-live-output .app-shell,
+html.is-live-output .topdock,
+html.is-live-output .playerbar,
+html.is-live-output .quick-panel { display: none !important; }
+html.is-live-output .is-background-lyrics.is-live-empty { opacity: 0 !important; }
+html.is-live-output .is-background-lyrics { width: 100vw; height: 100vh; margin: 0; padding: 0; }

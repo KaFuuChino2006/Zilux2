@@ -59,6 +59,8 @@ const ICONS: Record<string, string> = {
     '<path d="M4 9.5h3.2L12 6v12l-4.8-3.5H4z" fill="currentColor" stroke="none"/><path d="M15.2 9.6l4.2 4.8M19.4 9.6l-4.2 4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
   volume:
     '<path d="M4 9.5h3.2L12 6v12l-4.8-3.5H4z" fill="currentColor" stroke="none"/><path d="M15.4 9.2a4.2 4.2 0 010 5.6M18 6.8a7.6 7.6 0 010 10.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  headphones:
+    '<path d="M4.6 13.2v-1.1a7.4 7.4 0 0114.8 0v1.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><rect x="3.6" y="12.2" width="3.6" height="6.8" rx="1.8" fill="currentColor"/><rect x="16.8" y="12.2" width="3.6" height="6.8" rx="1.8" fill="currentColor"/>',
   lyrics:
     '<path d="M5 6.5h11M5 11h14M5 15.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="18" cy="15.5" r="1.6" fill="currentColor"/>',
   repeat: '<path d="M7 7h10l-2.2-2.2M17 17H7l2.2 2.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M17 7v3.2M7 17v-3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
@@ -82,6 +84,10 @@ const ICONS: Record<string, string> = {
     '<path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="9.5" cy="7" r="2.4" fill="currentColor"/><circle cx="15" cy="12" r="2.4" fill="currentColor"/><circle cx="7.5" cy="17" r="2.4" fill="currentColor"/>',
   equalizer:
     '<path d="M8 4.2v15.6M12 4.2v15.6M16 4.2v15.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="15" r="2.4" fill="currentColor"/><circle cx="12" cy="8.5" r="2.4" fill="currentColor"/><circle cx="16" cy="13" r="2.4" fill="currentColor"/>',
+  layers:
+    '<path d="M12 4l8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  keyboard:
+    '<rect x="3" y="6" width="18" height="12" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6.6 9.6h.01M9.8 9.6h.01M13 9.6h.01M16.2 9.6h.01M6.6 12.7h.01M9.8 12.7h.01M13 12.7h.01M16.2 12.7h.01M8 15.4h8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/>',
   settings:
     '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.6v2.2M12 18.2v2.2M4.6 12H6.8M17.2 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
   folder:

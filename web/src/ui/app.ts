@@ -188,10 +188,19 @@ import {
 } from '../online/experimental';
 import { lookupCover } from '../online/coverLookup';
 import { h, icon, toast, fmtTime, Disposers } from './dom';
-import { buildGuideSettingsPanel, guidePageEntered, guideUnseenCount, onGuideChange, openGuideHub } from './guide';
+import {
+  buildGuideSettingsPanel,
+  dismissGuidePageTip,
+  guidePageEntered,
+  guideSettingsPaneEntered,
+  guideUnseenCount,
+  onGuideChange,
+  openGuideHub,
+} from './guide';
 import { createFxDailyStage, type FxDailyStage } from './fxDailyStage';
 import { createAppOutputControl, createSystemAudioPanel } from './audioOutputControls';
 import { createMicMixPanel } from './micMixPanel';
+import { buildLiveLyricsSettingsSection } from './liveLyricsOutputSettings';
 import { createShortcutRows } from './shortcutRow';
 import { airplay, disposeAirplaySubscription } from '../airplay';
 import { disposeAudioTap, setTapCastSilence, startAudioTap, stopAudioTap } from '../core/audioTap';
@@ -675,15 +684,16 @@ const SETTINGS_PANE_NOTES: Record<string, string> = {
   wallpaper: '动态壁纸：素材库、当前壁纸的画布/性能设置、桌面接管与暂停策略。壁纸层会盖住页面底图。',
   appearance: '外观与个性化：主题、配色、字体、界面密度、圆角与动效强度；改动会即时套到所有页面。',
   playback: '播放：播放模式、音量与输出设备、淡入淡出、无缝衔接、音质与睡眠定时。这里只影响播放链路。',
-  systemAudio: '系统音频：切换 Windows 默认输出、捕获系统声音并单独调音量；与软件自身播放设备是两套链路。',
-  micMix: '麦克风混音：选择输入设备、调整麦克风/系统声比例、监听与降噪；用于直播或跟唱。',
-  sound: '音效：均衡器、响度、低音增强、空间感与限幅；这些处理会叠加在自动混音的过渡补偿之上。',
-  preview: '试听：列表悬停/点击试听的长度、淡入淡出、与主播放的让位方式；关闭后不再自动试听。',
-  transition: '自动过渡：混音开关、过渡时长与风格、BPM/调性对齐、和声兼容与半速折叠；关闭后只做普通淡入淡出。',
-  analysis: '分析：BPM、调性、人声与段落检测的缓存策略；可重新分析单曲或清空分析缓存。',
+  systemAudio: '系统音频：切换 Windows 的默认播放设备，并可把 Zilux2 自己的输出立即送往指定设备；两个快捷键用途不同，这里不录制或调节系统声音。',
+  micMix: '麦克风混音：把 Zilux2 的音乐与麦克风输入混成一路，送往 VB-CABLE 虚拟输入，供直播或游戏语音使用；可分别调音乐、麦克风与总增益并测试线路，不改变物理麦克风在系统里的正常收音。',
+  sound: '音效：渐变（播放/暂停淡入淡出、暂停时保留人声）与响度动态（音频反应、响度均衡、夜间模式），以及宿主提供的输出处理项；这些听感处理不负责切歌过渡。',
+  preview: '试听：控制列表悬停预听的等待时间、起点、音量、最长时长与点击接管；关闭悬停试听后不再自动预听，也不改动正式播放的音量。',
+  transition: '自动过渡：混音过渡引擎、自动衔接、手动切歌、过渡预告、时长与风格，以及拍点、速度和响度对齐；不同引擎按需要显示各自的参数。',
+  analysis: '分析：查看并触发当前歌曲或下一首的节拍、拍号、拍点与人声段落估算，还可按缓存结果开启节拍器；手动跟拍只用于过渡对齐，不会改写这里的分析。',
   shortcuts: '快捷键：全局媒体键与软件内快捷键的绑定、冲突提示和恢复默认。',
   eq: '均衡器：10 段增益、预设与曲线拖动；改动即时作用于当前输出，可另存预设。',
   downloads: '下载：保存目录、并发数、音质、文件命名与队列行为；队列本身在快捷设置的「下载」页。',
+  liveOutput: 'OBS录制/直播设置：把主界面真实的歌词效果输出到直播。通过本机固定地址的浏览器源接入 OBS，可调背景与播放效果，画面自动跟随来源尺寸。',
   updates: '更新：自动检查、更新通道、当前版本与更新日志；安装前会保留回滚备份。',
   account: '账号：网易云/QQ 登录状态、同步范围、退出登录与账号切换。',
   data: '存储：缓存占用、备份/恢复、导入导出与迁移；清理前会提示会影响哪些数据。',
@@ -1035,6 +1045,9 @@ async function openEffectSettingsPanel(mode: string): Promise<void> {
       break;
     case 'candy':
       (await import('./worldSettingsPanel')).openCandySettings();
+      break;
+    case 'signal':
+      (await import('./worldSettingsPanel')).openSignalSettings();
       break;
     case 'zhaixing':
       (await import('./zhaixingSettingsPanel')).openZhaixingSettingsSheet();
@@ -7862,6 +7875,7 @@ export class App {
     // 设置改用居中大弹窗（和效果设置一致的观感），其他 sheet 仍是右侧滑出。
     this.centerNextSheet = true;
     const restoreRail = (): void => {
+      dismissGuidePageTip();
       if (railBefore === 'wallpapers' && this.wallpaperHost) {
         this.setRailActive('wallpapers');
         this.wallpaperHost.classList.remove('is-hidden');
@@ -9557,6 +9571,8 @@ export class App {
       const wallpaperPanel = new WallpaperSettingsPanel(() => {}, true);
       void wallpaperPanel.mount();
       const guidePane = buildGuideSettingsPanel(() => this.sheet?.close());
+      const liveOutputPane = buildLiveLyricsSettingsSection();
+      this.sheetScope?.add(liveOutputPane.dispose);
       const entries: SettingsEntry[] = [
         { key: 'general', label: '通用', node: general },
         { key: 'guide', label: '操作说明', node: guidePane },
@@ -9573,6 +9589,7 @@ export class App {
         { key: 'shortcuts', label: '快捷键', node: shortcutsSection },
         { key: 'eq', label: '均衡器', node: eqSection },
         { key: 'downloads', label: '下载', node: downloadsSection },
+        { key: 'liveOutput', label: 'OBS录制/直播设置', node: liveOutputPane.element },
         { key: 'updates', label: '更新', node: updatesSection },
         { key: 'account', label: '账号', node: accountSection },
         { key: 'data', label: '存储', node: tools },
@@ -9612,7 +9629,7 @@ export class App {
           pane.hidden = name !== key;
         });
         const target = navBtns.get(key);
-        // 这里刚把 18 个 pane 的 hidden 改完，立刻读 offsetTop/offsetHeight 会同步整棵设置树；
+        // 这里刚把 19 个 pane 的 hidden 改完，立刻读 offsetTop/offsetHeight 会同步整棵设置树；
         // 推到下一帧读，点击本身的那一帧就只剩样式失效，不再背一次全量布局。
         if (target || subnavs.has(key)) {
           window.requestAnimationFrame(() => {
@@ -9621,6 +9638,7 @@ export class App {
             subnavs.get(key)?.remeasure();
           });
         }
+        if (this.settingsSheetRoot) guideSettingsPaneEntered(key);
       };
       const initialKey = entries.some((entry) => entry.key === paneKey) ? paneKey : entries[0]?.key ?? 'general';
       entries.forEach((entry) => {
@@ -9705,6 +9723,7 @@ export class App {
         if (first) moveNavThumb(first, false);
         subnavs.get(initialKey)?.remeasure();
       });
+      guideSettingsPaneEntered(initialKey);
     }, restoreRail);
     this.settingsSheetRoot = this.sheet?.root ?? null;
   }
@@ -13392,6 +13411,7 @@ export class App {
         zhiye: {action:'零散设置…',hint:'运镜（跟随幅度/换句时长/贝塞尔曲线）、散字（密度/寿命/漂移/自转）、排版（字号/景深）'},
         pixel: {action:'像素旅途设置…',hint:'选择旅途风景、踩字冒险、像素爆破和世界漫游，调整歌词与画质'},
         candy: {action:'糖果飞行设置…',hint:'设置封面配色、镜头路线、文字弹性、唱词互动与自动拆句'},
+        signal: {action:'失真频道设置…',hint:'设置封面取色、随机环绕、电视故障、文字出入场、聚光灯和辉光'},
         zhaixing: {action:'摘星设置…',hint:'调整银河色彩、倾角、转速、亮度和星尘聚字节奏，预览歌词与译文'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
         sakura: {action:'运镜设置…',hint:'运镜缓动曲线（拖控制点）、缓动时长；版位、景别、时光、帧率与微晃在上面的快捷面板里'},
@@ -17212,6 +17232,3 @@ export class App {
 }
 
 export type { App as ZiluxApp };
-
-
-

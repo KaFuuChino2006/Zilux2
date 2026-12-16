@@ -86,6 +86,12 @@ const fragmentShader = `
     }
     float mask=cover(d);
     if(shape==0 || shape==3)mask*=cover(max(ends.x-v.x,v.x-ends.y)*size.x);
+    // Oversized strips and pattern fields can turn their far ends toward
+    // the lens. Feather only those ends, keeping the inner design crisp.
+    if(shape==0 && size.x>1750.){
+      mask*=smoothstep(0.,.15,min(v.x-ends.x,ends.y-v.x));
+      if(size.y>900.)mask*=smoothstep(0.,.14,min(v.y,1.-v.y));
+    }
     vec2 cell=(p+vec2(shift,0.))/pitch;
     vec2 f=abs(fract(cell)-.5);
     if(pattern==1)mask*=cover((length(f)-.145)*pitch);

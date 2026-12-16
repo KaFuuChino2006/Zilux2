@@ -1,6 +1,7 @@
 import { floatLayouts, firstFloat, LIFT } from './candyFloat';
 import { editionNames, firstEdition, affinity, cycleEdition } from './candyEdition';
 import { deck, rotationPool } from './candyRoute';
+import { BALLOON, EXPRESS, UPDRAFT, voyageLayouts } from './candyVoyage';
 export const layouts = [
   '自动排版',
   '斜切晨光',
@@ -31,27 +32,28 @@ export const layouts = [
   '新系列轮播',
   ...floatLayouts,
   '失重组轮播',
+  ...voyageLayouts,
+  '奇旅轮播',
 ];
 
-export const cycleFloat = layouts.length - 1;
+export const cycleFloat = cycleEdition + floatLayouts.length + 1;
+export const cycleVoyage = layouts.length - 1;
+function expand(id: number) {
+  if (id === cycleEdition) return editionNames.map((_, i) => firstEdition + i);
+  if (id === cycleFloat) return floatLayouts.map((_, i) => firstFloat + i);
+  if (id === cycleVoyage) return voyageLayouts.map((_, i) => BALLOON + i);
+  if (id > cycleFloat) return [BALLOON + id - cycleFloat - 1];
+  return [id > cycleEdition ? firstFloat + id - cycleEdition - 1 : id - 1];
+}
 export function designs(
   lines: readonly { text: string }[],
   seed: number,
   choice: number,
-  path: readonly { route: number; float: boolean }[] = [],
+  path: readonly { route: number; float: boolean; designRoute?: number }[] = [],
   selected: readonly number[] = [],
 ) {
-  if (selected.length > 1) {
-    const pick = rotationPool(
-      selected.flatMap((id) =>
-        id === cycleEdition
-          ? editionNames.map((_, i) => firstEdition + i)
-          : id === cycleFloat
-            ? floatLayouts.map((_, i) => firstFloat + i)
-            : [id > cycleEdition ? firstFloat + id - cycleEdition - 1 : id - 1],
-      ),
-      seed ^ 0x73de,
-    );
+  if (selected.length > 1 || choice > cycleFloat) {
+    const pick = rotationPool((selected.length ? selected : [choice]).flatMap(expand), seed ^ 0x73de);
     return lines.map(() => pick());
   }
   // Keep the saved theatre cycle at 41. Individual settings are one-based,
@@ -66,7 +68,9 @@ export function designs(
   const original = deck(firstEdition, seed ^ 0x79a65a, (k) => Number(k > 12), 1);
   // Two independent decks. Every group of five contains two new layouts.
   return lines.map((line, i) => {
-    if (!choice && path[i]?.float) return firstFloat + path[i].route - LIFT;
+    const route = path[i]?.designRoute ?? path[i]?.route;
+    if (!choice && route >= UPDRAFT && route <= EXPRESS) return BALLOON + route - UPDRAFT;
+    if (!choice && route >= LIFT && route < LIFT + floatLayouts.length) return firstFloat + route - LIFT;
     const n = line.text.trim().length;
     if (choice === cycleEdition || i % 5 === 0 || i % 5 === 2)
       return firstEdition - 1 + fresh((k) => affinity(k + firstEdition - 1, line.text));

@@ -543,11 +543,14 @@ const RULES: GuideRule[] = [
       const label = textOf(el);
       if (!label) return null;
       const hints: Record<string, string> = {
-        恢复默认: '把 20 个滑杆和 4 个开关全部改回默认值；只改草稿，点保存才落地。',
+        恢复默认: '将预览中的参数恢复为默认值，点「保存」后应用到播放页。',
+        暂停预览: '暂停预览，歌曲继续正常播放。',
+        继续预览: '从暂停的位置继续预览。',
+        重播: '从头预览，不改变歌曲进度。',
         取消: '关掉面板并丢弃这次的改动；已保存的设置保持不变。',
         保存: '把当前草稿写入本机配置，正在播的歌词页立刻套用新样式，不用重进或重启，也不会打断当前播放。',
       };
-      return { label, hint: hints[label] ?? '作用在这次的 AM 样式草稿上。' };
+      return { label, hint: hints[label] ?? '仅调整本次预览，保存后生效。' };
     },
   },
 
@@ -710,6 +713,11 @@ const RULES: GuideRule[] = [
     key: 'seg-btn',
     read: (el) => {
       const label = textOf(el) || '选项';
+      if (el.closest('.world-sheet')) {
+        if (el.closest('.ts-section-nav')) return { label, hint: '切换设置分类，保留尚未保存的调整。' };
+        if (el.closest('.ts-preview-head')) return { label, hint: '切换预览歌词，不改变当前播放的歌曲。' };
+        return { label, hint: '在左侧预览效果，点「保存」后应用到播放页。' };
+      }
       // 设置里的分段选项（窄/标准/宽、浅/标准/深、标准/高品质/无损）都挂在一行 .field 里：
       // 直接读行标题与行内说明，比「点完立即生效」具体得多。
       const row = el.closest('.field, .set-row');

@@ -1,4 +1,5 @@
 import { h, icon } from './dom';
+import { SETTINGS_DETAIL_TOURS } from './settings-tours';
 
 /**
  * 全软件操作说明与提示联动。
@@ -8,6 +9,7 @@ import { h, icon } from './dom';
  *    也可以在进入这一步前先点开对应页面/面板，做到“讲到哪、带到哪”。
  *  - 步骤目标暂时不在 DOM 里时会等页面挂载，最多等 6 秒，不会指空气。
  *  - 进入新页面时弹一条一次性提示，点“看说明”直接进入该页导览。
+ *  - 设置里的各分类也沿用同一套一次性提示；每个分类只在真正打开时记一次。
  *  - 设置里和导航条上都有“操作说明”入口，随时可以重看。
  *
  * 规矩沿用全站：入场 + 反向出场 + 打断先收尾；存储不可用时按已看过处理。
@@ -28,9 +30,9 @@ export interface GuideStep {
   title: string;
   body: string;
   placement?: Placement;
-  /** 进入这一步前执行；只在目标还不在 DOM 里时执行，避免回退时重复点开。 */
+  /** 进入这一步前执行；目标还不在 DOM 里时执行，避免前进时重复点开。 */
   before?: () => void;
-  /** 目标一直在 DOM 里、但需要切换它所在的页签时置 true，每步都执行 before。 */
+  /** 目标一直在 DOM 里、但需要切换它所在的页签时置 true，前进、后退与圆点跳转都执行 before。 */
   always?: boolean;
   /** 点“上一步”离开这一步时执行，把页签/面板恢复到上一步的状态。 */
   back?: () => void;
@@ -47,6 +49,15 @@ export interface GuideTour {
   subtitle: string;
   icon: string;
   steps: GuideStep[];
+}
+
+/** 是否需要执行这一步的页签准备动作。always 步骤的导航是幂等的，前后退和圆点跳转都要重放。 */
+export function shouldPrepareGuideStep(
+  step: Pick<GuideStep, 'before' | 'always'>,
+  backward: boolean,
+  targetPresent: boolean,
+): boolean {
+  return Boolean(step.before && (step.always || (!backward && !targetPresent)));
 }
 
 const click = (selector: string): void => {
@@ -94,7 +105,7 @@ const closeSettingsFromGuide = (): void => {
   document.querySelector<HTMLElement>('.sheet-head .icon-btn')?.click();
 };
 
-const TOURS: GuideTour[] = [
+const BASE_TOURS: GuideTour[] = [
   {
     id: 'start',
     group: '入门',
@@ -470,6 +481,11 @@ const TOURS: GuideTour[] = [
   },
 ];
 
+/** 原有跨页面导览之后紧接设置各分类的逐项详解，让「设置」不再只有一页概览。 */
+const TOURS: GuideTour[] = BASE_TOURS.flatMap((tour) => (
+  tour.id === 'settings' ? [tour, ...SETTINGS_DETAIL_TOURS] : [tour]
+));
+
 const PAGE_TIPS: Record<string, { tour: string; text: string }> = {
   home: { tour: 'start', text: '第一次用？花 40 秒认识导航、搜索、首页和播放条。' },
   liked: { tour: 'library', text: '这里合并各平台收藏与本地收藏；标题旁可以切换来源。' },
@@ -483,6 +499,90 @@ const PAGE_TIPS: Record<string, { tour: string; text: string }> = {
   stats: { tour: 'library', text: '收听统计来自本机播放历史；可以按时间和平台查看。' },
   airplay: { tour: 'player', text: '投送把当前播放送到局域网设备；没有宿主时按钮会禁用。' },
   lyrics: { tour: 'lyrics', text: '歌词页整窗覆盖；Esc 或点封面退出，播放条会自动隐藏。' },
+};
+
+/**
+ * 设置左侧分类（app.ts 里的面板 key）各自对应的首次提示。
+ * key 与 tour id 分开写：面板 key 有 systemAudio、micMix 等驼峰命名，导览 id 使用短横线。
+ * 提示只在对应分类真正打开且没有其他导览/弹层打断时展示，并沿用 PAGE_KEY 记录已读。
+ */
+export const SETTINGS_PANE_TIPS: Record<string, { tour: string; text: string }> = {
+  general: {
+    tour: 'settings-general',
+    text: '第一次来「通用」？用 8 步看看启动画面、关闭行为和桌面歌词。',
+  },
+  appearance: {
+    tour: 'settings-appearance',
+    text: '界面、明暗、迷你窗和页面背景怎么调？用 9 步看清这套外观设置。',
+  },
+  wallpaper: {
+    tour: 'settings-wallpaper',
+    text: '动态壁纸还能调桌面层、转场和性能？用 10 步把这一页用明白。',
+  },
+  data: {
+    tour: 'settings-data',
+    text: '清理缓存怕误删？用 6 步分清设置预设、缓存、个人库和本地文件夹。',
+  },
+  playback: {
+    tour: 'settings-playback',
+    text: '从音源、输出到定时停止，用 6 步了解播放、自动播放和睡眠。',
+  },
+  systemAudio: {
+    tour: 'settings-system-audio',
+    text: '系统声音和软件音量有什么区别？3 步分清 Windows 默认设备切换。',
+  },
+  micMix: {
+    tour: 'settings-mic-mix',
+    text: '想把音乐和说话声一起送进直播？4 步了解虚拟线、音量与试音。',
+  },
+  sound: {
+    tour: 'settings-sound',
+    text: '淡入淡出、人声保留、响度和夜间模式，5 步调出喜欢的听感。',
+  },
+  eq: {
+    tour: 'settings-eq',
+    text: '不懂频段也能调音：5 步认识快速预设、十段均衡和自定义曲线。',
+  },
+  preview: {
+    tour: 'settings-preview',
+    text: '浏览时想先听一小段？4 步读懂试听起点、延迟与点击接管。',
+  },
+  transition: {
+    tour: 'settings-transition',
+    text: '自动放下一首怎么接得更顺？7 步认识时长、风格、对齐与试放。',
+  },
+  analysis: {
+    tour: 'settings-analysis',
+    text: '节拍、拍号和人声段落怎么看？3 步读懂分析，以及跟拍怎样只影响过渡。',
+  },
+  models: {
+    tour: 'settings-models',
+    text: '六轨分离需要哪些模型？3 步看懂模型状态、运行后端和 CPU／GPU 选择。',
+  },
+  shortcuts: {
+    tour: 'settings-shortcuts',
+    text: '想用键盘控制播放？6 步了解全局组合、系统媒体键和窗口内按键。',
+  },
+  downloads: {
+    tour: 'settings-downloads',
+    text: '下载的文件去了哪里？6 步看懂保存位置、音质、并发与完成后动作。',
+  },
+  liveOutput: {
+    tour: 'settings-live-output',
+    text: '想把歌词效果送进 OBS？5 步看懂浏览器源、画布与播放效果。',
+  },
+  updates: {
+    tour: 'settings-updates',
+    text: '新版怎么查、怎样装？6 步了解检查频率、安装方式和可信更新源。',
+  },
+  account: {
+    tour: 'settings-account',
+    text: '多个音乐平台怎么分别登录？3 步查看各平台账号状态和掉线提醒。',
+  },
+  developer: {
+    tour: 'settings-developer',
+    text: '遇到问题先看哪里？6 步了解运行信息、性能浮层、混音观测和反馈模板。',
+  },
 };
 
 /* ------------------------------------------------------------------ */
@@ -543,6 +643,7 @@ function setTipsEnabled(enabled: boolean): void {
   } catch {
     /* 忽略 */
   }
+  if (!enabled) dismissGuidePageTip();
   notifyChange();
 }
 
@@ -597,6 +698,10 @@ function resolveTarget(target: Target | undefined): HTMLElement | null {
   if (!target) return null;
   const el = typeof target === 'function' ? target() : document.querySelector<HTMLElement>(target);
   if (!el || !el.isConnected) return null;
+  // hidden 可能被作者的 display 规则覆盖，不能只靠尺寸判断是否真的展示给用户。
+  if (el.closest('[hidden]')) return null;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return null;
   const rect = el.getBoundingClientRect();
   if (rect.width < 1 && rect.height < 1) return null;
   return el;
@@ -635,9 +740,9 @@ export function showGuideTour(id: string): Promise<boolean> {
   const kicker = h('span', { class: 'guide-kicker', text: tour.group });
   const count = h('span', { class: 'guide-count', text: '' });
   const closeBtn = h('button', { class: 'guide-close', type: 'button', title: '关闭', 'aria-label': '关闭' }, icon('close', 15));
-  const title = h('h3', { class: 'guide-title' });
-  const body = h('p', { class: 'guide-body' });
-  const dots = h('div', { class: 'guide-dots', role: 'tablist', 'aria-label': '步骤' });
+  const title = h('h3', { class: 'guide-title', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  const body = h('p', { class: 'guide-body', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  const dots = h('div', { class: 'guide-dots', role: 'group', 'aria-label': '步骤' });
   const prevBtn = h('button', { class: 'guide-btn', type: 'button', text: '上一步' });
   const nextBtn = h('button', { class: 'guide-btn is-primary', type: 'button', text: '下一步' });
   const skipBtn = h('button', { class: 'guide-btn is-ghost', type: 'button', text: '跳过' });
@@ -773,10 +878,11 @@ export function showGuideTour(id: string): Promise<boolean> {
     const render = async (backward = false): Promise<void> => {
       const step = tour.steps[index];
       card.classList.add('is-swapping');
-      // 目标还不在 DOM 里才执行 before；需要切页签的步骤用 always 强制每次执行。
-      if (!backward && (step.always || !resolveTarget(step.target)) && step.before) {
+      // always 表示导航是幂等的：前进、后退和圆点跳转都要重新切到该步所在的页。
+      // 普通步骤仍只在前进且目标还没出现时执行，保留原有的回退语义。
+      if (shouldPrepareGuideStep(step, backward, Boolean(resolveTarget(step.target)))) {
         try {
-          step.before();
+          step.before?.();
         } catch {
           /* 页面没接住就按找不到目标处理 */
         }
@@ -793,6 +899,7 @@ export function showGuideTour(id: string): Promise<boolean> {
           type: 'button',
           title: item.title,
           'aria-label': `第 ${dotIndex + 1} 步：${item.title}`,
+          'aria-current': dotIndex === index ? 'step' : undefined,
         });
         dot.addEventListener('click', () => {
           if (closed || dotIndex === index) return;
@@ -951,7 +1058,7 @@ export function openGuideHub(): void {
       h('div', { class: 'guide-hub-mark' }, icon('info', 20)),
       h('div', { class: 'guide-hub-title-wrap' },
         h('h2', { class: 'guide-hub-title', text: '操作说明与提示' }),
-        h('p', { class: 'guide-hub-sub', text: '每段 30–60 秒，讲到哪就带你到哪；随时可以从这里重看。' }),
+        h('p', { class: 'guide-hub-sub', text: '全局导览讲流程，设置详解逐项讲怎么操作；讲到哪就带到哪，随时可以重看。' }),
       ),
       closeBtn,
     ),
@@ -963,7 +1070,7 @@ export function openGuideHub(): void {
     ),
     list,
     h('div', { class: 'guide-hub-foot' },
-      h('span', { text: '提示只在第一次进入该页面时出现；关掉不会影响功能。' }),
+      h('span', { text: '新加的设置详解默认标为「未读」；提示开关与重看互不影响，关掉提示也不会影响功能。' }),
       startBtn,
     ),
   );
@@ -1040,6 +1147,15 @@ function closePageTip(): void {
   window.setTimeout(() => el.remove(), 190);
 }
 
+/** 离开当前页面或收起点时，把还没到时间的设置页提示一起撤掉。 */
+export function dismissGuidePageTip(): void {
+  if (settingsTipTimer) {
+    window.clearTimeout(settingsTipTimer);
+    settingsTipTimer = 0;
+  }
+  closePageTip();
+}
+
 function showPageTip(key: string, text: string, tour: string): void {
   closePageTip();
   const card = h('div', { class: 'page-tip', role: 'status', 'data-page': key });
@@ -1072,6 +1188,49 @@ function showPageTip(key: string, text: string, tour: string): void {
 }
 
 const pageAttempts = new Map<string, number>();
+let settingsTipTimer = 0;
+
+/** 当前显示的设置提示必须属于真正打开着的设置分类，避免关闭弹层或切走后还提示旧页面。 */
+function settingsPaneIsActive(key: string): boolean {
+  const layout = document.querySelector<HTMLElement>('.sheet:not(.is-leaving) .settings-layout');
+  if (!layout) return false;
+  return layout.querySelector<HTMLElement>('.settings-nav-btn.is-on')?.dataset.guide === `settings-${key}`;
+}
+
+/**
+ * 打开某个设置分类时调用（包括从按钮直接打开指定分类）。
+ * 与普通页面提示的区别：设置分类本身位于设置弹层内，所以要确认选中的分类仍是它，不能套用
+ * 「有 .sheet 就等待」的规则；切走或关闭时取消，不算已读，下次再进仍会提醒。
+ */
+export function guideSettingsPaneEntered(key: string): void {
+  const seenKey = `settings:${key}`;
+  // 重复点击当前已选中的分类也会走到这里；已经显示的同一条提示不要被自己关掉。
+  if (tipEl?.dataset.page === seenKey && guideTipsEnabled() && !isGuideTourOpen()) return;
+  if (settingsTipTimer) {
+    window.clearTimeout(settingsTipTimer);
+    settingsTipTimer = 0;
+  }
+  if (tipEl?.dataset.page?.startsWith('settings:')) closePageTip();
+  const tip = SETTINGS_PANE_TIPS[key];
+  if (!tip || !guideTipsEnabled()) return;
+  if (pageSeen(seenKey) || isGuideTourOpen()) return;
+  if (document.querySelector('.guide-hub-layer')) return;
+  const reveal = (attempt: number): void => {
+    settingsTipTimer = 0;
+    if (!guideTipsEnabled() || pageSeen(seenKey) || isGuideTourOpen()) return;
+    if (!settingsPaneIsActive(key)) return;
+    if (document.querySelector('.guide-hub-layer')) return;
+    if (document.querySelector('.nav-guide, .quick.is-open, .login')) {
+      // 首次打开时可能正好弹出导航条说明；等它收好再看用户是否还停在这个分类。
+      if (attempt < 4) settingsTipTimer = window.setTimeout(() => reveal(attempt + 1), 650);
+      return;
+    }
+    markPageSeen(seenKey);
+    showPageTip(seenKey, tip.text, tip.tour);
+    // 设置提示在弹层右下方出现时若用户又去点别的分类，下一次进入会及时替换。
+  };
+  settingsTipTimer = window.setTimeout(() => reveal(0), 550);
+}
 
 export function guidePageEntered(key: string): void {
   const tip = PAGE_TIPS[key];

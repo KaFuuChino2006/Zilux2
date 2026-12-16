@@ -1,0 +1,130 @@
+/* 设置 → OBS录制/直播设置：沿用 set-row / seg / 胶囊控件，只为直播专有内容补版式。 */
+.live-obs-settings { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.live-obs-settings .section { min-width: 0; }
+
+.obs-live-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 0 0 18px;
+  padding: 18px 20px;
+  border: 1px solid rgb(var(--accent-rgb, 255 255 255) / .24);
+  border-radius: var(--radius-lg, 18px);
+  background:
+    radial-gradient(120% 180% at 0% 0%, rgb(var(--accent-rgb, 255 255 255) / .16), transparent 58%),
+    linear-gradient(135deg, rgb(var(--overlay-rgb) / .065), rgb(var(--overlay-rgb) / .025));
+}
+.obs-live-hero-copy { min-width: 0; }
+.obs-live-hero-copy strong { display: block; margin-bottom: 6px; font-size: 16px; font-weight: 650; letter-spacing: .01em; color: var(--text); }
+.obs-live-hero-copy p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.obs-live-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid rgb(var(--overlay-rgb) / .12);
+  border-radius: 999px;
+  background: rgb(var(--overlay-rgb) / .055);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.obs-live-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .55; }
+.obs-live-badge.is-running { color: var(--accent-strong, var(--accent)); border-color: rgb(var(--accent-rgb, 255 255 255) / .32); background: rgb(var(--accent-rgb, 255 255 255) / .1); }
+.obs-live-badge.is-running i { opacity: 1; box-shadow: 0 0 0 3px rgb(var(--accent-rgb, 255 255 255) / .14); }
+
+.obs-live-section-head { min-width: 0; }
+.obs-live-section-head > p { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+
+.obs-live-background { width: 100%; max-width: 100%; }
+.obs-live-background .seg-btn { min-height: 28px; }
+
+.obs-live-url-row { display: flex; align-items: stretch; gap: 8px; margin: 13px 0 8px; min-width: 0; }
+.live-obs-settings .obs-live-url-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  height: 36px;
+  margin: 0;
+  border-radius: 10px;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  letter-spacing: -.01em;
+  color: var(--text-soft);
+  background: rgb(var(--overlay-rgb) / .055);
+  text-overflow: ellipsis;
+}
+.live-obs-settings .obs-live-copy {
+  flex: none;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgb(var(--overlay-rgb) / .15);
+  border-radius: 10px;
+  background: rgb(var(--overlay-rgb) / .075);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, opacity .15s;
+}
+.live-obs-settings .obs-live-copy:hover:not(:disabled) { background: rgb(var(--accent-rgb, 255 255 255) / .14); border-color: rgb(var(--accent-rgb, 255 255 255) / .35); }
+.live-obs-settings .obs-live-copy:disabled { opacity: .42; cursor: default; }
+.obs-live-source-note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.obs-live-source-note.is-error { color: #e77878; }
+.obs-live-url-ok { display: flex; align-items: center; gap: 6px; margin: 7px 0 0; color: var(--text-soft); font-size: 11px; }
+.obs-live-url-ok i { width: 6px; height: 6px; border-radius: 50%; background: #4ccd91; box-shadow: 0 0 0 3px rgb(76 205 145 / .13); }
+
+.obs-live-effect {
+  min-width: 0;
+  border: 1px solid rgb(var(--overlay-rgb) / .1);
+  border-radius: 10px;
+  background: rgb(var(--overlay-rgb) / .035);
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+  transition: background .16s, border-color .16s, color .16s, transform .16s;
+}
+.obs-live-effect:hover { border-color: rgb(var(--accent-rgb, 255 255 255) / .32); color: var(--text); background: rgb(var(--overlay-rgb) / .065); }
+.obs-live-effect.is-on {
+  color: var(--accent-strong, var(--accent));
+  border-color: rgb(var(--accent-rgb, 255 255 255) / .48);
+  background: rgb(var(--accent-rgb, 255 255 255) / .11);
+  box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb, 255 255 255) / .08);
+}
+
+.obs-live-color-row { display: flex; align-items: center; gap: 9px; margin-top: 2px; color: var(--muted); font-size: 11.5px; }
+.obs-live-color-input { width: 34px; height: 26px; padding: 0; border: 1px solid rgb(var(--overlay-rgb) / .16); border-radius: 7px; background: transparent; cursor: pointer; }
+.obs-live-color-row code { color: var(--text-soft); font-family: ui-monospace, Consolas, monospace; font-size: 11px; letter-spacing: .04em; }
+
+.obs-live-effect-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; width: 100%; }
+.obs-live-effect { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 33px; padding: 0 10px; font-size: 11.5px; text-align: left; }
+.obs-live-effect > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.obs-live-effect > i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0; transition: opacity .15s; }
+.obs-live-effect.is-on > i { opacity: .9; }
+.obs-live-animation { margin-top: 2px; padding-top: 14px; border-top: 1px dashed rgb(var(--overlay-rgb) / .09); }
+.obs-live-style-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.obs-live-style { justify-content: center; padding-inline: 4px; }
+.obs-live-style > i { display: none; }
+
+.obs-live-help {
+  margin: 7px 0 4px;
+  padding: 15px 17px;
+  border: 1px solid rgb(var(--overlay-rgb) / .085);
+  border-radius: var(--radius-lg, 16px);
+  background: rgb(var(--overlay-rgb) / .032);
+}
+.obs-live-help h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--text-soft); }
+.obs-live-help ol { display: flex; flex-direction: column; gap: 7px; margin: 0; padding: 0 0 0 18px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+.obs-live-help li { padding-left: 2px; }
+.obs-live-help li::marker { color: var(--accent-strong, var(--accent)); font-variant-numeric: tabular-nums; }
+.obs-live-help li b { color: var(--text-soft); font-weight: 600; }
+.obs-live-help > p { margin: 9px 0 0; color: var(--muted); font-size: 11px; line-height: 1.65; }
+
+@media (max-width: 700px) {
+  .obs-live-effect-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .obs-live-style-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .obs-live-hero { flex-direction: column; gap: 10px; }
+}

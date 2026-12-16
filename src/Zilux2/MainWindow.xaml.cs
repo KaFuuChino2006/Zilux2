@@ -232,6 +232,7 @@ public partial class MainWindow : Window
             _settings.ShortcutsChanged += OnShortcutsChanged;
             _settings.OsdChanged += OnOsdSettingsChanged;
             _settings.AppearanceChanged += OnAppearanceSettingsChanged;
+            _settings.LiveLyricsChanged += OnLiveLyricsSettingsChanged;
         }
 
         InitializeComponent();
@@ -1391,6 +1392,79 @@ public partial class MainWindow : Window
     // 歌词页的视觉效果、背景模式、样式设置都来自同一份站点存储，窗口只负责渲染。
     // 多屏：勾了几块屏就开几个背景窗，键是 Screen.DeviceName（DISPLAY1 这种）。
     private readonly Dictionary<string, DesktopBackgroundWindow> _backgroundLyricsWindows = new(StringComparer.OrdinalIgnoreCase);
+    private LiveLyricsServer? _liveLyricsServer;
+    private string _liveLyricsUrl = "";
+    private string _liveLyricsError = "";
+    private string _lastLiveLyricsState = "{}";
+
+    private void OnLiveLyricsSettingsChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(OnLiveLyricsSettingsChanged)); return; }
+        ApplyLiveLyricsSettings();
+    }
+
+    internal string GetLiveLyricsInfoJson() => JsonSerializer.Serialize(new
+    {
+        enabled = _settings?.LiveLyricsSnapshot.Enabled == true,
+        url = _liveLyricsUrl,
+        stateUrl = _liveLyricsServer?.StateUrl ?? "",
+        error = _liveLyricsError,
+    });
+
+    internal void ForwardToLiveLyrics(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+        }
+        catch { return; }
+        _lastLiveLyricsState = json;
+        _liveLyricsServer?.Publish(json);
+    }
+
+    private void ApplyLiveLyricsSettings()
+    {
+        if (_host?.SharedEnvironment is null || _settings is null) return;
+        var live = _settings.LiveLyricsSnapshot;
+        if (!live.Enabled)
+        {
+            _liveLyricsServer?.Dispose();
+            _liveLyricsServer = null;
+            _liveLyricsUrl = "";
+            _liveLyricsError = "";
+            _host.SendLiveLyricsInfo();
+            return;
+        }
+
+        if (_liveLyricsServer is null)
+        {
+            try
+            {
+                _liveLyricsServer = new LiveLyricsServer(_host.SharedFolderPath ?? AppContext.BaseDirectory);
+                _liveLyricsUrl = _liveLyricsServer.Url;
+                _liveLyricsError = "";
+                HostLog.Info($"[liveLyrics] loopback source started port={new Uri(_liveLyricsUrl).Port}");
+            }
+            catch (Exception exception)
+            {
+                HostLog.Error("[liveLyrics] loopback source start failed", exception);
+                _liveLyricsUrl = "";
+                _liveLyricsError = exception is InvalidOperationException ? exception.Message : "OBS 浏览器源启动失败，请稍后重试。";
+            }
+        }
+        _liveLyricsServer?.Publish(_lastLiveLyricsState);
+        _host.SendLiveLyricsInfo();
+    }
+
+    private void DisposeLiveLyricsOutput()
+    {
+        _liveLyricsServer?.Dispose();
+        _liveLyricsServer = null;
+        _liveLyricsUrl = "";
+        _liveLyricsError = "";
+    }
     // 最近一次 online 事件（端口/token）。背景窗还没创建时先缓存，等窗口 Show 后补发（B04）。
     private string? _lastOnlineJson;
     // 最近一次媒体快照：背景窗晚于播放队列就绪时，必须补发一次，否则话语待播栏和 AM 光都是空的。
@@ -1400,6 +1474,7 @@ public partial class MainWindow : Window
     private void OnHostEnvironmentReady()
     {
         ApplyBackgroundLyricsSettings();
+        ApplyLiveLyricsSettings();
 
         // 桌面层如果是启动早期就尝试接入，那时 WebView2 环境还没建好，会落到旧的
         // WPF 位图兜底（多屏就没画面）。环境一就绪就补一次，切回 WebView2 表面。
@@ -1809,6 +1884,7 @@ public partial class MainWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         CloseBackgroundLyrics();
+        DisposeLiveLyricsOutput();
 
         if (_wallpaperHost is not null)
         {
@@ -1863,6 +1939,7 @@ public partial class MainWindow : Window
             _settings.ShortcutsChanged -= OnShortcutsChanged;
             _settings.OsdChanged -= OnOsdSettingsChanged;
             _settings.AppearanceChanged -= OnAppearanceSettingsChanged;
+            _settings.LiveLyricsChanged -= OnLiveLyricsSettingsChanged;
         }
 
         App.ArmShutdownWatchdog();
@@ -3621,7 +3698,7 @@ public partial class MainWindow : Window
 
     private static double EaseInCubic(double t) => t * t * t;
 
-    public void BeginResize(string edge)
+    public void BeginResize(string edge, double? cssX = null, double? cssY = null)
     {
         if (_hwnd == IntPtr.Zero || _miniMode)
         {
@@ -3653,9 +3730,57 @@ public partial class MainWindow : Window
         }
 
         // 落点用物理屏幕坐标一起交给系统缩放循环，避免高 DPI/跨屏时按逻辑像素换算偏移。
-        // 页面没有传坐标，这里取当前光标（消息延迟最多一帧，肉眼不可见）。
-        NativeMethods.GetCursorPos(out var origin);
-        NativeMethods.BeginWindowResize(_hwnd, hitTest, origin.X, origin.Y);
+        // 优先用页面随 resize 消息发来的 pointerdown 坐标：系统会把「落点」到窗口边缘的
+        // 距离当成抓取偏移，若这里现取 GetCursorPos，快速按下并拖动时那几毫秒的位移
+        // 会变成永久偏移，拖起来就像鼠标和窗口边缘对不上。
+        int screenX;
+        int screenY;
+        if (cssX is double x && cssY is double y && TryClientCssPointToScreen(x, y, out var px, out var py))
+        {
+            screenX = px;
+            screenY = py;
+        }
+        else
+        {
+            NativeMethods.GetCursorPos(out var origin);
+            screenX = origin.X;
+            screenY = origin.Y;
+        }
+        NativeMethods.BeginWindowResize(_hwnd, hitTest, screenX, screenY);
+    }
+
+    /// <summary>
+    /// 把页面里的 CSS 像素点（相对 WebView2 客户区）还原为物理屏幕坐标。
+    /// 页面禁用缩放且 ZoomFactor=1，1 CSS px 等于 1 DIP；WebView2 满铺客户区。
+    /// 坐标明显越界时返回 false，让调用方退回当前光标，避免异常数据把落点带偏。
+    /// </summary>
+    private bool TryClientCssPointToScreen(double cssX, double cssY, out int screenX, out int screenY)
+    {
+        screenX = 0;
+        screenY = 0;
+        if (_hwnd == IntPtr.Zero || !double.IsFinite(cssX) || !double.IsFinite(cssY))
+        {
+            return false;
+        }
+        if (!NativeMethods.GetClientRect(_hwnd, out var client) || client.Right <= 0 || client.Bottom <= 0)
+        {
+            return false;
+        }
+        var (scaleX, scaleY) = CurrentDpiScale();
+        var physicalX = cssX * scaleX;
+        var physicalY = cssY * scaleY;
+        if (physicalX < -2 || physicalY < -2 || physicalX > client.Right + 2 || physicalY > client.Bottom + 2)
+        {
+            return false;
+        }
+        var origin = new NativeMethods.Point();
+        if (!NativeMethods.ClientToScreen(_hwnd, ref origin))
+        {
+            return false;
+        }
+        screenX = origin.X + (int)Math.Round(physicalX, MidpointRounding.AwayFromZero);
+        screenY = origin.Y + (int)Math.Round(physicalY, MidpointRounding.AwayFromZero);
+        return true;
     }
 
     public void BeginDrag()

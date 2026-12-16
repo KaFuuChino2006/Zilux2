@@ -1,4 +1,5 @@
 import type { Mark } from './candyPhrasing';
+import { BALLOON, LAGOON, SUNSET } from './candyVoyage';
 
 export const firstEdition = 24;
 export const editionNames = [
@@ -109,7 +110,11 @@ export function compose(tokens: Token[], mode: number, width: number, translated
     const tiled = (mode === 30 || mode === 33) && !portrait && count >= 2 && widthOf(tokens) < 16;
     const double = [24, 25, 28, 30, 33, 34, 38, 40, 42, 43].includes(mode) && count > 1 && widthOf(tokens) > 3.2;
     const total = widthOf(tokens);
-    const targetWidth = portrait ? 4.85 : [26, 31, 32, 35, 36, 37, 41, 44, 45].includes(mode) ? 11.4 : 8;
+    const targetWidth = portrait
+      ? 4.85
+      : [26, 31, 32, 35, 36, 37, 41, 44, 45, BALLOON, LAGOON, SUNSET].includes(mode)
+        ? 11.4
+        : 8;
     const n = tiled ? 2 : min(portrait ? 5 : 4, max(double ? 2 : 1, Math.ceil(total / targetWidth)));
     const rows: Token[][] = [];
     let cursor = 0;
@@ -198,6 +203,21 @@ export function compose(tokens: Token[], mode: number, width: number, translated
           rot = 0,
           z = sign * 32;
         switch (mode) {
+          case BALLOON:
+            h = 0.45 - 0.68 * q * q + 0.22 * q;
+            rot = 0.07 - 0.29 * q;
+            z = 88 - 184 * q * q;
+            break;
+          case LAGOON:
+            h = 0.34 * sin(q * PI - 0.7);
+            rot = 0.21 * cos(q * PI - 0.7);
+            z = 116 * sin(q * PI + 0.7);
+            break;
+          case SUNSET:
+            h = 0.39 * q;
+            rot = 0.09;
+            z = -124 * q;
+            break;
           case 40: // Stagger alternating clusters at different depths.
             h = 0.17 * sin(beat * 2.46);
             z = sign * 104 + q * 67;

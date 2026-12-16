@@ -1,4 +1,4 @@
-import { clamp, ease, type Anchor } from './candyScore';
+import { clamp, ease, releaseWeight, type Anchor } from './candyScore';
 
 export const guides = ['自动编排', '贴字滑轨', '跳糖接力', '环绕侧拍', '呼吸推拉'];
 const { sin, cos, PI, tanh } = Math;
@@ -37,14 +37,15 @@ export function wordGuide(input: readonly GuideAnchor[], width: number, em: numb
     const pace = clamp((stop - a.onset - 110) / 400);
     const travel = Math.min(a.span * 0.34, width * 0.185) * ease((duration - 300) / 650);
     const size = clamp(a.span / width);
-    return { a, stop, duration, window, hopTime, pace, travel, size, lead: 42 + 55 * pace };
+    const rest = (next?.onset ?? Infinity) - a.end;
+    return { a, stop, duration, window, hopTime, pace, travel, size, rest, lead: 42 + 55 * pace };
   });
   const hop = style === 2,
     orbit = style === 3,
     breathe = style === 4;
   const first = words[0]?.onset ?? 0;
   const length = Math.max(620, (words.at(-1)?.end ?? 0) - first);
-  function frame(ms: number) {
+  function frame(ms: number, returnTime = 1250) {
     let total = 0,
       x = 0,
       y = 0,
@@ -54,9 +55,13 @@ export function wordGuide(input: readonly GuideAnchor[], width: number, em: numb
       pitch = 0;
     const line = ease((ms - first + 200) / (length + 400));
     const sweep = dir * (2 * line - 1);
-    for (const { a, stop, duration, window, pace, travel, size, lead } of cues) {
+    for (const { a, stop, duration, window, pace, travel, size, lead, rest } of cues) {
       const age = ms - a.onset;
-      const w = ease(0.5 + (age + lead) / window) - ease(0.5 + (ms - stop + lead) / window);
+      const entry = ease(0.5 + (age + lead) / window);
+      const w =
+        rest > 480
+          ? entry * releaseWeight(ms - a.end, Math.min(returnTime, rest))
+          : entry - ease(0.5 + (ms - stop + lead) / window);
       if (w <= 0) continue;
       const p = ease((age + 130) / (duration + 290));
       const arc = sin(PI * p);
@@ -77,7 +82,8 @@ export function wordGuide(input: readonly GuideAnchor[], width: number, em: numb
       pitch +=
         w * (ay * 0.00032 + (orbit ? 0.141 * dir * sin(2 * PI * line) : 0.041 * depth) + (held ? 0.064 * arc : 0));
       roll += w * (0.26 * a.angle + (orbit ? 0.109 : 0.039) * sweep + 0.034 * side);
-      const press = ease((age + 82) / (duration * 0.7 + 250)) * (1 - ease((age - duration + 100) / 520));
+      const press =
+        ease((age + 82) / (duration * 0.7 + 250)) * (rest > 480 ? 1 : 1 - ease((age - duration + 100) / 520));
       zoom +=
         w * (proximity * ((breathe ? 84 : 69) + (breathe ? 109 : 38) * press) + depth * 24 + (held ? 29 * arc : 0));
       total += w;

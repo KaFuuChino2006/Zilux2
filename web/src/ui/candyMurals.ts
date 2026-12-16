@@ -255,7 +255,6 @@ export function mural(id: number, colors: string[]) {
       break;
     case 36:
       sky(b, paper, a);
-      for (const s of [-1, 1]) path('M-506 -31 L' + (-506 + s * 321) + ' 661', white, 49);
       for (let k = 0; k < 13; k++) orb(k * 172 - 1000, 667, 161 + 88 * sin(2 * k), white);
       break;
     case 37:

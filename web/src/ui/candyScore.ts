@@ -272,7 +272,7 @@ export function glide(
   lines: readonly Line[],
   ms: number,
   travel: number,
-  path?: readonly { deep: boolean; float?: boolean; drop?: boolean }[],
+  path?: readonly { deep: boolean; float?: boolean; drop?: boolean; quick?: boolean }[],
   flightSpeed = 0.8,
 ) {
   let lo = 0,
@@ -299,6 +299,7 @@ export function glide(
     const deep = path?.[j - 1]?.deep;
     const falling = path?.[j - 1]?.drop;
     const airy = path?.[j - 1]?.float;
+    const quick = path?.[j - 1]?.quick;
     const window = Math.max(
       420,
       Math.min(
@@ -309,7 +310,9 @@ export function glide(
     const last = deep || airy || falling ? lines[j - 1].words.at(-1) : null;
     const late = last ? clamp((last.startMs - lines[j].timeMs + 520) / 360) : 0;
     // A late last syllable shortens the run-up instead of delaying the next line.
-    const support = Math.max(335, window * (1 - 0.52 * late));
+    const support = quick
+      ? Math.max(window, Math.min(0.73 * gap, travel * 0.8))
+      : Math.max(335, window * (1 - 0.52 * late));
     const lead = falling
       ? Math.min(gap * 0.31, support * (0.56 - 0.34 * late))
       : Math.min(airy ? 172 : deep ? 148 : 96, support * 0.17) - late * support * 0.18;
@@ -325,6 +328,7 @@ export function glide(
         settling = Math.exp(-0.74 * a) * (Math.cos(a) + 0.74 * Math.sin(a)) * (1 - ease((q - 0.56) / 0.44));
       }
       settling *= ease((rest - 145) / 255) * (0.55 + 0.45 * ease((gap - 840) / 930));
+      if (quick) settling *= 0.24;
     }
     const drift = Math.max(support, Math.min(3400, gap * 1.13));
     if (falling) {
@@ -354,15 +358,28 @@ export interface Anchor {
   onset: number;
   end: number;
 }
-export function vocalFocus(anchors: readonly Anchor[], ms: number) {
+// Ease away from a close-up with a short hold and a longer deceleration.
+// Keep the original handoff between consecutive words with no rest.
+export function releaseWeight(elapsed: number, duration: number) {
+  const t = clamp((elapsed - 90) / duration);
+  return 1 - ease(t + 0.31 * t * (1 - t));
+}
+
+export function vocalFocus(anchors: readonly Anchor[], ms: number, returnTime = 1000) {
   let x = 0,
     y = 0,
     sum = 0,
     sustain = 0;
-  for (const a of anchors) {
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
     // Convolution with a smooth 1180ms window. Even a row break or rapid
     // syllable cluster moves the framing continuously, independent of FPS.
-    const weight = ease(0.5 + (ms + 70 - a.onset) / 1180) - ease(0.5 + (ms + 70 - a.end) / 1180);
+    const gap = (anchors[i + 1]?.onset ?? Infinity) - a.end;
+    const entry = ease(0.5 + (ms + 70 - a.onset) / 1180);
+    const weight =
+      gap > 480
+        ? entry * releaseWeight(ms - a.end, Math.min(returnTime, gap))
+        : entry - ease(0.5 + (ms + 70 - a.end) / 1180);
     if (weight <= 0) continue;
     sum += weight;
     x += a.x * weight;
@@ -376,7 +393,7 @@ export function vocalFocus(anchors: readonly Anchor[], ms: number) {
 // A close-up has its own timing in the lyric timeline. The lettering still hits
 // exactly on the beat. Pan first, then let the dolly follow and release later.
 type SoloAnchor = { x: number; y: number; mark: Mark };
-export function soloFocus(acts: readonly SoloAnchor[], ms: number, index: number) {
+export function soloFocus(acts: readonly SoloAnchor[], ms: number, index: number, returnTime = 1250) {
   let x = 0,
     y = 0,
     yaw = 0,
@@ -385,14 +402,19 @@ export function soloFocus(acts: readonly SoloAnchor[], ms: number, index: number
     zoom = 0,
     panWeight = 0,
     zoomWeight = 0;
-  for (const { x: ax, y: ay, mark } of acts) {
+  for (let i = 0; i < acts.length; i++) {
+    const { x: ax, y: ay, mark } = acts[i];
     const { held, repeat, key } = mark;
     const age = ms - mark.start;
     const duration = mark.end - mark.start;
     const hold = held ? duration : Math.min(repeat ? 400 : 640, Math.max(240, duration));
-    if (age <= -235 || age >= hold + 600) continue;
-    const pan = ease((age + 235) / 530) * (1 - ease((age - hold + 135) / 635));
-    const push = ease((age + 160) / 515) * (1 - ease((age - hold + 85) / 685));
+    const room = (acts[i + 1]?.mark.start ?? Infinity) - mark.start - hold;
+    const tail = Math.min(returnTime, room);
+    if (age <= -235 || age >= hold + Math.max(600, tail + 170)) continue;
+    const pan =
+      ease((age + 235) / 530) * (room > 480 ? releaseWeight(age - hold, tail) : 1 - ease((age - hold + 135) / 635));
+    const push =
+      ease((age + 160) / 515) * (room > 480 ? releaseWeight(age - hold - 80, tail) : 1 - ease((age - hold + 85) / 685));
     // Sweep through the whole phrase, including the tail of short syllables.
     const arc = Math.PI * ease((age + 180) / (hold + 530));
     panWeight += pan;
