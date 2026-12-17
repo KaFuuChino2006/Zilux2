@@ -18,9 +18,16 @@ import { h, toast, type Disposers } from './dom';
 
 const BACKENDS: Array<{ key: 'auto' | 'cpu' | 'cuda'; label: string; hint: string }> = [
   { key: 'auto', label: '自动', hint: '有可用的 CUDA 环境就走 GPU，否则自动回落 CPU。' },
-  { key: 'cpu', label: 'CPU', hint: '强制 CPU 推理。AMD 显卡只能用这个（见下方说明）。' },
-  { key: 'cuda', label: 'GPU', hint: '强制用 NVIDIA CUDA；缺 GPU 组件会自动下载，装好后重启生效。' },
+  { key: 'cpu', label: 'CPU', hint: '始终使用 CPU 推理。' },
+  { key: 'cuda', label: 'GPU', hint: '优先使用 NVIDIA CUDA，缺少组件时自动下载。' },
 ];
+
+function providerLabel(backend: StemBackendInfo): string {
+  if (backend.reason === 'restart-required') return 'GPU 待重启';
+  if (backend.provider === 'cuda') return 'CUDA · GPU';
+  if (backend.preference !== 'cpu' && backend.gpu.installed && backend.reason === 'not-configured') return 'GPU 待首次分离';
+  return 'CPU';
+}
 
 function bytesLabel(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0 B';
@@ -63,7 +70,9 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     list,
   );
 
-  let payload: StemModelsPayload | null = null;
+  let revision = 0;
+  let refreshing = false;
+  let disposed = false;
   let pollTimer = 0;
   let busy = false;
 
@@ -75,7 +84,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
       h('div', { class: 'stems-backend-title', text: '推理后端' }),
       h('div', {
         class: `stems-backend-badge is-${provider}`,
-        text: provider === 'cuda' ? 'CUDA · GPU' : 'CPU',
+        text: providerLabel(backend),
       }),
     );
 
@@ -102,7 +111,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     backendBox.append(
       h('div', {
         class: 'stems-models-note',
-        text: `当前实际用 ${provider === 'cuda' ? 'CUDA（GPU）' : 'CPU'} 推理。${backend.note} 切换在下次分离会话生效。`,
+        text: `${backend.note} 切换在下次分离时生效。`,
       }),
     );
 
@@ -111,7 +120,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     const gpuBox = h('div', { class: 'stems-gpu' });
     const gpuHead = h('div', { class: 'stems-gpu-head' });
     const gpuStateText =
-      gpu.state === 'downloading'
+      gpu.state === 'installing' ? '正在解压安装…' : gpu.state === 'downloading'
         ? gpu.totalBytes > 0
           ? `下载中 ${Math.min(100, Math.round((gpu.progressBytes / gpu.totalBytes) * 100))}%（${bytesLabel(gpu.progressBytes)} / ${bytesLabel(gpu.totalBytes)}）`
           : '下载中…'
@@ -142,7 +151,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
         void runAction({ action: 'gpu-cancel' }, '已取消 GPU 组件下载');
       });
       gpuActions.append(cancel);
-    } else if (!gpu.installed) {
+    } else if (!gpu.installed && gpu.state !== 'installing') {
       const install = h('button', {
         class: 'btn stems-models-btn is-primary',
         type: 'button',
@@ -163,14 +172,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
         h('div', { class: 'stems-models-adapters', text: `显卡：${backend.adapters.join(' / ')}` }),
       );
     }
-    if (!backend.cudaPackage) {
-      backendBox.append(
-        h('div', {
-          class: 'stems-models-warn',
-          text: '当前安装包内没有 CUDA 运行库：即使有 N 卡也不会走 GPU。需要 GPU 推理请用带 CUDA 运行库的构建。',
-        }),
-      );
-    }
+
   };
 
   const renderModels = (models: StemModelEntry[]): void => {
@@ -248,41 +250,48 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   };
 
   const render = (next: StemModelsPayload): void => {
-    payload = next;
+    if (disposed) return;
     const ready = next.models.filter((model) => model.state === 'ready' || (model.exists && model.state === 'idle'));
-    summary.textContent = `${ready.length} / ${next.models.length} 个模型已就绪 · ${next.backend.provider === 'cuda' ? 'GPU' : 'CPU'} 推理`;
+    summary.textContent = `${ready.length} / ${next.models.length} 个模型已就绪 · ${providerLabel(next.backend)}`;
     renderBackend(next.backend);
     renderModels(next.models);
-    const downloading =
+    const pending =
       next.models.some((model) => model.state === 'downloading' || model.state === 'verifying') ||
-      next.backend.gpu.state === 'downloading';
-    if (downloading && !pollTimer) {
-      pollTimer = globalThis.setInterval(() => {
-        void refresh();
-      }, 1000) as unknown as number;
-      scope?.add(() => {
-        if (pollTimer) {
-          globalThis.clearInterval(pollTimer);
-          pollTimer = 0;
-        }
-      });
-    } else if (!downloading && pollTimer) {
-      globalThis.clearInterval(pollTimer);
+      ['downloading', 'installing'].includes(next.backend.gpu.state) ||
+      (next.backend.preference !== 'cpu' && next.backend.gpu.installed && next.backend.reason === 'not-configured');
+    if (pending && !pollTimer) {
+      pollTimer = window.setInterval(() => {
+        if (root.isConnected && root.getClientRects().length) void refresh();
+      }, 1000);
+    } else if (!pending && pollTimer) {
+      window.clearInterval(pollTimer);
       pollTimer = 0;
     }
   };
 
+  scope?.add(() => {
+    disposed = true;
+    window.clearInterval(pollTimer);
+  });
+
   const refresh = async (): Promise<void> => {
+    if (refreshing || busy || disposed) return;
+    refreshing = true;
+    const version = revision;
     try {
-      render(await fetchStemModels());
+      const next = await fetchStemModels();
+      if (version === revision) render(next);
     } catch (error) {
-      summary.textContent = `读取模型状态失败：${error instanceof Error ? error.message : String(error)}`;
+      if (version === revision) summary.textContent = `读取模型状态失败：${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      refreshing = false;
     }
   };
 
   const runAction = async (params: Record<string, string>, okText: string): Promise<void> => {
     if (busy) return;
     busy = true;
+    revision++;
     try {
       render(await stemModelsAction(params));
       toast(okText);
@@ -296,6 +305,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   const applyBackend = async (value: 'auto' | 'cpu' | 'cuda'): Promise<void> => {
     if (busy) return;
     busy = true;
+    revision++;
     try {
       render(await setStemBackend(value));
       toast(`推理后端已切换为 ${value === 'cpu' ? 'CPU' : value === 'cuda' ? 'GPU' : '自动'}`);
@@ -308,6 +318,5 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
 
   void refresh();
   root.hidden = false;
-  void payload;
   return root;
 }

@@ -99,6 +99,7 @@ public partial class App : Application
         // 把本进程树（含稍后创建的 WebView2 GPU/renderer 子进程）抬到 ABOVE_NORMAL、
         // 关掉 EcoQoS，并开 1ms 定时器精度；细节见 Interop/ProcessScheduling.cs。
         ProcessScheduling.Apply("startup");
+        Stems.StemGpuRuntime.InstallResolver();
 
         // docs/zilux2-settings-contract.md §5: settings exist before WebView2 and a broken file
         // only costs persistence, never the window.

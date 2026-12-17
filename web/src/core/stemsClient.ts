@@ -158,7 +158,7 @@ export interface StemModelEntry {
 
 /** GPU 组件（CUDA 运行库 + GPU 版 onnxruntime）的下载状态。 */
 export interface StemGpuInfo {
-  state: 'idle' | 'downloading' | 'ready' | 'failed' | string;
+  state: 'idle' | 'downloading' | 'installing' | 'ready' | 'failed' | string;
   progressBytes: number;
   totalBytes: number;
   message: string;

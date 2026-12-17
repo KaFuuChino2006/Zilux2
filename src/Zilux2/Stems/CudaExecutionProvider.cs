@@ -29,41 +29,12 @@ internal readonly record struct StemProviderSelection(
         new(StemExecutionProvider.Cpu, reason, id, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>());
 }
 
-/// <summary>
-/// CUDA ExecutionProvider 的显式装载：
-/// 1) 把 exe 同级 <c>cuda\</c>（以及 ZILUX2_CUDA_DIR 指定的目录）前置到 PATH；
-/// 2) 按依赖顺序 NativeLibrary.Load 预载 cudart/cublas/cufft/cudnn；
-/// 3) 探测 cudart64_12 / cublas64_12 / cudnn64_9，缺一就显式回落 CPU 并把原因写日志；
-/// 4) AppendExecutionProvider_CUDA(deviceId)。
-/// 只有 session 创建失败才会在 <see cref="HtdemucsSession"/> 里再回退一次。
-/// </summary>
+/// <summary>优先使用独立组件内的 CUDA 13，再从安装目录补充 cuDNN 9。</summary>
 internal static class CudaExecutionProvider
 {
     internal const string CudaDirectoryName = "cuda";
 
-    private const string CudaDllProbe = "cudart64_12.dll";
-
-    private const string CublasDllProbe = "cublas64_12.dll";
-
-    private const string CudnnDllProbe = "cudnn64_9.dll";
-
-    /// <summary>按依赖顺序：cudart 必须最先，cudnn 最后。</summary>
-    private static readonly string[] LoadOrder =
-    {
-        "cudart64_12.dll",
-        "cublasLt64_12.dll",
-        "cublas64_12.dll",
-        "cufft64_11.dll",
-        "cufftw64_11.dll",
-        "cudnn_ops64_9.dll",
-        "cudnn_graph64_9.dll",
-        "cudnn_heuristic64_9.dll",
-        "cudnn_engines_precompiled64_9.dll",
-        "cudnn_engines_runtime_compiled64_9.dll",
-        "cudnn_adv64_9.dll",
-        "cudnn_cnn64_9.dll",
-        "cudnn64_9.dll",
-    };
+    private static readonly Dictionary<string, IntPtr> Loaded = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly object Gate = new();
 
@@ -81,7 +52,6 @@ internal static class CudaExecutionProvider
         }
     }
 
-    /// <summary>cuda\ 与 ZILUX2_CUDA_DIR 的目录列表（已去重、已存在）。</summary>
     /// <summary>目录里有 CUDA 13 运行库（安装包自带 GPU 组件时就是这样放的）。</summary>
     private static bool HasRuntimeLibrary(string directory)
     {
@@ -93,6 +63,12 @@ internal static class CudaExecutionProvider
     internal static IReadOnlyList<string> ResolveDirectories()
     {
         var directories = new List<string>();
+        if (StemGpuRuntime.Installed)
+        {
+            directories.Add(Path.Combine(StemGpuRuntime.Directory, "cuda13"));
+            directories.Add(StemGpuRuntime.CudaDirectory);
+            directories.Add(StemGpuRuntime.Directory);
+        }
         var baseDirectory = AppContext.BaseDirectory;
         if (!string.IsNullOrWhiteSpace(baseDirectory))
         {
@@ -102,15 +78,6 @@ internal static class CudaExecutionProvider
             if (HasRuntimeLibrary(baseDirectory))
             {
                 directories.Add(baseDirectory);
-            }
-        }
-
-        // 设置里「切到 GPU 就自动补齐」下下来的组件包：cuda dll 在这里，优先于随包目录。
-        foreach (var auto in new[] { StemGpuRuntime.CudaDirectory, Path.Combine(StemGpuRuntime.Directory, "cuda13"), StemGpuRuntime.Directory })
-        {
-            if (Directory.Exists(auto))
-            {
-                directories.Add(auto);
             }
         }
 
@@ -145,8 +112,13 @@ internal static class CudaExecutionProvider
             return disabled;
         }
 
-        // 有自动补齐的 GPU 组件时，把 onnxruntime 指到那份 GPU 版 dll（没有就保持随包 CPU 版）。
-        StemGpuRuntime.InstallResolver();
+        if (StemGpuRuntime.RequiresRestart || !StemGpuRuntime.Installed)
+        {
+            var unavailable = StemProviderSelection.Cpu(
+                StemGpuRuntime.RequiresRestart ? "restart-required" : "gpu-package-missing", deviceId.ToString());
+            SetLast(unavailable);
+            return unavailable;
+        }
 
         var directories = ResolveDirectories();
         if (directories.Count == 0)
@@ -159,53 +131,33 @@ internal static class CudaExecutionProvider
         PrependPath(directories);
 
         var preloaded = new List<string>();
-        var failed = new List<string>();
-        foreach (var directory in directories)
-        {
-            foreach (var name in LoadOrder)
-            {
-                var path = Path.Combine(directory, name);
-                if (!File.Exists(path))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (NativeLibrary.TryLoad(path, out _))
-                    {
-                        preloaded.Add(path);
-                    }
-                    else
-                    {
-                        failed.Add($"{name}:try-load-false");
-                    }
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException)
-                {
-                    failed.Add($"{name}:{exception.GetType().Name}");
-                }
-            }
-        }
-
+        // cuDNN 是延迟加载的。缺它时 CUDA EP 仍能创建，但第一次卷积必定失败。
+        var use13 = directories.Any(dir => File.Exists(Path.Combine(dir, "cudart64_13.dll")));
+        var probes = use13
+            ? new[] { "cudart64_13.dll", "cublasLt64_13.dll", "cublas64_13.dll", "cufft64_12.dll", "cudnn64_9.dll" }
+            : new[] { "cudart64_12.dll", "cublasLt64_12.dll", "cublas64_12.dll", "cufft64_11.dll", "cudnn64_9.dll" };
         var missing = new List<string>();
-        foreach (var probe in new[] { CudaDllProbe, CublasDllProbe, CudnnDllProbe })
+        lock (Gate)
         {
-            if (!preloaded.Any(path => string.Equals(Path.GetFileName(path), probe, StringComparison.OrdinalIgnoreCase))
-                && !NativeLibrary.TryLoad(probe, out _))
+            foreach (var probe in probes)
             {
-                missing.Add(probe);
+                if (!Loaded.ContainsKey(probe))
+                {
+                    var path = directories.Select(dir => Path.Combine(dir, probe)).FirstOrDefault(File.Exists) ?? probe;
+                    if (!NativeLibrary.TryLoad(path, out var handle))
+                    {
+                        missing.Add(probe);
+                        continue;
+                    }
+                    Loaded.Add(probe, handle);
+                }
+                preloaded.Add(probe);
             }
         }
 
         if (missing.Count > 0)
         {
             var reason = "missing:" + string.Join(",", missing);
-            if (failed.Count > 0)
-            {
-                reason += "; failed:" + string.Join(",", failed.Take(4));
-            }
-
             var fallback = new StemProviderSelection(
                 StemExecutionProvider.Cpu,
                 reason,
@@ -219,35 +171,14 @@ internal static class CudaExecutionProvider
 
         try
         {
-            // 发布包用 CPU 版 ONNX Runtime（安装包要小），GPU 版才有 AppendExecutionProvider_CUDA。
-            // 反射调用：带 GPU 包时照常走，CPU 包时缺方法 -> 明确回落并写原因。
-            var appendCuda = typeof(SessionOptions)
-                .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
-                .FirstOrDefault(method => method.Name == "AppendExecutionProvider_CUDA"
-                    && method.GetParameters().Length == 1
-                    && method.GetParameters()[0].ParameterType == typeof(int));
-            if (appendCuda is null)
-            {
-                var noPackage = new StemProviderSelection(
-                    StemExecutionProvider.Cpu,
-                    "gpu-package-missing",
-                    deviceId.ToString(),
-                    directories.ToArray(),
-                    preloaded.ToArray(),
-                    Array.Empty<string>());
-                SetLast(noPackage);
-                return noPackage;
-            }
-
-            appendCuda.Invoke(options, new object[] { deviceId });
+            options.AppendExecutionProvider_CUDA(deviceId);
             var selection = new StemProviderSelection(
                 StemExecutionProvider.Cuda,
-                failed.Count == 0 ? "ok" : "ok-with-preload-warnings:" + string.Join(",", failed.Take(4)),
+                "ok",
                 deviceId.ToString(),
                 directories.ToArray(),
                 preloaded.ToArray(),
                 Array.Empty<string>());
-            SetLast(selection);
             return selection;
         }
         catch (Exception exception) when (exception is OnnxRuntimeException or DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
@@ -282,7 +213,7 @@ internal static class CudaExecutionProvider
         }
     }
 
-    private static void SetLast(StemProviderSelection selection)
+    internal static void SetLast(StemProviderSelection selection)
     {
         lock (Gate)
         {

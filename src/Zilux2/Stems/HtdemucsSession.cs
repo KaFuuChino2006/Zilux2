@@ -185,6 +185,7 @@ internal sealed class HtdemucsSession : IDisposable
             EnableMemoryPattern = enableMemoryPattern,
         };
 
+        StemGpuRuntime.InstallResolver();
         var options = CreateOptions();
         var selection = CudaExecutionProvider.Configure(options, gpuDevice);
         InferenceSession? session = null;
@@ -226,6 +227,7 @@ internal sealed class HtdemucsSession : IDisposable
             var outputDimensions = outputs[outputName].Dimensions;
             _ = DetectOutputLayout(outputDimensions, segment);
 
+            CudaExecutionProvider.SetLast(selection);
             LogProvider(selection, outputDimensions);
             return new HtdemucsSession(
                 session,

@@ -1041,7 +1041,7 @@ internal sealed class SettingsService : IDisposable
         "playback" => name is "defaultSource" or "searchLimit" or "volume" or "audioReactive" or "quality"
             or "eqEnabled" or "eqPreset" or "eqGains" or "fadeEnabled" or "fadeMs"
             or "fadeOutMs" or "fadeInMs" or "fadeCurve" or "fadeVocal" or "fadeVocalTailMs"
-            or "sleepFadeSeconds" or "sleepAction" or "appOutputMode" or "appOutputDeviceId",
+            or "sleepFadeSeconds" or "sleepAction" or "appOutputMode" or "appOutputDeviceId" or "appOutputNative",
         "downloads" => name is "directory" or "quality" or "maxConcurrent" or "fileNameTemplate" or "openFolderWhenDone",
         "updates" => name is "autoCheck" or "mode" or "repo" or "directConnection",
         "shortcuts" => name is "enabled" or "alwaysHandleMediaKeys" or "playPause" or "prev" or "next" or "toggleWindow"
@@ -1049,7 +1049,7 @@ internal sealed class SettingsService : IDisposable
             or "appOutput" or "systemOutput" or "wallpaperNext" or "wallpaperPause",
         "remote" => name is "enabled" or "port",
         "osd" => name is "enabled" or "hoverControls" or "showLyrics" or "showSpectrum"
-            or "systemVolumeKeys" or "avoidFullscreen" or "holdMs",
+            or "systemVolumeKeys" or "avoidFullscreen" or "showInScreenshots" or "holdMs",
         "wallpaper" => name is "enabled" or "inAppEnabled" or "audioEnabled" or "audioVolume" or "audioFollowSystem"
             or "musicDuckMs" or "musicRestoreMs" or "occludeThreshold" or "closeToTray" or "autoLaunch"
             or "pageNormal" or "pageImmersive" or "pageRoom" or "pageLogin"
@@ -1375,6 +1375,8 @@ internal sealed class SettingsService : IDisposable
                 state.Playback.AppOutputMode, "playback.appOutputMode", keys);
             state.Playback.AppOutputDeviceId = ReadDeviceId(
                 playback, "appOutputDeviceId", state.Playback.AppOutputDeviceId, "playback.appOutputDeviceId", keys);
+            state.Playback.AppOutputNative = ReadBool(
+                playback, "appOutputNative", state.Playback.AppOutputNative, "playback.appOutputNative", keys);
         }
 
         if (TryGetObject(document, "downloads", out var downloads))
@@ -1574,6 +1576,7 @@ internal sealed class SettingsService : IDisposable
             o.ShowSpectrum = ReadBool(osd, "showSpectrum", o.ShowSpectrum, "osd.showSpectrum", keys);
             o.SystemVolumeKeys = ReadBool(osd, "systemVolumeKeys", o.SystemVolumeKeys, "osd.systemVolumeKeys", keys);
             o.AvoidFullscreen = ReadBool(osd, "avoidFullscreen", o.AvoidFullscreen, "osd.avoidFullscreen", keys);
+            o.ShowInScreenshots = ReadBool(osd, "showInScreenshots", o.ShowInScreenshots, "osd.showInScreenshots", keys);
             o.HoldMs = ReadIntInRange(osd, "holdMs", 1500, 6000, o.HoldMs, "osd.holdMs", keys);
         }
 

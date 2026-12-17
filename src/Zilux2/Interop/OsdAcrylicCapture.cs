@@ -8,7 +8,7 @@ using DrawingImaging = System.Drawing.Imaging;
 
 namespace Zilux2.Interop;
 
-/// <summary>桌面上真实可见的像素，已经缩放并提过饱和度，显示层再做高斯模糊。</summary>
+/// <summary>桌面上真实可见的像素，已经大幅缩小、柔化并做去饱和处理，显示层线性放大成磨砂玻璃。</summary>
 internal readonly record struct OsdAcrylicFrame(BitmapSource Image, Rect WindowRelativeDip);
 
 internal readonly record struct OsdAcrylicCaptureRequest(
@@ -26,21 +26,29 @@ internal readonly record struct OsdAcrylicCaptureRequest(
 ///
 /// DWM 的 SystemBackdrop 只能按整个 HWND 显示，在当前机器上还会回退成实色；
 /// WCA 的 Acrylic 又不接受圆角裁剪，胶囊变宽时会露出整块矩形。这里自己取桌面背后的一帧：
-/// 胶囊先声明从截屏中排除，BitBlt 拿到的就是不包含它自身的桌面，随后由 WPF 模糊并着色。
+/// 胶囊先声明从截屏中排除，BitBlt 拿到的就是不包含它自身的桌面，随后缩小柔化并着色。
 /// 胶囊本身不用 AllowsTransparency=false，也不依赖特定显卡或 Windows 11。
 /// </summary>
 internal static class OsdAcrylicCapture
 {
     private const uint WdaExcludeFromCapture = 0x11;
+    private const uint WdaNone = 0;
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
     private const double PaddingDip = 48;
-    private const float Saturation = 1.15f;
+    // 取景只负责提供柔和的环境色，不过分放大人声和壁纸里的粉紫色。
+    private const float Saturation = 0.65f;
+    private const int Downscale = 6;
+    private const int SmoothRadius = 2;
 
     public static bool TryExcludeFromCapture(IntPtr hwnd) =>
         hwnd != IntPtr.Zero && SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture);
+
+    /// <summary>允许截图、录屏与直播画面拍到桌面胶囊（WDA_NONE）。</summary>
+    public static bool TryAllowScreenshotCapture(IntPtr hwnd) =>
+        hwnd != IntPtr.Zero && SetWindowDisplayAffinity(hwnd, WdaNone);
 
     public static bool TryCreateRequest(
         IntPtr hwnd,
@@ -150,9 +158,10 @@ internal static class OsdAcrylicCapture
             DeleteObject(bitmapHandle);
             bitmapHandle = IntPtr.Zero;
 
-            // 缩小一半再交给 WPF 放大模糊：既有玻璃的柔和过渡，又没有每帧全尺寸高斯的开销。
-            var outputWidth = Math.Max(1, (request.Width + 1) / 2);
-            var outputHeight = Math.Max(1, (request.Height + 1) / 2);
+            // 直接缩到很小再交给 WPF 线性放大：6x 缩小 + 3x3 平滑已经足够形成磨砂的柔和过渡，
+            // 完全省掉每帧在窗口尺寸上跑 WPF Gaussian Blur 的高昂开销。
+            var outputWidth = Math.Max(1, (request.Width + Downscale - 1) / Downscale);
+            var outputHeight = Math.Max(1, (request.Height + Downscale - 1) / Downscale);
             using var processed = new Drawing.Bitmap(
                 outputWidth,
                 outputHeight,
@@ -192,6 +201,7 @@ internal static class OsdAcrylicCapture
                 var stride = pixels.Stride;
                 var buffer = new byte[stride * outputHeight];
                 Marshal.Copy(pixels.Scan0, buffer, 0, buffer.Length);
+                SmoothGlassPixels(buffer, outputWidth, outputHeight, stride, SmoothRadius);
                 PrepareGlassPixels(buffer, outputWidth, outputHeight, stride, dark);
                 var image = BitmapSource.Create(
                     outputWidth,
@@ -240,6 +250,62 @@ internal static class OsdAcrylicCapture
             if (screenDc != IntPtr.Zero)
             {
                 ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+    }
+
+    /// <summary>在很小的缓存帧上做两遍盒式平滑：成本可忽略，放大后不会露出像素块。</summary>
+    internal static void SmoothGlassPixels(byte[] pixels, int width, int height, int stride, int radius)
+    {
+        if (radius <= 0 || width < 2 || height < 2)
+        {
+            return;
+        }
+
+        var window = radius * 2 + 1;
+        var temp = new byte[stride * height];
+        for (int y = 0; y < height; y++)
+        {
+            var row = y * stride;
+            for (int x = 0; x < width; x++)
+            {
+                int b = 0, g = 0, r = 0;
+                for (var k = -radius; k <= radius; k++)
+                {
+                    var xx = Math.Clamp(x + k, 0, width - 1);
+                    var i = row + xx * 4;
+                    b += pixels[i];
+                    g += pixels[i + 1];
+                    r += pixels[i + 2];
+                }
+
+                var o = row + x * 4;
+                temp[o] = (byte)(b / window);
+                temp[o + 1] = (byte)(g / window);
+                temp[o + 2] = (byte)(r / window);
+                temp[o + 3] = 255;
+            }
+        }
+
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int b = 0, g = 0, r = 0;
+                for (var k = -radius; k <= radius; k++)
+                {
+                    var yy = Math.Clamp(y + k, 0, height - 1);
+                    var i = yy * stride + x * 4;
+                    b += temp[i];
+                    g += temp[i + 1];
+                    r += temp[i + 2];
+                }
+
+                var o = y * stride + x * 4;
+                pixels[o] = (byte)(b / window);
+                pixels[o + 1] = (byte)(g / window);
+                pixels[o + 2] = (byte)(r / window);
+                pixels[o + 3] = 255;
             }
         }
     }

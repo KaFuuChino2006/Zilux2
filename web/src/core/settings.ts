@@ -177,6 +177,8 @@ export interface OsdSettings {
   systemVolumeKeys: boolean;
   /** 检测到全屏应用时暂时隐藏胶囊（不改变音量和播放）。 */
   avoidFullscreen: boolean;
+  /** 允许胶囊出现在截图、录屏与直播画面中；默认隐藏。开启时改用常驻玻璃底色，不再实时取景桌面。 */
+  showInScreenshots: boolean;
   /** 普通歌曲/过渡提示自动收起前保持可见的毫秒数（1500..6000）。 */
   holdMs: number;
 }
@@ -480,7 +482,9 @@ export interface Settings {
     /** 本软件音频输出：system = 跟随 Windows 默认设备；device = 固定到 appOutputDeviceId。 */
     appOutputMode: AppOutputMode;
     /** 浏览器 setSinkId 用的设备 deviceId；mode=device 时生效。 */
-    appOutputDeviceId: string;
+  appOutputDeviceId: string;
+  /** 原生音频输出：由 Zilux2.exe 宿主直接渲染混音，采集软件可按 Zilux2 选择；关闭时走 WebView2 输出。 */
+  appOutputNative: boolean;
   };
   shortcuts: ShortcutsSettings;
   osd: OsdSettings;
@@ -569,11 +573,21 @@ export const DEFAULT_SETTINGS: Settings = {
     fadeVocalTailMs: FADE_VOCAL_TAIL_MS.fallback,
     sleepFadeSeconds: 15,
     sleepAction: 'pause',
-    appOutputMode: 'system',
-    appOutputDeviceId: '',
+  appOutputMode: 'system',
+  appOutputDeviceId: '',
+  appOutputNative: false,
   },
   shortcuts: { ...SHORTCUT_DEFAULTS },
-  osd: { enabled: true, hoverControls: true, showLyrics: true, showSpectrum: true, systemVolumeKeys: true, avoidFullscreen: true, holdMs: 2800 },
+  osd: {
+    enabled: true,
+    hoverControls: true,
+    showLyrics: true,
+    showSpectrum: true,
+    systemVolumeKeys: true,
+    avoidFullscreen: true,
+    showInScreenshots: false,
+    holdMs: 2800,
+  },
   downloads: { directory: '', quality: 'high', maxConcurrent: 2, fileNameTemplate: '{artist} - {title}', openFolderWhenDone: false },
   updates: { autoCheck: true, mode: 'auto', repo: '', directConnection: false },
   liveLyrics: { enabled: false, width: 960, height: 300, background: 'transparent', solidColor: '#101014' },
@@ -837,10 +851,11 @@ export function normalizeSettings(raw: unknown): Settings {
         : DEFAULT_SETTINGS.playback.sleepFadeSeconds,
       sleepAction: asEnum(playback.sleepAction, SLEEP_TIMER_ACTION_IDS, DEFAULT_SETTINGS.playback.sleepAction),
       appOutputMode: asEnum(playback.appOutputMode, APP_OUTPUT_MODES, DEFAULT_SETTINGS.playback.appOutputMode),
-      appOutputDeviceId:
-        typeof playback.appOutputDeviceId === 'string' && playback.appOutputDeviceId.length <= 512
-          ? playback.appOutputDeviceId.trim()
-          : DEFAULT_SETTINGS.playback.appOutputDeviceId,
+    appOutputDeviceId:
+      typeof playback.appOutputDeviceId === 'string' && playback.appOutputDeviceId.length <= 512
+        ? playback.appOutputDeviceId.trim()
+        : DEFAULT_SETTINGS.playback.appOutputDeviceId,
+    appOutputNative: asBool(playback.appOutputNative, DEFAULT_SETTINGS.playback.appOutputNative),
     },
     shortcuts: asShortcuts(shortcuts),
     osd: {
@@ -850,6 +865,7 @@ export function normalizeSettings(raw: unknown): Settings {
       showSpectrum: asBool(osd.showSpectrum, DEFAULT_SETTINGS.osd.showSpectrum),
       systemVolumeKeys: asBool(osd.systemVolumeKeys, DEFAULT_SETTINGS.osd.systemVolumeKeys),
       avoidFullscreen: asBool(osd.avoidFullscreen, DEFAULT_SETTINGS.osd.avoidFullscreen),
+      showInScreenshots: asBool(osd.showInScreenshots, DEFAULT_SETTINGS.osd.showInScreenshots),
       holdMs: asClampedInt(osd.holdMs, 1500, 6000, DEFAULT_SETTINGS.osd.holdMs),
     },
     downloads: {

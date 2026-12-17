@@ -70,6 +70,9 @@ internal sealed class OsdSettings
 
     public bool AvoidFullscreen { get; set; } = true;
 
+    // 默认对截图/录屏隐藏桌面胶囊；开启后允许它出现在截图、录屏与直播画面里。
+    public bool ShowInScreenshots { get; set; }
+
     // 自动收起前保持可见的时间（毫秒）；悬停或展开播放控制时由交互状态另行延长。
     public int HoldMs { get; set; } = 2800;
 
@@ -81,6 +84,7 @@ internal sealed class OsdSettings
         ShowSpectrum = ShowSpectrum,
         SystemVolumeKeys = SystemVolumeKeys,
         AvoidFullscreen = AvoidFullscreen,
+        ShowInScreenshots = ShowInScreenshots,
         HoldMs = HoldMs,
     };
 }
@@ -435,6 +439,10 @@ internal sealed class PlaybackSettings
     public string AppOutputMode { get; set; } = AppOutputSystem;
 
     public string AppOutputDeviceId { get; set; } = string.Empty;
+
+    /// <summary>原生音频输出：由 Zilux2.exe 宿主直接通过 WASAPI 渲染页面混音，
+    /// 让 OBS 等采集软件能按应用程序（Zilux2）选择本软件的声音；关闭时走 WebView2 默认输出。</summary>
+    public bool AppOutputNative { get; set; }
 }
 
 internal sealed class DownloadSettings

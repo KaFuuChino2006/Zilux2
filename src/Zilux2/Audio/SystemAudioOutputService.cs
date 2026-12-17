@@ -138,6 +138,30 @@ internal static class SystemAudioOutputService
     }
 
     /// <summary>
+    /// 按浏览器 enumerateDevices 暴露的友好名称查找本机活动播放设备。
+    /// 浏览器只给名称不给端点 ID，这里做精确匹配（忽略大小写），再退回双向包含匹配。
+    /// </summary>
+    public static string? FindRenderDeviceIdByName(string? friendlyName)
+    {
+        var wanted = friendlyName?.Trim();
+        if (string.IsNullOrEmpty(wanted)) return null;
+        var devices = List();
+        foreach (var device in devices)
+        {
+            if (string.Equals(device.Name, wanted, StringComparison.OrdinalIgnoreCase)) return device.Id;
+        }
+        foreach (var device in devices)
+        {
+            if (device.Name.Contains(wanted, StringComparison.OrdinalIgnoreCase) ||
+                wanted.Contains(device.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return device.Id;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
     /// 设置指定播放端点的系统音量（0–1）。麦克风混音使用：CABLE Input 端点音量经常被 Windows
     /// 或用户压到 20–50%，页面增益再高也会被端点音量乘掉。
     /// </summary>
@@ -851,4 +875,3 @@ internal interface IMMDeviceCollection
     [PreserveSig]
     int Item(uint index, out LoopbackCapture.IMMDevice? device);
 }
-

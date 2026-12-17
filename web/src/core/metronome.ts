@@ -12,6 +12,7 @@
 
 import { cachedAnalysis } from '../online/analysis';
 import { registerAppAudioContext } from './audioOutput';
+import { appAuxOutputNode, ensureAppAudioGraph } from './audioTap';
 import { onPlayer, playerState, type PlayerState } from '../ui/player';
 
 export interface MetronomeSettings {
@@ -56,6 +57,7 @@ interface PendingClick {
 let settings: MetronomeSettings = readSettings();
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
+let ownsContext = false;
 let anchor: ClickAnchor | null = null;
 let lastScheduledBeatMs = Number.NEGATIVE_INFINITY;
 let pending: PendingClick[] = [];
@@ -149,19 +151,30 @@ function emit(): void {
 async function ensureContext(): Promise<void> {
   if (disposed) return;
   if (!ctx) {
-    const Ctor =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) {
-      console.warn('[metronome] AudioContext unavailable');
-      return;
-    }
     try {
-      ctx = new Ctor();
-      registerAppAudioContext(ctx);
+      // 优先复用播放器共享的 AudioContext，并把 click 汇入主输出链路：
+      // 这样节拍器在「本地输出」和「原生音频输出（OBS 可按 Zilux2 选中）」下都能出声。
+      const shared = ensureAppAudioGraph();
+      if (shared) {
+        ctx = shared;
+        ownsContext = false;
+      } else {
+        const Ctor =
+          window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctor) {
+          console.warn('[metronome] AudioContext unavailable');
+          return;
+        }
+        ctx = new Ctor();
+        ownsContext = true;
+        registerAppAudioContext(ctx);
+      }
       master = ctx.createGain();
       master.gain.value = settings.volume;
-      master.connect(ctx.destination);
+      const aux = appAuxOutputNode();
+      if (aux && !ownsContext) master.connect(aux);
+      else master.connect(ctx.destination);
     } catch (err) {
       console.warn('[metronome] AudioContext creation failed', err);
       ctx = null;
@@ -380,7 +393,7 @@ export function initMetronome(): void {
   }
 }
 
-/** 应用销毁时调用：停调度、退订、关闭 AudioContext。 */
+/** 应用销毁时调用：停调度、退订、断开 click；只有自建的兜底 AudioContext 才会关闭。 */
 export function disposeMetronome(): void {
   if (disposed) return;
   disposed = true;
@@ -391,12 +404,22 @@ export function disposeMetronome(): void {
   anchor = null;
   initialized = false;
   const closing = ctx;
+  const closingMaster = master;
+  const owned = ownsContext;
   ctx = null;
   master = null;
+  ownsContext = false;
+  try {
+    closingMaster?.disconnect();
+  } catch {
+    /* already disconnected */
+  }
   if (closing) {
-    void closing.close().catch(() => {
-      /* 已关闭时忽略 */
-    });
+    if (owned) {
+      void closing.close().catch(() => {
+        /* 已关闭时忽略 */
+      });
+    }
   }
   listeners.clear();
 }

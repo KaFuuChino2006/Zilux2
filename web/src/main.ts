@@ -6,6 +6,7 @@ import { loadSettings, onSettingsChange, type Settings } from './core/settings';
 import { DEFAULT_COLOR_SCHEDULE } from './core/colorSchedule';
 import { initSunSchedule } from './core/sunSchedule';
 import { initAppAudioOutput, initSystemAudioOutput } from './core/audioOutput';
+import { initNativeAudioOutput } from './core/audioTap';
 import { initOnline, onlineReady, setStreamQuality } from './online/client';
 import { App } from './ui/app';
 import { restoreLastPlayback, setVolume } from './ui/player';
@@ -238,6 +239,7 @@ async function main(): Promise<void> {
   // 音频输出：本软件通道（setSinkId）与系统默认设备（宿主 WASAPI）各一条，互不影响。
   initAppAudioOutput();
   initSystemAudioOutput();
+  initNativeAudioOutput();
   setVolume(settings.playback.volume);
   setStreamQuality(settings.playback.quality);
 

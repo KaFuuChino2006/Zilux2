@@ -82,7 +82,7 @@
                 <TranslateTransform x:Name="ShellShift" />
             </Grid.RenderTransform>
 
-            <!-- Acrylic：在桌面帧上叠加轻度高斯模糊、自适应染色与低强度颗粒。 -->
+            <!-- Acrylic：取景帧本身已大幅缩小并柔化，这里线性放大后叠加中性染色与低强度颗粒。 -->
             <Grid x:Name="BackdropLayer"
                   HorizontalAlignment="Center"
                   VerticalAlignment="Top"
@@ -94,14 +94,7 @@
                        HorizontalAlignment="Left"
                        VerticalAlignment="Top"
                        Stretch="Fill" Opacity=".92"
-                       RenderOptions.BitmapScalingMode="Linear">
-                    <Image.Effect>
-                        <BlurEffect x:Name="AcrylicBlur"
-                                    Radius="8"
-                                    KernelType="Gaussian"
-                                    RenderingBias="Performance" />
-                    </Image.Effect>
-                </Image>
+                       RenderOptions.BitmapScalingMode="Linear" />
                 <Rectangle x:Name="AcrylicTint"
                            Fill="{DynamicResource GlassTint}"
                            IsHitTestVisible="False" />

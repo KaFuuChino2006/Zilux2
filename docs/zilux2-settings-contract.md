@@ -183,6 +183,7 @@
 | `playback.sleepAction` | enum | `"pause"` | `pause` / `minimize` / `exit` | 睡眠定时到点动作 |
 | `playback.appOutputMode` | enum | `"system"` | `system` / `device` | 本软件音频输出：跟随 Windows 默认设备，或固定到 `appOutputDeviceId`（页面用 Web Audio / 媒体元素的 setSinkId 生效，不改系统默认设备） |
 | `playback.appOutputDeviceId` | string | `""` | ≤512 字符 | 本软件输出设备（浏览器 deviceId）；`appOutputMode=device` 时生效；设备断开自动回落系统默认 |
+| `playback.appOutputNative` | bool | `false` | — | 原生音频输出：由 Zilux2.exe 宿主把页面最终混音经 WASAPI 直接输出，OBS 等采集软件可按应用程序「Zilux2」选择；关闭时走 WebView2 默认输出 |
 
 ### 2.4 downloads
 

@@ -47,7 +47,7 @@ const HEAD_JITTER = 150;
 const LEAVE_STEP = 14;
 const LEAVE_MAX_DELAY = 180;
 /** 一次最多动多少块：海报墙动辄几百张，超出的直接铺好，别拿它拖帧。 */
-const MAX_TARGETS = 260;
+export const MAX_TARGETS = 260;
 /** 这些容器只是把区块包了一层，分组时要拆开，否则整页只有一次偏置。 */
 const GROUP_WRAPPERS = '.playlists-page';
 
@@ -248,9 +248,13 @@ export class BlockEntrance {
       });
     });
     if (scheduled.length === 0) return;
-    // 只把这几个目标先摘干净再回流，别碰别人的进度。
-    for (const { el } of scheduled) this.resetMotion(el);
-    void this.root.offsetWidth;
+    // 新追加的海报没有旧动画要重启，避免每追加一批就同步布局整面墙。
+    const replay = scheduled.filter(({ el }) =>
+      el.classList.contains(IN_CLASS) || el.classList.contains(OUT_CLASS) || el.classList.contains(SETTLE_CLASS));
+    if (replay.length) {
+      for (const { el } of replay) this.resetMotion(el);
+      void this.root.offsetWidth;
+    }
     this.applyEnter(scheduled);
   }
 

@@ -1473,6 +1473,8 @@ export class LyricsView {
   private doc: LyricDoc = EMPTY;
   private layoutDoc: LyricDoc = EMPTY;
   private pairedLayout = false;
+  private creditLineCount = 0;
+  private readonly followAnimations = new Map<HTMLElement, Animation>();
   private state: PlayerState | null = null;
   private lineEls: HTMLDivElement[] = [];
   private charEls: HTMLSpanElement[][] = [];
@@ -2318,8 +2320,7 @@ export class LyricsView {
     const mode = lumiereMode();
     const textOn = mode === 'text';
     const amOn = mode === 'am';
-    // 同一首歌切换效果时也要同步行号，避免沿用上一个样式的合排索引。
-    if (this.doc.lines.length > 1 && this.pairedLayout !== (amOn || mode === 'off')) this.render();
+    const wasCovered = this.covered;
     const roomOn = mode === 'room';
     const sakuraOn = mode === 'sakura';
     const vinylOn = mode === 'vinyl';
@@ -2551,12 +2552,16 @@ export class LyricsView {
       : zhiyeOn ? zhiye : zhaixingOn ? zhaixing : flowOn ? flow : roomOn ? room : vinylOn ? vinyl
       : textOn ? stage : null);
     if (changed) this.stageWatch = newLyricStageWatch(mode);
+    // 特效独占画面时只保留歌词数据。切回双栏（含 AM → 默认）时按当下进度重建一次。
+    const rebuild = this.doc.lines.length > 0 &&
+      (wasCovered !== this.covered || this.pairedLayout !== (amOn || mode === 'off'));
+    if (rebuild) this.render(false);
     if (this.activeStage) {
       this.syncLumiereSong(createdStage || changed);
       this.syncStageStatus();
     } else {
       this.showStageStatus('ready');
-      this.restoreDomLyrics();
+      if (!rebuild) this.restoreDomLyrics();
     }
   }
 
@@ -3124,20 +3129,19 @@ export class LyricsView {
 
   private lineVisibility?: IntersectionObserver;
 
-  private render(): void {
+  private render(syncStage = true): void {
     const renderAt=perfOn()?performance.now():0;
     const mode = lumiereMode();
     this.pairedLayout = mode === 'off' || mode === 'am';
     const lines = this.pairedLayout ? mergeSimultaneous(this.doc.lines) : this.doc.lines;
     this.layoutDoc = lines === this.doc.lines ? this.doc : { ...this.doc, lines };
     this.lineVisibility?.disconnect();
-    this.lineVisibility ??= new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        (entry.target as HTMLElement).style.visibility = entry.isIntersecting ? '' : 'hidden';
-      }
-    }, { root: this.rightEl, rootMargin: '180px 0px' });
+    this.cancelFollowAnimations();
+    this.stopGradientScan();
+    this.creditLineCount = 0;
     this.linesEl.textContent = '';
     this.lineEls = [];
+    this.fadeBase = -1;
     this.colorKey = '';
     this.charEls = [];
     this.subCharEls = [];
@@ -3161,7 +3165,7 @@ export class LyricsView {
       this.manualRaf = 0;
     }
     this.setSourceText(lyricSourceText());
-    this.syncLumiereSong();
+    if (syncStage) this.syncLumiereSong();
     this.emptyEl.style.display = this.layoutDoc.lines.length === 0 ? '' : 'none';
     this.progressFill.style.width = '0%';
     if (this.layoutDoc.lines.length === 0) {
@@ -3169,9 +3173,6 @@ export class LyricsView {
       return;
     }
 
-    // 整首歌一次性建到 DocumentFragment 里再挂上去：原来每 append 一行都让浏览器重排一次，
-    // 84 行 × 逐字 span 的歌曲在切歌时会掉一帧（用户感觉「卡一下」）。
-    const frag = document.createDocumentFragment();
     const initialIndex = activeIndexOf(this.layoutDoc.lines, (this.state?.positionMs ?? 0) + lyricOffsetOf(this.layoutDoc.trackKey));
     // 曲名 / 词曲作者 / 编曲这类制作信息不是歌词正文。旋入会给每个字写随机漂移，这几行字少、
     // 停留时间又短，常常还没归位就切走，看起来就是「前两句乱」。只在歌曲开头识别连续的
@@ -3187,6 +3188,19 @@ export class LyricsView {
       metaEnd = 1;
       while (metaEnd < head.length && LYRIC_CREDIT_RE.test(head[metaEnd].text)) metaEnd++;
     }
+    this.creditLineCount = metaEnd;
+    if (this.covered) {
+      this.syncCoveredText();
+      this.updateTranslationBar(lines[initialIndex]?.translation ?? '');
+      if (renderAt) perfMark('lyrics.render', renderAt, { lines: lines.length });
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    this.lineVisibility ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        (entry.target as HTMLElement).style.visibility = entry.isIntersecting ? '' : 'hidden';
+      }
+    }, { root: this.rightEl, rootMargin: '180px 0px' });
     this.layoutDoc.lines.forEach((line, index) => {
       const meta = index < metaEnd;
       const lineEl = h('div', { class: meta ? 'lyric-line is-meta' : 'lyric-line' });
@@ -3249,7 +3263,7 @@ export class LyricsView {
       this.progressDurMs = duration;
       this.progressDur.textContent = fmtTime(duration);
     }
-    if (this.layoutDoc.lines.length === 0) return;
+    if (this.covered || this.layoutDoc.lines.length === 0) return;
     const lyricPos = state.positionMs + lyricOffsetOf(this.lastTrackKey);
     const nextIndex = activeIndexOf(this.layoutDoc.lines, lyricPos);
     if (nextIndex !== this.activeIndex || force) {
@@ -3279,12 +3293,17 @@ export class LyricsView {
       this.charStateCache = [];
       this.subCharStateLine = -1;
       this.subCharStateCache = [];
-      this.lineEls.forEach((el, index) => {
+      // 跳转时经过的行也要更新，切进或离开前奏时则需刷新整列。
+      const all = prev < 0 || nextIndex < 0;
+      const first = all ? 0 : Math.max(0, Math.min(prev, nextIndex) - 1);
+      const last = all ? this.lineEls.length - 1 : Math.min(this.lineEls.length - 1, Math.max(prev, nextIndex) + 1);
+      for (let index = first; index <= last; index++) {
+        const el = this.lineEls[index];
         el.classList.toggle('is-active', index === nextIndex);
         el.classList.toggle('is-near', index === nextIndex - 1 || index === nextIndex + 1);
-        // 离当前行的行数：CSS 靠它做「越远越模糊」（默认歌词的景深）。
-        el.style.setProperty('--d', String(Math.abs(index - nextIndex)));
-      });
+        // 替代 .is-active ~ .lyric-line，避免换句时让后面所有行和逐字节点重新匹配样式。
+        el.classList.toggle('is-upcoming', nextIndex >= 0 && index > nextIndex);
+      }
       this.applyFade();
       // 换行即重算放大余量：这一行的字宽是新的，默认 0.207 很可能让它冲出右缘被裁。
       this.applyLineEmphasisCap(nextIndex);
@@ -3313,7 +3332,6 @@ export class LyricsView {
     // 手动滚动/浏览时把距离渐隐解除，不然滚上去的句子全是透明的没法看
     const browsingNow = this.browsing();
     if (browsingNow !== this.fadeBrowsing) {
-      this.fadeBrowsing = browsingNow;
       this.applyFade();
     }
     const activeLine = this.layoutDoc.lines[this.activeIndex];
@@ -3377,10 +3395,6 @@ export class LyricsView {
     } else if (activeLine) {
       // 没有逐字数据的歌词行：只有「上浮/摇曳/打字机」这类需要逐字时机的样式才合成逐字状态
       // （按句内进度均匀铺开），普通 LRC 也能跟着演唱逐字动；其它样式保持经典式的整行状态。
-      this.charStateLine = -1;
-      this.charStateCache = [];
-      this.subCharStateLine = -1;
-      this.subCharStateCache = [];
       this.syncPlainCharStates(activeLine, lyricPos);
     }
     // 副句也要跟着唱：和主句同一套 is-sung / is-hot，只是时间线换成副句自己的。
@@ -3434,15 +3448,14 @@ export class LyricsView {
   private syncPlainCharStates(line: LyricLine, lyricPos: number): void {
     const spans = this.charEls[this.activeIndex] ?? [];
     if (spans.length === 0) return;
-    if (!lyricStyleNeedsCharTiming()) {
-      for (const span of spans) span.classList.remove('is-sung', 'is-hot');
-      return;
-    }
+    const timed = lyricStyleNeedsCharTiming();
     const spanMs = Math.max(400, line.durationMs || 2600);
     const ratio = Math.min(1, Math.max(0, (lyricPos - line.timeMs) / spanMs));
-    const sung = ratio * spans.length;
+    const sung = timed ? ratio * spans.length : 0;
     spans.forEach((span, index) => {
       const state = sung >= index + 1 ? 1 : sung > index ? 2 : 0;
+      if (this.charStateCache[index] === state) return;
+      this.charStateCache[index] = state;
       span.classList.toggle('is-sung', state >= 1);
       span.classList.toggle('is-hot', state === 2);
     });
@@ -3547,7 +3560,7 @@ export class LyricsView {
       if (this.sakuraStage?.active) {
         const position = (this.state?.positionMs ?? 0) + lyricOffsetOf(this.lastTrackKey);
         const index = this.layoutDoc.trackKey === this.lastTrackKey ? activeIndexOf(this.layoutDoc.lines, position) : -1;
-        const hidden = this.hideCreditsApplied && this.lineEls[index]?.classList.contains('is-meta');
+        const hidden = this.hideCreditsApplied && index >= 0 && index < this.creditLineCount;
         const line = hidden ? '' : this.layoutDoc.lines[index]?.text.trim();
         this.sakuraStage.update(line || this.state?.track?.title?.trim() || '樱川放映局');
         this.syncSakuraCovers();
@@ -3594,13 +3607,21 @@ export class LyricsView {
   private gradPhase = 0;
   private gradTimer: number | null = null;
 
+  private fadeBase = -1;
   private applyFade(): void {
+    const base = Math.max(0, this.activeIndex);
     const browsing = this.browsing();
-    const base = this.activeIndex >= 0 ? this.activeIndex : 0;
+    const previous = this.fadeBase;
+    const full = previous < 0 || this.fadeBrowsing !== browsing;
+    this.fadeBase = base;
+    this.fadeBrowsing = browsing;
     this.linesEl.classList.toggle('is-browsing', browsing);
 
-    // 几何与节奏：只写 --fade / --scatter，不碰颜色。
-    this.lineEls.forEach((el, index) => {
+    // 五行外渐隐与散开都已到极值。跳转要覆盖新旧位置之间的所有行。
+    const first = full ? 0 : Math.max(0, Math.min(base, previous) - 5);
+    const last = full ? this.lineEls.length - 1 : Math.min(this.lineEls.length - 1, Math.max(base, previous) + 5);
+    for (let index = first; index <= last; index++) {
+      const el = this.lineEls[index];
       const distance = Math.abs(index - base);
       const fade = browsing || distance === 0 ? 1 : Math.max(0, 1 - (distance - 1) * 0.3);
       el.style.setProperty('--fade', fade.toFixed(3));
@@ -3612,8 +3633,7 @@ export class LyricsView {
             ? Math.min(1, 0.6 + (index - base - 1) * 0.15)
             : 0;
       el.style.setProperty('--scatter', scatter.toFixed(3));
-    });
-
+    }
     this.paintLyricColors(base);
   }
 
@@ -3879,6 +3899,11 @@ export class LyricsView {
     this.transBarVisible = true;
   }
 
+  private cancelFollowAnimations(): void {
+    for (const anim of this.followAnimations.values()) anim.cancel();
+    this.followAnimations.clear();
+  }
+
   private applyOffset(animate: boolean): void {
     // 桌面歌词窗刚打开时，首帧的行高与居中偏移是「边量边算」出来的：
     // 这一步若带着过渡，整块歌词会从上一帧的位置滑到新位置，看起来就是「闪现位移」。
@@ -3903,29 +3928,29 @@ export class LyricsView {
       return;
     }
     const active = this.activeIndex;
+    // 先一次读完仍在跟随的行，再取消和写入。逐行交替 getAnimations / 写 top 会反复强制布局。
+    const resume = new Map<HTMLElement, number>();
+    for (const el of this.followAnimations.keys()) {
+      const current = Number.parseFloat(getComputedStyle(el).top);
+      if (Number.isFinite(current)) resume.set(el, current);
+    }
+    this.cancelFollowAnimations();
+    const from = Number.isFinite(previousTop) ? previousTop : offset;
     this.lineEls.forEach((el, i) => {
-      // 换行时只给活动行附近做跟随动画；远处行本来就在视口外，全部挂 WAAPI 会拖慢长歌词。
-      const near = Math.abs(i - active) <= 8;
-      const from = Number.isFinite(previousTop) ? previousTop : offset;
-      // 连续切句时上一段跟随可能还没走完：先记住它此刻的真实位置，取消后从那里接上，
-      // 不能直接按上一句的逻辑终点重开，否则行会先跳一下再动。
-      const running = el.getAnimations().filter((anim) => anim.id === 'lyric-follow');
-      let resumeFrom = from;
-      if (running.length) {
-        const current = Number.parseFloat(getComputedStyle(el).top);
-        if (Number.isFinite(current)) resumeFrom = current;
-      }
-      running.forEach((anim) => anim.cancel());
+      const resumeFrom = resume.get(el) ?? from;
       el.style.top = `${offset}px`;
-      if (!animate || snap || !changed || !near || Math.abs(offset - resumeFrom) <= 0.5) return;
+      if (!animate || snap || Math.abs(i - active) > 8 || Math.abs(offset - resumeFrom) <= 0.5) return;
       const delay = i > active ? Math.min(3, i - active) * 70 : 0;
       const anim = el.animate(
         [{ top: `${resumeFrom}px` }, { top: `${offset}px` }],
         { duration: 520, delay, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'both' },
       );
       anim.id = 'lyric-follow';
+      this.followAnimations.set(el, anim);
       anim.onfinish = () => {
-        if (el.style.top === `${offset}px`) anim.cancel();
+        if (this.followAnimations.get(el) !== anim) return;
+        this.followAnimations.delete(el);
+        anim.cancel();
       };
     });
     if (animate) this.bgOffsetSnapped = true;
@@ -4012,6 +4037,7 @@ export class LyricsView {
   }
 
   dispose(): void {
+    this.cancelFollowAnimations();
     this.lineVisibility?.disconnect();
     window.clearTimeout(this.coverRetryTimer);
     this.coverEl.onerror = null;

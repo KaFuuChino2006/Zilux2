@@ -41,10 +41,14 @@ export async function createSignalWorld(main, output, signal) {
   ]);
   signal.throwIfAborted();
   const model = gltf.scene;
+  // GPU 持续掉帧时（gpuGuard 的 is-gpu-starved）自动降渲染分辨率与 Bloom 开销；
+  // 恢复健康后回到原画质，不需要用户手动去关特效。
+  let starved = document.documentElement.classList.contains('is-gpu-starved');
+  let quality = starved ? 0.68 : 1;
   const size = () => {
     const width = Math.max(1, main.clientWidth),
       height = Math.max(1, main.clientHeight);
-    const scale = Math.min(1920 / width, 1080 / height, devicePixelRatio);
+    const scale = Math.min(1920 / width, 1080 / height, devicePixelRatio) * quality;
     return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
   };
 
@@ -86,7 +90,7 @@ export async function createSignalWorld(main, output, signal) {
   bloom.highPassUniforms.smoothWidth.value = 0.36;
   // Run the bloom pyramid at full backing resolution: tiny moving specular
   // glints stay round and smooth instead of breaking into coarse blocks.
-  const bloomScale = 0.85;
+  const bloomScale = () => (starved ? 0.5 : 0.85);
   // Ceiling-lamp halos are drawn as depth-aware screen-space glows in the
   // optical pass. They never get sliced by the recessed canopy housing, yet
   // still disappear behind TVs/speakers that are closer to the camera.
@@ -176,7 +180,17 @@ void main(){
     fxaa.uniforms.resolution.value.set(1 / W, 1 / H);
     composer.addPass(fxaa);
   }
-  bloom.setSize(W * bloomScale, H * bloomScale);
+  let bloomW = 0,
+    bloomH = 0;
+  const syncBloom = (w, h) => {
+    const bw = Math.max(1, Math.round(w * bloomScale())),
+      bh = Math.max(1, Math.round(h * bloomScale()));
+    if (bw === bloomW && bh === bloomH) return;
+    bloomW = bw;
+    bloomH = bh;
+    bloom.setSize(bw, bh);
+  };
+  syncBloom(W, H);
 
   const v = new T.Vector3();
   function point(col, x, y, z, power, dist) {
@@ -2756,7 +2770,7 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
     optical.uniforms.lensTurn.value.set(turnModes.length ? turnPower : 0, turnMode, time + turnSeed * 3.7);
     const glow = frame.glow / 0.65;
     bloom.enabled = glow > 0;
-    bloom.strength = bloomStrength * glow;
+    bloom.strength = bloomStrength * glow * (starved ? 0.72 : 1);
     const audio = clamp(frame.audioPulse ?? 1, 0, 1.5);
     const pan = clamp(Math.abs(speed));
     const rigBeat = rig.aim(time, angle + view.yaw, pan, heat.value, bassLevel, frame.spotlights * fade, fadePalette, beat, {
@@ -2797,16 +2811,26 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
 
   function resize() {
     const [w, h] = size();
-    if (w === output.width && h === output.height) return;
-    r.setSize(w, h, false);
-    cam.aspect = w / h;
-    cam.updateProjectionMatrix();
-    composer.setSize(w, h);
-    bloom.setSize(w * bloomScale, h * bloomScale);
-    optical.uniforms.lampAspect.value = w / h;
-    if (fxaa) fxaa.uniforms.resolution.value.set(1 / w, 1 / h);
+    if (w !== output.width || h !== output.height) {
+      r.setSize(w, h, false);
+      cam.aspect = w / h;
+      cam.updateProjectionMatrix();
+      composer.setSize(w, h);
+      optical.uniforms.lampAspect.value = w / h;
+      if (fxaa) fxaa.uniforms.resolution.value.set(1 / w, 1 / h);
+    }
+    syncBloom(w, h);
   }
+  const onGpuStarved = (event) => {
+    const next = !!event.detail?.starved;
+    if (next === starved) return;
+    starved = next;
+    quality = starved ? 0.68 : 1;
+    resize();
+  };
+  window.addEventListener('zilux2:gpu-starved', onGpuStarved);
   function dispose() {
+    window.removeEventListener('zilux2:gpu-starved', onGpuStarved);
     controls.abort();
     const resources = new Set([...imgs, soft]);
     scene.traverse((o) => {

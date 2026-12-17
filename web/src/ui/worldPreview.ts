@@ -313,7 +313,7 @@ export function worldPreview(effect: Effect) {
       return;
     }
     const elapsed = last ? now - last : 0;
-    if (!dirty && ((!playing && now > settleUntil) || (last && elapsed < (quiet.matches ? 40 : 15)))) return;
+    if (!dirty && !world.needsFrame?.() && ((!playing && now > settleUntil) || (last && elapsed < (quiet.matches ? 40 : 15)))) return;
     last = now;
     if (linked && (!live.playing || !sameTrack())) linked = false;
     if (linked) position = live.positionMs + (live.loading ? 0 : live.rate * Math.max(0, Math.min(260, now - anchor)));

@@ -191,6 +191,9 @@ internal sealed class WebViewHost : IDisposable
     // 直播歌词帧包含真实逐字歌词、完整外观快照和当前队列，会超过普通控制消息的 64K 上限。
     // 该通道只接收主页面发来的只读展示数据，单独放宽上限，其余消息仍严格保持原限制。
     private const int MaxLiveLyricsMessageChars = 1024 * 1024;
+    // 桌面歌词同步会带当前句前后最多 24 行逐字歌词（70–115KB），按普通消息 64K 会被拒收，
+    // 导致桌面歌词/OSD 停在旧行。只对这个只读展示通道放宽到 512K，其余消息仍保持 64K。
+    private const int MaxLyricsMessageChars = 512 * 1024;
 
     // Contract 3.2: keep Chromium from throttling a mostly-static, occasionally occluded window.
     private static readonly string BrowserArguments =
@@ -216,6 +219,7 @@ internal sealed class WebViewHost : IDisposable
     private readonly MediaSessionService? _media;
     private readonly AirPlayService? _airplay;
     private readonly LocalMusicService _localMusic;
+    private readonly NativeAudioOutput _nativeAudio = new();
     private readonly UpdateService? _updates;
     private bool _backdropTransparent;
     private const int OnlineRetryIntervalMs = 500;
@@ -817,6 +821,7 @@ internal sealed class WebViewHost : IDisposable
         _updates?.Dispose();
         // 先停本地目录监听，避免 WebView2 销毁后还有后台扫描往页面推消息。
         _localMusic.Dispose();
+        _nativeAudio.Dispose();
         DetachAudio();
         if (_media is not null)
         {
@@ -931,9 +936,15 @@ internal sealed class WebViewHost : IDisposable
             }
 
             var type = ReadString(root, "type");
-            if (!string.Equals(type, "liveLyricsState", StringComparison.Ordinal) && json.Length > MaxMessageChars)
+            var isLiveLyrics = string.Equals(type, "liveLyricsState", StringComparison.Ordinal);
+            var maxChars = isLiveLyrics
+                ? MaxLiveLyricsMessageChars
+                : string.Equals(type, "lyrics", StringComparison.Ordinal)
+                    ? MaxLyricsMessageChars
+                    : MaxMessageChars;
+            if (json.Length > maxChars)
             {
-                HostLog.Warn($"webview2.message rejected: too large ({json.Length} chars)");
+                HostLog.Warn($"webview2.message rejected: too large ({json.Length} chars, type={type ?? "?"})");
                 return;
             }
             // 契约 §12：AirPlay 单条消息 ≤8KB（整体 64KB 上限保留给 local 等批量通道）。
@@ -1012,6 +1023,12 @@ internal sealed class WebViewHost : IDisposable
                 // 分开，避免和投送那条通道抢消息。
                 case "audioOutput":
                     HandleAudioOutputMessage(root);
+                    break;
+
+                // 设置「原生音频输出」：页面把最终混音以 Float32 PCM 推给宿主，
+                // 由 Zilux2.exe 直接渲染给扬声器（OBS 等可按应用名选中）。
+                case "nativeAudio":
+                    HandleNativeAudioMessage(root);
                     break;
 
                 case "appVolume":
@@ -1941,6 +1958,81 @@ internal sealed class WebViewHost : IDisposable
         }
     }
 
+    private float[]? _nativeAudioBuffer;
+
+    private void HandleNativeAudioMessage(JsonElement root)
+    {
+        switch (ReadString(root, "action"))
+        {
+            case "config":
+            {
+                var rate = ReadInt(root, "rate", 48000);
+                var device = ReadString(root, "device") ?? string.Empty;
+                var tap = ReadInt(root, "tap", -1);
+                try
+                {
+                    _nativeAudio.Configure(rate, device);
+                    HostLog.Info($"[nativeAudio] configured rate={rate} device=\"{device}\"");
+                    PostNativeAudioResult(true, string.Empty, tap);
+                }
+                catch (Exception exception)
+                {
+                    HostLog.Warn($"[nativeAudio] configure failed: {exception.GetType().Name}: {exception.Message}");
+                    PostNativeAudioResult(false, exception.Message, tap);
+                }
+                break;
+            }
+
+            case "push":
+            {
+                var encoded = ReadString(root, "data");
+                if (string.IsNullOrEmpty(encoded)) break;
+                byte[] bytes;
+                try
+                {
+                    bytes = Convert.FromBase64String(encoded);
+                }
+                catch (FormatException)
+                {
+                    break;
+                }
+
+                var frames = bytes.Length / 8;
+                if (frames <= 0) break;
+                var samples = frames * 2;
+                if (_nativeAudioBuffer is null || _nativeAudioBuffer.Length < samples)
+                {
+                    _nativeAudioBuffer = new float[samples];
+                }
+                Buffer.BlockCopy(bytes, 0, _nativeAudioBuffer, 0, frames * 8);
+                _nativeAudio.Push(ReadInt(root, "tap", -1), _nativeAudioBuffer, frames);
+                break;
+            }
+
+            case "reset":
+                _nativeAudio.Reset();
+                HostLog.Info("[nativeAudio] reset");
+                break;
+        }
+    }
+
+    private void PostNativeAudioResult(bool ok, string error, int tap)
+    {
+        var payload =
+            "{\"v\":1,\"type\":\"host\",\"event\":\"nativeAudio\",\"payload\":{\"ok\":" +
+            (ok ? "true" : "false") + ",\"tap\":" + tap + ",\"error\":" +
+            JsonSerializer.Serialize(error ?? string.Empty) + "}}";
+        PostJson(payload);
+    }
+
+    /// <summary>Windows 默认播放设备变了：通知页面让原生输出跟随重建（页面自行判断是否点选固定设备）。</summary>
+    internal void NotifyNativeAudioDeviceChanged()
+    {
+        if (_disposed) return;
+        HostLog.Info("[nativeAudio] default output changed; asking page to follow");
+        PostJson("{\"v\":1,\"type\":\"host\",\"event\":\"nativeAudio\",\"payload\":{\"action\":\"deviceChanged\"}}");
+    }
+
     private void HandleAudioOutputMessage(JsonElement root)
     {
         switch (ReadString(root, "action"))
@@ -1952,6 +2044,7 @@ internal sealed class WebViewHost : IDisposable
             case "setDefault":
                 var id = ReadString(root, "id") ?? string.Empty;
                 var before = SystemAudioOutputService.CurrentDefault();
+                var changed = false;
                 if (id.Length == 0 || !SystemAudioOutputService.SetDefault(id))
                 {
                     HostLog.Warn($"[audioOutput] setDefault failed id={id}");
@@ -1962,9 +2055,11 @@ internal sealed class WebViewHost : IDisposable
                         .FirstOrDefault(device => string.Equals(device.Id, id, StringComparison.Ordinal))
                         ?? new SystemAudioOutputDevice(id, id, true);
                     SystemAudioOutputChanged?.Invoke(before, next);
+                    changed = true;
                 }
 
                 PostAudioOutputState();
+                if (changed) NotifyNativeAudioDeviceChanged();
                 break;
 
             case "cycle":

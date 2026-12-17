@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 
 <#
 
@@ -189,6 +189,24 @@ if (-not (Test-Path (Join-Path $webDist 'index.html'))) {
 
     throw "web/dist/index.html missing; run the web build first or omit -SkipWebBuild."
 
+}
+
+# 失真频道的 stage.bin 与贴图是运行时 fetch 的静态资源，不经过 Vite 模块图；
+# 若 web/public/signal-v5 未纳入版本控制，CI 构建会在不报错的情况下漏掉它们。
+$signalAssets = @(
+    @{ Name = 'stage.bin'; MinBytes = 10MB },
+    @{ Name = 'AvatarPlatform-D.png'; MinBytes = 100KB },
+    @{ Name = 'AvatarPlatform-M.png'; MinBytes = 100KB },
+    @{ Name = 'AvatarPlatform-N.png'; MinBytes = 100KB },
+    @{ Name = 'TV-D.png'; MinBytes = 100KB },
+    @{ Name = 'TV-M.png'; MinBytes = 100KB },
+    @{ Name = 'TV-N.png'; MinBytes = 100KB }
+)
+foreach ($asset in $signalAssets) {
+    $file = Join-Path $webDist ('signal-v5\' + $asset.Name)
+    if (-not (Test-Path $file) -or (Get-Item $file).Length -lt $asset.MinBytes) {
+        throw "web/dist/signal-v5/$($asset.Name) missing or too small; 失真频道资源没有进入构建产物。"
+    }
 }
 
 
@@ -465,7 +483,6 @@ $webSize = (Get-ChildItem (Join-Path $OutputDirectory 'web') -Recurse -File | Me
 Write-Host ("publish ok: {0} ({1:N0} bytes) + web payload {2:N0} bytes + model {3:N0} bytes + cuda {4:N0} bytes" -f $exe, $exeSize, $webSize, $modelBytes, $cudaBytes)
 
 Write-Host "folder: $OutputDirectory"
-
 
 
 

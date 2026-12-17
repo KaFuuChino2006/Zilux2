@@ -355,7 +355,7 @@ import {
   activeAudioElement,
 } from './player';
 import { host, hostAvailable, getSystemFonts, getWindowState, getShortcutsState, onMiniMode, onMiniCover, onShortcutsState, onSystemFonts, onWindowState, onScreens, reportAppVolume, updateDesktopLyrics, type HostScreen, type UpdateSnapshot } from '../core/bridge';
-import { BlockEntrance } from './blockEntrance';
+import { BlockEntrance, MAX_TARGETS } from './blockEntrance';
 
 /*
  * 桌面背景歌词的多选屏。
@@ -560,13 +560,12 @@ interface WallPagerEntry {
   source: OnlineSource;
   id: string;
   special: 'liked' | null;
+  offset: number;
 }
 
 interface WallPager {
   entries: WallPagerEntry[];
-  offset: number;
   pageSize: number;
-  hasMore: boolean;
 }
 
 /** 前进/后退用的界面快照：只记足以重建当前页面的状态，不缓存 DOM。 */
@@ -722,7 +721,7 @@ const SETTINGS_SUBNAV: Record<string, SettingsSubGroupSpec[]> = {
       ],
     },
     // 兜底：以后在这个分类里加字段忘了登记，也不会「切到哪都显示」。
-    { key: 'system', label: '系统', labels: ['监控本地文件夹', '系统媒体控制'], fallback: true },
+    { key: 'system', label: '系统', labels: ['监控本地文件夹', '系统媒体控制', '桌面胶囊（灵动岛）'], fallback: true },
   ],
   appearance: [
     {
@@ -1121,7 +1120,9 @@ export class App {
   /** 「发现」页（懒创建，渲染在 wallHost 里）。 */
   private discover: DiscoverView | null = null;
   private wallPager: WallPager | null = null;
-  private wallLoadingMore = false;
+  private wallLoadingMore: WallPager | null = null;
+  private readonly pendingPosters = new WeakMap<HTMLElement, { animateFrom: number }>();
+  private readonly pendingLists = new WeakSet<HTMLElement>();
   /** 漫游墙正在拉下一批（避免滚动时重复请求）。 */
   private wallStreamLoading = false;
   private railButtons = new Map<string, HTMLButtonElement>();
@@ -1194,7 +1195,7 @@ export class App {
 
   /** 当前墙面 */
   private wall: WallData = { kind: 'liked', title: '我喜欢的音乐', subtitle: '', tracks: [] };
-  private likedCache = new Map<OnlineSource, OnlineTrack[]>();
+  private likedCache = new Map<OnlineSource, { tracks: OnlineTrack[]; id: string; hasMore: boolean }>();
   /** 我喜欢的音乐显示模式：融合（多平台）或单个平台 */
   private likedMode: 'all' | OnlineSource = 'all';
   /** 融合来源选择浮层（今日推荐 / 我喜欢共用）。 */
@@ -4272,8 +4273,10 @@ export class App {
     if (this.wall.kind !== 'feed' || this.wall.feedKind !== 'roam') return;
     if (this.wallStreamLoading) return;
     this.wallStreamLoading = true;
+    const wall = this.wall;
     try {
       const feed = await fetchFeed('netease', 'roam', 12);
+      if (wall !== this.wall) return;
       const known = new Set(this.wall.tracks.map((track) => `${track.source}:${track.id}`));
       const fresh = feed.tracks.filter((track) => {
         const key = `${track.source}:${track.id}`;
@@ -4286,6 +4289,8 @@ export class App {
       this.wall.tracks.push(...fresh);
       const grid = this.wallHost.querySelector('.wall-grid');
       if (grid) this.appendPosters(grid as HTMLElement, fresh, start, this.wall.tracks, 0);
+      const list = this.wallHost.querySelector<HTMLElement>('.track-list');
+      if (list) this.appendTrackRows(list, this.wall.tracks);
       const sub = this.wallHost.querySelector('.wall-sub');
       if (sub && /\d+\s*首/.test(sub.textContent ?? '')) {
         sub.textContent = (sub.textContent ?? '').replace(/\d+\s*首/, `${this.wall.tracks.length} 首`);
@@ -4914,6 +4919,7 @@ export class App {
       const stage = createFxDailyStage({
         registerTrack: registerPreviewTrack,
         load: async () => tracks.slice(),
+        loadMore: () => { if (this.wallDaily === stage) void this.loadMoreWall(); },
         play: (list,index) => this.playWithPreviewHandoff(list,index),
       });
       this.wallDaily = stage;
@@ -4929,8 +4935,6 @@ export class App {
       grid?.addEventListener('scroll', () => {
         // 滚动发生在 .fx-cards 里，wallHost 不滚 —— 右下角两个按钮的状态得自己刷。
         this.refreshWallTopState();
-        if (this.wallDaily === stage && grid.scrollTop+grid.clientHeight >= grid.scrollHeight-500)
-          void this.loadMoreWall();
       },{passive:true});
       return;
     }
@@ -4944,12 +4948,13 @@ export class App {
     // 不再给网格挂 is-reveal：那是「整块淡入」，会把每张封面自己的入场盖平。
     // 逐张入场统一由 BlockEntrance 发（见 appendPosters），这里只负责把容器铺好。
     const grid = h('div', { class: 'wall-grid' });
+    if (this.wall.kind === 'liked') grid.classList.add('is-liked-wall');
     this.wallHost.append(grid);
     this.appendPosters(grid, tracks, 0, tracks, revealFrom);
   }
 
   /** 生成一张封面海报（首次渲染与分页追加共用）。 */
-  private posterNode(track: OnlineTrack, index: number, queue: OnlineTrack[]): HTMLElement {
+  private posterNode(track: OnlineTrack, index: number, queue: OnlineTrack[], current: OnlineTrack | null): HTMLElement {
     registerPreviewTrack(track);
     // 首屏封面立刻加载，其余交给浏览器懒加载：喜欢墙/本地库动辄几百张封面，
     // 全部 eager 会在滚到底时一次性解码几百张图，主线程直接被拖死。
@@ -4961,11 +4966,10 @@ export class App {
       draggable: 'false',
     });
     if (!track.cover) observePosterCover(coverImg, track);
-    const current = playerState().track;
     const poster = h(
       'div',
       {
-        class: `poster${current && current.id === track.id ? ' is-playing' : ''}`,
+        class: `poster${current && current.source === track.source && current.id === track.id ? ' is-playing' : ''}`,
         title: `${track.title} — ${track.artist}`,
         'data-track-key': `${track.source}:${track.id}`,
       },
@@ -5036,24 +5040,51 @@ export class App {
   ): void {
     // 分帧追加：一次 loadMore 会带回来 200 首，整批同步建节点会卡出一个长任务；
     // 按帧切成小批，滚动时分摊到多帧里完成。
-    let cursor = 0;
+    // 同一个网格只保留一个写入任务。新页已经追加到 queue，继续从实际挂载的下标铺到队尾。
+    if (!tracks.length) return;
+    const pending = this.pendingPosters.get(grid);
+    if (pending) {
+      pending.animateFrom = Math.min(pending.animateFrom, startIndex + animateFrom);
+      return;
+    }
+    const task = { animateFrom: startIndex + animateFrom };
+    this.pendingPosters.set(grid, task);
+    let cursor = grid.childElementCount;
     const step = (): void => {
-      if (!grid.isConnected) return;
-      const end = Math.min(tracks.length, cursor + 24);
+      if (!grid.isConnected) {
+        this.pendingPosters.delete(grid);
+        return;
+      }
+      animateFrom = task.animateFrom;
+      const current = playerState().track;
+      const end = Math.min(queue.length, cursor + 24);
+      const fragment = document.createDocumentFragment();
       const fresh: HTMLElement[] = [];
       for (; cursor < end; cursor += 1) {
-        const node = this.posterNode(tracks[cursor]!, startIndex + cursor, queue);
+        const track = queue[cursor]!;
+        let node: HTMLElement;
+        try {
+          node = this.posterNode(track, cursor, queue, current);
+        } catch (error) {
+          // 封面或来源数据异常时仍保留位置和播放入口，不丢掉同批的其他歌曲。
+          console.warn('[wall] poster failed', cursor, error);
+          const index = cursor;
+          node = h('button', { class: 'poster', type: 'button', text: track?.title || `第 ${index + 1} 首` });
+          if (track) node.addEventListener('click', () => this.playWithPreviewHandoff(queue, index));
+        }
         // 逐张错帧：这里只写序号，布局切换（.wall.is-swap）那条过渡还靠它。
         node.style.setProperty('--poster-i', String(cursor % 24 + Math.floor(cursor / 24) * 5));
-        grid.append(node);
+        fragment.append(node);
         if (cursor >= animateFrom) fresh.push(node);
       }
+      grid.append(fragment);
       // 逐张入场交给统一引擎：每帧这一批自己挑款、自己随机时间落地，几百张也是一条一条下来。
       // 不能用 enterMotion（WAAPI 元素动画）：它的优先级高于 CSS 动画，会把 .is-block-in 整片盖掉，
       // 表现就是「又变回同款整片上浮」——这正是「我喜欢 / 最近播放」看起来没换效果的原因。
       const motion = this.wallMotion();
       if (fresh.length > 0 && motion.isVisible()) motion.playOn(fresh);
-      if (cursor < tracks.length) requestAnimationFrame(step);
+      if (cursor < queue.length) requestAnimationFrame(step);
+      else this.pendingPosters.delete(grid);
     };
     step();
   }
@@ -5068,10 +5099,7 @@ export class App {
     this.wall.tracks.push(...next);
     const list = this.wallHost.querySelector<HTMLElement>('.track-list');
     const end = this.wallHost.querySelector<HTMLElement>('.search-end');
-    if (list) {
-      const fragment = this.buildSearchList(next);
-      while (fragment.firstChild) list.append(fragment.firstChild);
-    }
+    if (list) this.appendTrackRows(list, this.wall.tracks);
     const shown = this.wall.tracks.length;
     this.wall.subtitle = shown < this.searchPool.length
       ? this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `已显示 ${shown}/${this.searchPool.length} 首`)
@@ -5095,46 +5123,40 @@ export class App {
       return;
     }
     const pager = this.wallPager;
-    if (!pager || !pager.hasMore || this.wallLoadingMore) return;
+    if (!pager?.entries.length || this.wallLoadingMore === pager) return;
     const host = this.wallHost;
     if (host.scrollTop + host.clientHeight < host.scrollHeight - 700) return;
     void this.loadMoreWall();
   }
 
-  /** 用首页概览里各平台的「我喜欢的音乐」歌单 id 建分页器。 */
-  private async primeLikedPager(sources: OnlineSource[], offset: number): Promise<void> {
-    try {
-      const overview = await fetchLibraryOverview();
-      const entries: WallPagerEntry[] = [];
-      for (const source of sources) {
-        const state = overview.sources.find((item) => item.source === source);
-        if (state?.liked) entries.push({ source, id: state.liked.id, special: 'liked' });
-      }
-      this.wallPager = entries.length > 0 ? { entries, offset, pageSize: 200, hasMore: offset >= 200 } : null;
-    } catch (err) {
-      console.warn('[app] prime liked pager failed', err);
-      this.wallPager = null;
+  /** 每个平台用自己的首屏长度续页，合并后的总数还可能包含本地收藏。 */
+  private primeLikedPager(sources: OnlineSource[]): void {
+    const entries: WallPagerEntry[] = [];
+    for (const source of sources) {
+      const page = this.likedCache.get(source);
+      if (page?.hasMore) entries.push({ source, id: page.id, special: 'liked', offset: page.tracks.length });
     }
+    this.wallPager = entries.length ? { entries, pageSize: 200 } : null;
   }
 
   private async loadMoreWall(): Promise<void> {
     const pager = this.wallPager;
-    if (!pager || !pager.hasMore || this.wallLoadingMore) return;
+    if (!pager?.entries.length || this.wallLoadingMore === pager) return;
     const entries = pager.entries.filter((entry) => entry.id.length > 0);
     if (entries.length === 0) return;
-    this.wallLoadingMore = true;
+    this.wallLoadingMore = pager;
     try {
-      const offset = pager.offset;
       const pages = await Promise.all(
         entries.map(async (entry) => {
           try {
-            return await fetchPlaylist(entry.source, entry.id, offset, pager.pageSize, entry.special === 'liked' ? 'liked' : undefined);
+            return await fetchPlaylist(entry.source, entry.id, entry.offset, pager.pageSize, entry.special === 'liked' ? 'liked' : undefined);
           } catch (err) {
             console.warn('[app] load more failed', entry.source, err);
             return null;
           }
         }),
       );
+      if (this.wallPager !== pager) return;
       const known = new Set(this.wall.tracks.map((item) => `${item.source}:${item.id}`));
       const fresh: OnlineTrack[] = [];
       const push = (track: OnlineTrack | undefined): void => {
@@ -5152,8 +5174,12 @@ export class App {
           for (const page of pages) push(page?.tracks[index]);
         }
       }
-      pager.offset = offset + pager.pageSize;
-      pager.hasMore = pages.some((page) => (page?.hasMore ?? false) || (page?.tracks.length ?? 0) >= pager.pageSize);
+      pager.entries = entries.filter((entry, index) => {
+        const page = pages[index];
+        if (!page) return true; // 失败的平台保留原位置，下次滚动重试。
+        entry.offset += page.tracks.length;
+        return page.tracks.length > 0 && (page.hasMore || entry.offset < page.count);
+      });
       if (fresh.length === 0) return;
       this.wall.tracks.push(...fresh);
       if (this.wallDaily) {
@@ -5163,8 +5189,10 @@ export class App {
         if (count) count.textContent = this.wall.tracks.length + ' TRACKS';
       }
       else if (this.wallLayout === 'list') {
-        this.wallHost.querySelector('.track-list')?.remove();
-        this.wallHost.append(this.buildSearchList(this.wall.tracks));
+        const list = this.wallHost.querySelector<HTMLElement>('.track-list');
+        if (list) this.appendTrackRows(list, this.wall.tracks);
+        else this.wallHost.append(this.buildSearchList(this.wall.tracks));
+        if (this.wall.kind !== 'liked') void this.prefetchSearchLiked(fresh);
       } else {
         const grid = this.wallHost.querySelector('.wall-grid');
         if (grid) this.appendPosters(grid as HTMLElement, fresh, this.wall.tracks.length - fresh.length, this.wall.tracks);
@@ -5176,7 +5204,7 @@ export class App {
         sub.textContent = /\d+\s*首/.test(text) ? text.replace(/\d+\s*首/, `${count} 首`) : `${text} · ${count} 首`;
       }
     } finally {
-      this.wallLoadingMore = false;
+      if (this.wallLoadingMore === pager) this.wallLoadingMore = null;
     }
   }
 
@@ -5272,13 +5300,15 @@ export class App {
 
   private async fetchLikedTracks(source: OnlineSource): Promise<OnlineTrack[] | null> {
     const cached = this.likedCache.get(source);
-    if (cached && cached.length > 0) return cached;
+    if (cached?.tracks.length) return cached.tracks;
     try {
       const overview = await fetchLibraryOverview();
       const state = overview.sources.find((item) => item.source === source);
       if (!state?.loggedIn || !state.liked) return null;
       const detail = await fetchPlaylist(source, state.liked.id, 0, 200, 'liked');
-      this.likedCache.set(source, detail.tracks);
+      this.likedCache.set(source, {
+        tracks: detail.tracks, id: state.liked.id, hasMore: detail.hasMore || detail.count > detail.tracks.length,
+      });
       return detail.tracks;
     } catch (err) {
       console.warn('[app] fetch liked failed', source, err);
@@ -5331,19 +5361,19 @@ export class App {
       subtitle: `${label} · 融合 · ${merged.length} 首`,
       tracks: merged,
     };
-    await this.primeLikedPager(available.map((item) => item.source), merged.length);
+    this.primeLikedPager(available.map((item) => item.source));
     this.renderWall();
   }
 
   private async loadLiked(source: OnlineSource): Promise<void> {
     const cached = this.likedCache.get(source);
-    if (cached && cached.length > 0) {
-      void this.primeLikedPager([source], cached.length);
+    if (cached?.tracks.length) {
+      this.primeLikedPager([source]);
       this.wall = {
         kind: 'liked',
         title: '我喜欢的音乐',
-        subtitle: `${SOURCE_LABEL[source]} · ${cached.length} 首`,
-        tracks: cached,
+        subtitle: `${SOURCE_LABEL[source]} · ${cached.tracks.length} 首`,
+        tracks: cached.tracks.slice(),
       };
       this.renderWall();
       return;
@@ -5362,13 +5392,15 @@ export class App {
         return;
       }
       const detail = await fetchPlaylist(source, state.liked.id, 0, 200, 'liked');
-      this.likedCache.set(source, detail.tracks);
-      this.wallPager = { entries: [{ source, id: state.liked.id, special: 'liked' }], offset: detail.tracks.length, pageSize: 200, hasMore: detail.hasMore };
+      this.likedCache.set(source, {
+        tracks: detail.tracks, id: state.liked.id, hasMore: detail.hasMore || detail.count > detail.tracks.length,
+      });
+      this.primeLikedPager([source]);
       this.wall = {
         kind: 'liked',
         title: '我喜欢的音乐',
         subtitle: `${SOURCE_LABEL[source]} · ${detail.tracks.length} 首`,
-        tracks: detail.tracks,
+        tracks: detail.tracks.slice(),
       };
       this.renderWall();
     } catch (err) {
@@ -5897,7 +5929,8 @@ export class App {
     const special = item.special === 'liked' ? 'liked' : undefined;
     try {
       const detail = await fetchPlaylist(item.source, item.id, 0, 200, special);
-      this.wallPager = { entries: [{ source: item.source as OnlineSource, id: item.id, special: special ?? null }], offset: detail.tracks.length, pageSize: 200, hasMore: detail.hasMore };
+      this.wallPager = { entries: [{ source: item.source as OnlineSource, id: item.id, special: special ?? null, offset: detail.tracks.length }], pageSize: 200 };
+      if (!detail.hasMore && detail.count <= detail.tracks.length) this.wallPager = null;
       this.wall = {
         ...this.wall,
         title: detail.title || item.title,
@@ -5918,7 +5951,7 @@ export class App {
     options?: { badge?: boolean; onPlay?: () => void },
   ): HTMLDivElement {
     registerPreviewTrack(track);
-    const coverImg = h('img', { src: onlineArtwork(track, 120), loading: 'lazy' });
+    const coverImg = h('img', { src: onlineArtwork(track, 120), loading: 'lazy', decoding: 'async' });
     // D-46：列表可能一次挂几百行，只有滚到视口附近才联网补图。
     if (!track.cover) observePosterCover(coverImg, track);
     const row = h(
@@ -6588,7 +6621,6 @@ export class App {
       tracks: shown,
     };
     this.renderWall(true);
-    void this.prefetchSearchLiked(shown);
     if (merged.length === 0) toast('没有找到相关歌曲');
   }
 
@@ -6669,130 +6701,144 @@ export class App {
       list.append(h('div', { class: 'wall-empty', text: '没有找到相关歌曲' }));
       return list;
     }
-    const current = playerState().track;
-    tracks.forEach((track, index) => {
-      const key = `${track.source}:${track.id}`;
-      const isLocalTrack = track.source === 'local';
-      // 本地收藏独立存在 localStorage；在线收藏看 searchLiked 缓存。
-      const liked = isLocalTrack
-        ? isLocalLiked(track)
-        : this.wall.kind === 'liked'
-          ? this.searchLiked.get(key) !== false
-          : this.searchLiked.get(key) === true;
-      const isCurrent = !!current && current.id === track.id && current.source === track.source;
-      const likeBtn = h('button', {
-        class: `track-like${liked ? ' is-liked' : ''}`,
-        title: liked ? '取消收藏' : '收藏到「我喜欢的音乐」',
-        'data-track-key': key,
-      });
-      likeBtn.append(icon(liked ? 'heartFill' : 'heart', 17));
-      if (isLocalTrack) {
-        likeBtn.title = liked ? '取消本地收藏' : '收藏到本地「我喜欢的音乐」';
-        likeBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          const now = toggleLocalLike(track);
-          likeBtn.classList.toggle('is-liked', now);
-          likeBtn.title = now ? '取消本地收藏' : '收藏到本地「我喜欢的音乐」';
-          likeBtn.replaceChildren(icon(now ? 'heartFill' : 'heart', 17));
-          toast(now ? '已收藏到本地「我喜欢的音乐」' : '已取消本地收藏');
+    // 保留统一入场引擎会用到的全部目标，超出的行和后续分页分帧追加。
+    this.appendTrackRows(list, tracks, MAX_TARGETS);
+    return list;
+  }
+
+  private appendTrackRows(list: HTMLElement, tracks: OnlineTrack[], firstBatch = 32): void {
+    // 点击始终按完整队列的绝对下标播放。分页到达时沿用同一条追加任务，避免交错。
+    if (this.pendingLists.has(list)) return;
+    let cursor = list.childElementCount;
+    const append = (limit: number): void => {
+      const end = Math.min(tracks.length, cursor + limit);
+      const state = playerState();
+      const fragment = document.createDocumentFragment();
+      for (; cursor < end; cursor++) {
+        fragment.append(this.buildTrackRow(tracks, cursor, state));
+      }
+      list.append(fragment);
+      if (cursor < tracks.length) {
+        this.pendingLists.add(list);
+        requestAnimationFrame(() => {
+          if (list.isConnected) append(32);
+          else this.pendingLists.delete(list);
         });
       } else {
-        likeBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          void this.toggleSearchLiked(track, likeBtn);
-        });
+        this.pendingLists.delete(list);
       }
-      const downloadBtn = h('button', {
-        class: `track-download${track.source === 'local' ? ' is-disabled' : ''}`,
-        type: 'button',
-        title: track.source === 'local' ? '本地歌曲无需下载' : '下载到本地',
-        'data-track-key': key,
-      });
-      downloadBtn.append(icon('download', 17));
-      if (track.source === 'local') {
-        downloadBtn.disabled = true;
-      } else {
-        downloadBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          // 音质选择在 beginDownload 里弹；选完才入队、才开始转圈。
-          this.beginDownload(track, downloadBtn);
-        });
-      }
-      const infoBtn = h('button', {
-        class: 'track-info',
-        type: 'button',
-        title: '歌曲信息',
-        'data-track-key': key,
-      });
-      infoBtn.append(icon('info', 17));
-      infoBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        this.openTrackInfo(track, row);
-      });
+    };
+    append(firstBatch);
+  }
 
-      // 本地曲库行：把「下载 / 收藏」两个无意义按钮换成「收藏 / 更多（标签·歌单·定位·删除）」。
-      const localRow = this.wall.kind === 'local' || isLocalTrack;
-      const moreBtn = h('button', {
-        class: 'track-more',
-        type: 'button',
-        title: '更多操作',
-        'data-track-key': key,
-      });
-      moreBtn.append(icon('more', 17));
-      moreBtn.addEventListener('click', (event) => {
+  private buildTrackRow(tracks: OnlineTrack[], index: number, state: PlayerState): HTMLDivElement {
+    const current = state.track;
+    const track = tracks[index]!;
+    const key = `${track.source}:${track.id}`;
+    const isLocalTrack = track.source === 'local';
+    const isCurrent = !!current && current.id === track.id && current.source === track.source;
+    if (isCurrent && !isLocalTrack) this.searchLiked.set(key, state.liked);
+    // 本地收藏独立存在 localStorage；在线收藏看 searchLiked 缓存。
+    const liked = isLocalTrack
+      ? isLocalLiked(track)
+      : this.wall.kind === 'liked'
+        ? this.searchLiked.get(key) !== false
+        : this.searchLiked.get(key) === true;
+    const likeBtn = h('button', {
+      class: `track-like${liked ? ' is-liked' : ''}`,
+      title: liked ? '取消收藏' : '收藏到「我喜欢的音乐」',
+      'data-track-key': key,
+    });
+    likeBtn.append(icon(liked ? 'heartFill' : 'heart', 17));
+    if (isLocalTrack) {
+      likeBtn.title = liked ? '取消本地收藏' : '收藏到本地「我喜欢的音乐」';
+      likeBtn.addEventListener('click', (event) => {
         event.stopPropagation();
-        this.openLocalTrackActions(track);
+        const now = toggleLocalLike(track);
+        likeBtn.classList.toggle('is-liked', now);
+        likeBtn.title = now ? '取消本地收藏' : '收藏到本地「我喜欢的音乐」';
+        likeBtn.replaceChildren(icon(now ? 'heartFill' : 'heart', 17));
+        toast(now ? '已收藏到本地「我喜欢的音乐」' : '已取消本地收藏');
       });
-      // 封面：与海报网格同一套补图逻辑——没有内嵌封面时先去线上找一张，
-      // 找到后再回填，避免横条视图停在程序化渐变占位图上（网格会补、横条不补的 bug）。
-      const coverImg = h('img', { src: onlineArtwork(track, 120), loading: 'lazy' });
-      // D-46：曲库/下载混合列表同样按可见行补图，避免扫描完整目录后一次性请求全部封面。
-      if (!track.cover) observePosterCover(coverImg, track);
+    } else {
+      likeBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void this.toggleSearchLiked(track, likeBtn);
+      });
+    }
+    const localRow = this.wall.kind === 'local' || isLocalTrack;
+    const action = h('button', {
+      class: localRow ? 'track-more' : 'track-download',
+      type: 'button',
+      title: localRow ? '更多操作' : '下载到本地',
+      'data-track-key': key,
+    });
+    action.append(icon(localRow ? 'more' : 'download', 17));
+    action.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (localRow) this.openLocalTrackActions(track);
+      else this.beginDownload(track, action);
+    });
+    const infoBtn = h('button', {
+      class: 'track-info',
+      type: 'button',
+      title: '歌曲信息',
+      'data-track-key': key,
+    });
+    infoBtn.append(icon('info', 17));
+    infoBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openTrackInfo(track, row);
+    });
 
-      const row = h(
+    // 封面：与海报网格同一套补图逻辑——没有内嵌封面时先去线上找一张，
+    // 找到后再回填，避免横条视图停在程序化渐变占位图上（网格会补、横条不补的 bug）。
+    const coverImg = h('img', { src: onlineArtwork(track, 120), loading: 'lazy', decoding: 'async' });
+    // D-46：曲库/下载混合列表同样按可见行补图，避免扫描完整目录后一次性请求全部封面。
+    if (!track.cover) observePosterCover(coverImg, track);
+
+    const row = h(
+      'div',
+      {
+        class: `track-row${isCurrent ? ' is-current' : ''}`,
+        title: `${track.title} — ${track.artist}`,
+        'data-track-key': key,
+      },
+      h('div', { class: 'track-index', text: String(index + 1).padStart(2, '0') }),
+      h('div', { class: 'track-cover' }, coverImg),
+      h(
         'div',
-        {
-          class: `track-row${isCurrent ? ' is-current' : ''}`,
-          title: `${track.title} — ${track.artist}`,
-          'data-track-key': key,
-        },
-        h('div', { class: 'track-index', text: String(index + 1).padStart(2, '0') }),
-        h('div', { class: 'track-cover' }, coverImg),
+        { class: 'track-body' },
         h(
           'div',
-          { class: 'track-body' },
-          h(
-            'div',
-            { class: 'track-title-line' },
-            h('span', { class: 'track-title', text: track.title }),
-            track.vip === true ? h('span', { class: 'track-vip', text: 'VIP' }) : null,
-            track.vip !== true && track.playable === false
-              ? h('span', { class: 'track-vip is-muted', text: '暂不可播' })
-              : null,
-          ),
-          h('div', { class: 'track-artist', text: track.artist || '未知歌手' }),
+          { class: 'track-title-line' },
+          h('span', { class: 'track-title', text: track.title }),
+          track.vip === true ? h('span', { class: 'track-vip', text: 'VIP' }) : null,
+          track.vip !== true && track.playable === false
+            ? h('span', { class: 'track-vip is-muted', text: '暂不可播' })
+            : null,
         ),
-        this.sourceTag(track.source),
-        h('div', { class: 'track-dur', text: track.durationMs > 0 ? fmtTime(track.durationMs) : '--:--' }),
-        infoBtn,
-        localRow ? likeBtn : downloadBtn,
-        localRow ? moreBtn : likeBtn,
-      );
-      row.addEventListener('click', () => this.playWithPreviewHandoff(tracks, index));
-      if (localRow) {
-        const artistEl = row.querySelector<HTMLElement>('.track-artist');
-        if (artistEl) {
-          artistEl.classList.add('is-linkable');
-          artistEl.title = `查看 ${track.artist || '未知歌手'} 的本地歌曲`;
-          artistEl.addEventListener('click', (event) => {
-            event.stopPropagation();
-            this.openLocalArtist(track.artist || '未知歌手');
-          });
-        }
+        h('div', { class: 'track-artist', text: track.artist || '未知歌手' }),
+      ),
+      this.sourceTag(track.source),
+      h('div', { class: 'track-dur', text: track.durationMs > 0 ? fmtTime(track.durationMs) : '--:--' }),
+      infoBtn,
+      localRow ? likeBtn : action,
+      localRow ? action : likeBtn,
+    );
+    row.addEventListener('click', () => this.playWithPreviewHandoff(tracks, index));
+    if (localRow) {
+      const artistEl = row.querySelector<HTMLElement>('.track-artist');
+      if (artistEl) {
+        artistEl.classList.add('is-linkable');
+        artistEl.title = `查看 ${track.artist || '未知歌手'} 的本地歌曲`;
+        artistEl.addEventListener('click', (event) => {
+          event.stopPropagation();
+          this.openLocalArtist(track.artist || '未知歌手');
+        });
       }
-      list.append(row);
-    });
-    return list;
+    }
+    return row;
   }
 
   /** 把一首/多首本地曲目移到回收站（带二次确认）。 */
@@ -7112,6 +7158,7 @@ export class App {
   private applyLikeVisual(track: OnlineTrack, liked: boolean, button: HTMLButtonElement): void {
     const key = `${track.source}:${track.id}`;
     this.searchLiked.set(key, liked);
+    if (button.classList.contains('is-liked') === liked) return;
     button.classList.toggle('is-liked', liked);
     button.title = liked ? '取消收藏' : '收藏到「我喜欢的音乐」';
     button.textContent = '';
@@ -7122,10 +7169,12 @@ export class App {
   private syncSearchLiked(): void {
     this.wallHost.querySelectorAll<HTMLButtonElement>('.track-like').forEach((button) => {
       const key = button.dataset.trackKey ?? '';
+      if (key.startsWith('local:')) return;
       const liked =
         this.wall.kind === 'liked'
           ? this.searchLiked.get(key) !== false
           : this.searchLiked.get(key) === true;
+      if (button.classList.contains('is-liked') === liked) return;
       button.classList.toggle('is-liked', liked);
       button.title = liked ? '取消收藏' : '收藏到「我喜欢的音乐」';
       button.textContent = '';
@@ -8609,17 +8658,23 @@ export class App {
         });
       }
 
-      // 桌面胶囊（顶部 Acrylic 音乐 / 音频 OSD）
-      section(
-        '桌面胶囊',
+      // 桌面胶囊（顶部 Acrylic 音乐 / 音频 OSD，也称灵动岛）
+      // 总开关做成和上面系统选项一样的行内切换；其余子项由 syncConditionalFields 在关闭时整行禁用。
+      general.append(
         toggleField(
-          '启用桌面胶囊',
-          '歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示；关闭后同时恢复 Windows 原生音量键反馈',
+          '桌面胶囊（灵动岛）',
+          '歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示桌面胶囊；关闭后立即收起并不再弹出，同时恢复 Windows 原生音量键反馈',
           settings.osd.enabled,
           (value) => {
             patchSettings({ osd: { enabled: value } });
             toast(value ? '已开启桌面胶囊' : '已关闭桌面胶囊');
           },
+        ),
+        toggleField(
+          '在截图和录屏中显示',
+          '默认不出现在截图、录屏与直播画面中。开启后会撤掉窗口的捕获屏蔽，改用常驻玻璃底色（不再实时取景桌面）；关闭后恢复磨砂取景与截图隐藏',
+          settings.osd.showInScreenshots,
+          (value) => patchSettings({ osd: { showInScreenshots: value } }),
         ),
         toggleField(
           '悬停展开播放控制',
@@ -8662,7 +8717,7 @@ export class App {
         ),
         h('div', {
           class: 'field-hint',
-          text: '悬停或操作播放控制时会自动延长停留。磨砂取景不可用时自动退回暖色玻璃，不会让弹窗消失或卡住。',
+          text: '悬停或操作播放控制时会自动延长停留。磨砂取景不可用时自动退回当前主题的玻璃底色，不会让弹窗消失或卡住。',
         }),
       );
 
@@ -8851,6 +8906,12 @@ export class App {
             control.root,
           );
         })(),
+        toggleField(
+          '原生音频输出',
+          '开启后由 Zilux2.exe 直接输出声音，OBS、录音等采集软件即可在应用程序列表里选择「Zilux2」；关闭时仍走 WebView2 默认输出。音量、均衡器、淡入淡出与歌词舞台效果保持一致。',
+          settings.playback.appOutputNative,
+          (value) => patchSettings({ playback: { appOutputNative: value } }),
+        ),
         (() => {
           const rows = createShortcutRows(['appOutput']);
           this.sheetScope?.add(() => rows.destroy());
@@ -9554,6 +9615,13 @@ export class App {
         for (const label of ['暂停淡出时长', '开始播放淡入时长', '渐变曲线', '人声保留淡出']) {
           const field = fieldByLabel(sound, label);
           if (field) setControlDisabled(field, !state.playback.fadeEnabled);
+        }
+        for (const label of [
+          '在截图和录屏中显示', '悬停展开播放控制', '显示当前歌词', '显示真实音频频谱',
+          '接管系统音量键', '全屏时自动避让', '自动收起前停留',
+        ]) {
+          const field = fieldByLabel(general, label);
+          if (field) setControlDisabled(field, !state.osd.enabled);
         }
         const vocalTail = fieldByLabel(sound, '人声尾音');
         if (vocalTail) setControlDisabled(vocalTail, !state.playback.fadeEnabled || !state.playback.fadeVocal);
@@ -13810,6 +13878,13 @@ export class App {
       patchSettings({ general: { mediaSession: next } });
     });
     this.quickSwitchRefreshers.push(() => quickMediaSessionSwitch.setValue(getSettings().general.mediaSession));
+    const quickNativeAudioSwitch = this.pillSwitch(getSettings().playback.appOutputNative, (next) => {
+      patchSettings({ playback: { appOutputNative: next } });
+      toast(next ? '已开启原生音频输出：采集软件可选择 Zilux2' : '已关闭原生音频输出');
+    });
+    this.quickSwitchRefreshers.push(() =>
+      quickNativeAudioSwitch.setValue(getSettings().playback.appOutputNative),
+    );
 
     // 主设置里常用的分段控件：统一用快捷设置的白色滑块分段。
     const quickSeg = <T extends string>(
@@ -13951,6 +14026,7 @@ export class App {
         { class: 'quick-grid' },
         cell('音量', false, volumeStepper.root),
         cell('扬声器输出', true, createAppOutputControl().root),
+        cell('原生音频输出', false, quickNativeAudioSwitch.root),
         cell('播放模式', false, this.quickModeBtn),
         cell('音质', true, qualitySeg),
         cell(
@@ -14010,6 +14086,7 @@ export class App {
     const groupOfTitle = new Map<string, 'play' | 'sound' | 'preview' | 'transition'>([
       ['音量', 'play'],
       ['扬声器输出', 'play'],
+      ['原生音频输出', 'play'],
       ['播放模式', 'play'],
       ['播放速度', 'play'],
       ['自动播放', 'play'],
@@ -15757,12 +15834,22 @@ export class App {
       this.pbDur.textContent = durText;
     }
     this.paintMiniMeta(state);
-    if (trackChanged || this.pbLikeBtn.classList.contains('is-liked') !== state.liked) {
+    const likedChanged = this.pbLikeBtn.classList.contains('is-liked') !== state.liked;
+    if (trackChanged || likedChanged) {
       this.pbLikeBtn.replaceChildren(icon(state.liked ? 'heartFill' : 'heart'));
     }
     this.pbLikeBtn.classList.toggle('is-liked', state.liked);
     this.paintModeBtn(state.mode);
     this.syncQuickBody();
+    // 新节点在创建时读播放状态，进度推送无需扫描整面墙。
+    if (trackChanged || likedChanged) this.syncWallPlayer(track, state.liked);
+    this.syncUpNext(state);
+    this.upNextToast?.update(state);
+    this.syncSeamlessHint(state);
+    this.syncUpNextTransition(state);
+  }
+
+  private syncWallPlayer(track: OnlineTrack, liked: boolean): void {
     // 墙面高亮当前曲。
     // 不能用「节点下标 → this.wall.tracks 下标」：搜索/筛选激活时渲染的是子集，
     // 下标会错位，结果是高亮和心形落到别的歌上（搜过一轮再播放最明显）。
@@ -15778,14 +15865,10 @@ export class App {
       const same = row.dataset.trackKey === currentKey;
       row.classList.toggle('is-current', same);
       if (!same) return;
-      this.searchLiked.set(currentKey, state.liked);
+      if (track.source === 'local') return;
       const button = row.querySelector<HTMLButtonElement>('.track-like');
-      if (button) this.applyLikeVisual(track, state.liked, button);
+      if (button) this.applyLikeVisual(track, liked, button);
     });
-    this.syncUpNext(state);
-    this.upNextToast?.update(state);
-    this.syncSeamlessHint(state);
-    this.syncUpNextTransition(state);
   }
 
   /** 播放状态仍由播放器定时器维护；用帧循环补足两次状态同步之间的进度。 */

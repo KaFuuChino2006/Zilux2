@@ -67,6 +67,7 @@ internal sealed class StemSeparationService : IDisposable
     private readonly object _modelHashGate = new();
     private readonly Timer? _idleTimer;
     private HtdemucsSession? _session;
+    private int _sessionDevice;
     private DateTime _sessionUsedUtc = DateTime.UtcNow;
     private int _activeComputations;
     private int _disposed;
@@ -409,11 +410,24 @@ internal sealed class StemSeparationService : IDisposable
                 temporaryAudio = null;
             }
 
-            var session = EnsureSession(modelPath);
-            var separation = await Task.Run(
-                    () => session.Separate(window.Left, window.Right, window.Frames, timeout.Token),
-                    timeout.Token)
-                .ConfigureAwait(false);
+            var device = StemModelManager.Shared.BackendDevice;
+            var separation = await Task.Run(() =>
+            {
+                var session = EnsureSession(modelPath, device);
+                try
+                {
+                    return session.Separate(window.Left, window.Right, window.Frames, timeout.Token);
+                }
+                catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException ex)
+                    when (session.Provider == "cuda" && !timeout.IsCancellationRequested)
+                {
+                    // 部分 CUDA 依赖在第一次卷积时才加载。当前窗口只回退一次，后续窗口复用 CPU 会话。
+                    HostLog.Warn($"stems.gpu inference failed, switching to CPU: {ex.Message}");
+                    var cpu = EnsureSession(modelPath, device, forceCpu: true);
+                    CudaExecutionProvider.SetLast(StemProviderSelection.Cpu("inference-failed"));
+                    return cpu.Separate(window.Left, window.Right, window.Frames, timeout.Token);
+                }
+            }, timeout.Token).ConfigureAwait(false);
 
             if (request.SixStem && !separation.HasSixStems)
             {
@@ -533,13 +547,13 @@ internal sealed class StemSeparationService : IDisposable
         }
     }
 
-    private HtdemucsSession EnsureSession(string modelPath)
+    private HtdemucsSession EnsureSession(string modelPath, int device, bool forceCpu = false)
     {
         lock (_sessionGate)
         {
             // 6s 与旧 4 轨模型混用时不能复用同一会话：输出轨数不同，缓存会被写坏。
             if (_session is not null &&
-                !string.Equals(_session.ModelPath, modelPath, StringComparison.OrdinalIgnoreCase))
+                (forceCpu || _sessionDevice != device || !string.Equals(_session.ModelPath, modelPath, StringComparison.OrdinalIgnoreCase)))
             {
                 HostLog.Info($"stems.session-switch from={Path.GetFileName(_session.ModelPath)} to={Path.GetFileName(modelPath)}");
                 _session.Dispose();
@@ -556,7 +570,8 @@ internal sealed class StemSeparationService : IDisposable
             var session = HtdemucsSession.Open(
                 modelPath,
                 HtdemucsSession.DefaultThreadCount,
-                gpuDevice: StemModelManager.Shared.BackendDevice);
+                gpuDevice: forceCpu ? -1 : device);
+            _sessionDevice = device;
             _session = session;
             _sessionUsedUtc = DateTime.UtcNow;
             HostLog.Info(

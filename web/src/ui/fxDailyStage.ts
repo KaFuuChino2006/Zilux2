@@ -86,6 +86,8 @@ const SCRAMBLE_GLYPHS = '今日推荐谱曲乐音律旋律节拍光影像梦境�
 export interface FxDailyDeps {
   registerTrack?: (track: OnlineTrack) => string;
   onTrackChange?: (key: string) => void;
+  /** 可分页歌曲墙滚到已加载内容末尾后，请求下一页。 */
+  loadMore?: () => void;
   /** 拉今日推荐的歌曲；失败/空数组都按「没有内容」处理。 */
   load: () => Promise<OnlineTrack[]>;
   /** 点卡片时交给宿主 App 走既有的播放链路。 */
@@ -340,13 +342,10 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   /* 只让前 8 张卡播入场：几百张同时 3D 会把 GPU/合成线程压死，
      表现为进推荐式待一会整机鼠标都拖不动。 */
   const CARD_ENTER_LIMIT = 8;
-  /* 一次只建 240 张卡，滚到底再追加。1600+ 张卡同时存在会让 Chromium 维护
-     上千个合成层/图片纹理，GPU 一忙整机鼠标都拖不动。 */
+  // 今日推荐仍保留 160 张上限。分页墙按滚动位置补卡，不一次把新页全塞进网格。
   const INITIAL_CARDS = 160;
-  const CARD_BATCH = 80;
-  /* 无限滚动的上限：2337 首全进 DOM，歌词逐词扫光/滚动都会卡。
-     600 首足够日常翻；超出后显示“已显示前 600 首”，不自动追加。 */
-  const MAX_CARDS = 160;
+  const CARD_BATCH = 32;
+  let nextCard = 0;
 
   /** 只给真正进入视口附近的卡片装封面；推荐式一次会建 1200+ 张卡，
    *  如果每张都直接 src，Chrome 会把 1200 张 300px 图全解码，滚一会儿就拖整机。 */
@@ -364,6 +363,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
                 // 视口内/下一屏的封面优先，远处只做后台预取，避免首屏被 100+ 张图抢带宽。
                 img.fetchPriority = entry.boundingClientRect.top < rootBottom + 240 ? 'high' : 'low';
                 img.src = src;
+                coverObserver?.unobserve(img);
               }
             }
           },
@@ -677,15 +677,17 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
 
   /** 切走 / 重新点歌时：把还在跑的 FLIP 全部按当前状态收尾。 */
   const cancelFlip = (): void => {
-    for (const card of cardNodes) {
+    const moving = cardNodes.filter(card => flipTimers.has(card));
+    if (!moving.length) return;
+    for (const card of moving) {
       const timer = flipTimers.get(card);
       if (timer) window.clearTimeout(timer);
       card.style.transition = 'none';
       card.style.transform = '';
       flipTimers.delete(card);
-      void card.offsetWidth;
-      card.style.transition = '';
     }
+    void grid.offsetWidth;
+    for (const card of moving) card.style.transition = '';
   };
 
   const playFlip = (before: Map<string, DOMRect>): void => {
@@ -709,11 +711,14 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     for (const { card, dx, dy } of animated) {
       card.style.transition = 'none';
       card.style.transform = `translate(${dx}px, ${dy}px)`;
-      void card.offsetWidth;
+    }
+    if (animated.length) void grid.offsetWidth;
+    for (const { card } of animated) {
       card.style.transition = `transform ${MOTION.base}ms ${MOTION.ease}`;
       card.style.transform = '';
       // 被打断时（切走 / 再点一首）把过渡和残留位移收回来，不留半截状态。
       const timer = window.setTimeout(() => {
+        flipTimers.delete(card);
         card.style.transition = '';
         card.style.transform = '';
       }, 460);
@@ -735,6 +740,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   const render = (options: { flipFrom?: Map<string, DOMRect> } = {}): void => {
     // 点卡片会让某一首提到左侧大封面，重排后行数变少：不能因此把滚动位置丢掉、跳回顶部。
     const keepScroll = grid.scrollTop;
+    coverObserver?.disconnect();
     grid.textContent = '';
     cardNodes.length = 0;
     grid.classList.toggle('is-empty', tracks.length === 0);
@@ -761,7 +767,10 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
         console.warn('[fx-daily] card build failed', index, err);
       }
     }
+    nextCard = renderLimit;
     grid.append(renderFrag);
+    // 喜欢和最近播放的首批数据可能超过 160 首，补齐当前页无需再等滚动事件。
+    if (deps.loadMore) scheduleAppend();
     applyHeroVisibility();
     // 没在播放时（暂停/未播）也要轮换：syncCurrent 早于数据回来时 tracks 还是空的。
     if (tracks.length > 0 && (!currentKey || idleRotating)) startRotate();
@@ -846,39 +855,41 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   };
 
   let collapseRaf = 0;
-  let appendTimer = 0;
+  let appendFrame = 0;
   const scheduleAppend = (): void => {
-    if (appendTimer) return;
-    appendTimer = window.setTimeout(() => {
-      appendTimer = 0;
-      appendMoreCards();
-    }, 300);
-  };
-
-  const appendMoreCards = (): void => {
-    if (disposed || loading || cardNodes.length >= tracks.length) return;
-    if (cardNodes.length >= MAX_CARDS) {
-      hint.textContent = `已显示前 ${MAX_CARDS} 首（共 ${tracks.length} 首）`;
-      hint.classList.remove('is-hidden');
-      return;
-    }
-    const end = Math.min(tracks.length, MAX_CARDS, cardNodes.length + CARD_BATCH);
-    const frag = document.createDocumentFragment();
-    for (let index = cardNodes.length; index < end; index += 1) {
-      try {
-        const card = buildCard(tracks[index]!, index);
-        cardNodes.push(card);
-        frag.append(card);
-      } catch (err) {
-        console.warn('[fx-daily] append card failed', index, err);
+    if (appendFrame || nextCard >= tracks.length) return;
+    appendFrame = requestAnimationFrame(() => {
+      appendFrame = 0;
+      if (disposed || loading || leaving || root.classList.contains('is-hidden') || nextCard >= tracks.length) return;
+      if (!deps.loadMore) {
+        hint.textContent = `已显示前 ${INITIAL_CARDS} 首（共 ${tracks.length} 首）`;
+        hint.classList.remove('is-hidden');
+        return;
       }
-    }
-    grid.append(frag);
+      const end = Math.min(tracks.length, nextCard + CARD_BATCH);
+      const frag = document.createDocumentFragment();
+      // 和首屏共用数据下标，单张卡创建失败也不能让后面的卡重复、错位。
+      for (; nextCard < end; nextCard++) {
+        try {
+          const card = buildCard(tracks[nextCard]!, nextCard);
+          card.classList.toggle('is-on', nextCard === heroIndex);
+          cardNodes.push(card);
+          frag.append(card);
+        } catch (err) {
+          console.warn('[fx-daily] append card failed', nextCard, err);
+        }
+      }
+      grid.append(frag);
+      scheduleAppend();
+    });
   };
 
   const onScroll = (): void => {
     if (disposed || leaving || root.classList.contains('is-hidden')) return;
-    if (grid.scrollTop + grid.clientHeight > grid.scrollHeight - 800) scheduleAppend();
+    const remaining = grid.scrollHeight - grid.scrollTop - grid.clientHeight;
+    if (nextCard < tracks.length) {
+      if (remaining < 800) scheduleAppend();
+    } else if (remaining <= 500) deps.loadMore?.();
     if (root.closest('.wall-daily-layout') || collapseRaf) return;
     /* 一帧最多算一次：scroll 事件比屏幕刷新密，没必要每个事件都写样式。 */
     collapseRaf = requestAnimationFrame(() => {
@@ -1124,6 +1135,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     word.classList.toggle('is-hidden', !daily);
     word.setAttribute('aria-hidden', daily ? 'false' : 'true');
     root.classList.toggle('is-hidden', !daily);
+    if (daily && deps.loadMore) scheduleAppend();
     root.setAttribute('aria-hidden', daily ? 'false' : 'true');
     if (!daily) {
       stop();
@@ -1234,30 +1246,19 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
 
   // 大封面要一直跟着「真正在播的那首」：以前只有进页那一刻同步，
   // 播到下一首时封面歌词还停在上一次进页的歌上（歌名条已经换了、歌词没换）。
-  const offPlayer = onPlayer(() => {
+  const offPlayer = onPlayer((state) => {
     if (disposed) return;
-    heroCard.classList.toggle('is-lyric-playing', playerState().playing);
-    syncCurrent(playerState().track, !playerState().playing);
+    heroCard.classList.toggle('is-lyric-playing', state.playing);
+    syncCurrent(state.track, !state.playing);
   });
 
   const appendTracks = (next: OnlineTrack[]): void => {
     if (disposed || next.length === 0) return;
-    const start = tracks.length;
     tracks.push(...next);
-    const frag = document.createDocumentFragment();
-    for (let index = start; index < tracks.length; index += 1) {
-      try {
-        const card = buildCard(tracks[index]!, index);
-        cardNodes.push(card);
-        frag.append(card);
-      } catch (err) {
-        console.warn('[fx-daily] append card failed', index, err);
-      }
-    }
-    grid.append(frag);
+    syncedList = undefined;
+    scheduleAppend();
     hint.classList.add('is-hidden');
     grid.classList.remove('is-empty');
-    applyHeroVisibility();
   };
 
   return {
@@ -1286,8 +1287,10 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
       window.removeEventListener('resize', onResize);
       grid.removeEventListener('scroll', onScroll);
       disposed = true;
-      if (appendTimer) window.clearTimeout(appendTimer);
       offPlayer();
+      if (appendFrame) window.cancelAnimationFrame(appendFrame);
+      if (collapseRaf) window.cancelAnimationFrame(collapseRaf);
+      coverObserver?.disconnect();
       stop();
       stopRotate();
       coverLyrics.dispose();

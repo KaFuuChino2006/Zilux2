@@ -55,6 +55,8 @@ export function lumiereMode(): LumiereMode {
     // 「时之狭间」已从当前版本下线，旧存档回落到纯字。
     // 「维度裂变」「万象」「文字 PV」已删除，旧存档回落到关闭。
     else if (raw === 'zhaixing') mode = raw;
+    // 「月相」已从当前版本移除，旧存档回落到关闭。
+    else if (raw === 'moon') mode = 'off';
     else if (raw === 'dimension' || raw === 'wanxiang' || raw === 'typepv' || raw === 'textbeta') mode = 'off';
     else if (raw === 'shijian') mode = 'text';
     // 声压 / 长镜流诗已从当前版本移除，旧存档统一回落到关闭。

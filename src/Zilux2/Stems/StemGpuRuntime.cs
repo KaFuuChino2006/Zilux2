@@ -25,6 +25,7 @@ internal static class StemGpuRuntime
 {
     internal const string Idle = "idle";
     internal const string Downloading = "downloading";
+    internal const string Installing = "installing";
     internal const string Ready = "ready";
     internal const string Failed = "failed";
 
@@ -42,6 +43,21 @@ internal static class StemGpuRuntime
     private static string _message = string.Empty;
     private static CancellationTokenSource? _cancel;
     private static bool _resolverInstalled;
+    private static bool _nativeBound;
+    private static IntPtr _nativeHandle;
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(90);
+    // 与 gpu-runtime-1.31.1 同步，镜像也必须提供相同的发布包。
+    private const string BundleHash = "950B08E2949B8F76290B7F63F8D63EEE8A0AD66F157DD16A0BA7C5FB9E23BD69";
+    private static readonly (string Path, long Size)[] BundleFiles =
+    {
+        ("onnxruntime.dll", 17719608),
+        ("onnxruntime_providers_shared.dll", 21816),
+        ("onnxruntime_providers_cuda.dll", 196835128),
+        ("cuda13/cudart64_13.dll", 470640),
+        ("cuda13/cublas64_13.dll", 51561584),
+        ("cuda13/cublasLt64_13.dll", 480401520),
+        ("cuda13/cufft64_12.dll", 284331040),
+    };
 
     /// <summary>组件目录：%LOCALAPPDATA%\Zilux2\stems\gpu。</summary>
     internal static string Directory => Path.Combine(HostFolders.Root, "stems", "gpu");
@@ -51,84 +67,58 @@ internal static class StemGpuRuntime
     /// <summary>组件包里的 CUDA 运行库目录（新版包按 CUDA 12/13 分开放）。</summary>
     internal static string CudaDirectory => Path.Combine(Directory, "cuda");
 
-    /// <summary>
-    /// GPU 版 onnxruntime 是否可用：自动补齐目录里有，或者安装包自带（-WithCuda 打的那种，
-    /// provider 与 cuda13 运行库都在 exe 同目录）。
-    /// </summary>
-    internal static bool Available =>
-        File.Exists(NativeLibraryPath)
-        || (File.Exists(Path.Combine(AppContext.BaseDirectory, "onnxruntime_providers_cuda.dll"))
-            && System.IO.Directory.Exists(Path.Combine(AppContext.BaseDirectory, "cuda")));
-
-    /// <summary>组件是否已经装好（GPU 版 dll 在补齐目录，或安装包自带 provider）。</summary>
-    internal static bool Installed => Available;
-
-    internal static string State
+    private static bool CompleteBundle(string root) => BundleFiles.All(entry =>
     {
-        get
-        {
-            lock (Gate)
-            {
-                if (_state == Downloading)
-                {
-                    return Downloading;
-                }
+        var file = new FileInfo(Path.Combine(root, entry.Path));
+        return file.Exists && file.Length == entry.Size;
+    });
 
-                if (Installed)
-                {
-                    return Ready;
-                }
+    internal static bool Installed => CompleteBundle(Directory) ||
+        (File.Exists(Path.Combine(AppContext.BaseDirectory, "onnxruntime_providers_cuda.dll")) &&
+         System.IO.Directory.Exists(Path.Combine(AppContext.BaseDirectory, "cuda")));
 
-                return _state == Failed ? Failed : Idle;
-            }
-        }
-    }
-
-    internal static (string State, long ProgressBytes, long TotalBytes, string Message, string Url) Snapshot()
+    internal static (string State, long ProgressBytes, long TotalBytes, string Message, string Url, bool Installed) Snapshot()
     {
-        var state = State;
         lock (Gate)
         {
-            return (state, _progressBytes, _totalBytes, _message, PrimaryUrl());
+            var busy = _state is Downloading or Installing;
+            var installed = !busy && Installed;
+            var state = busy ? _state : installed ? Ready : _state == Failed ? Failed : Idle;
+            var message = installed && RequiresRestart ? "组件已安装，请完全退出并重新打开 Zilux2 以启用 GPU。" : _message;
+            return (state, _progressBytes, _totalBytes, message, PrimaryUrl(), installed);
         }
     }
 
-    /// <summary>把 onnxruntime 的加载路径指到组件目录（没有组件时保持默认，静默跳过）。</summary>
+    // P/Invoke 位于 ORT 托管程序集。必须在首个 SessionOptions（包括音频分析）之前绑定，
+    // 且同一进程内所有 ORT 调用使用同一个原生库，不能混用 CPU/GPU 的句柄。
     internal static void InstallResolver()
     {
         lock (Gate)
         {
-            if (_resolverInstalled || !File.Exists(NativeLibraryPath))
-            {
-                return;
-            }
-
+            if (_resolverInstalled) return;
+            NativeLibrary.SetDllImportResolver(typeof(Microsoft.ML.OnnxRuntime.InferenceSession).Assembly,
+                (name, _, _) =>
+                {
+                    if (!string.Equals(name, "onnxruntime", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero;
+                    lock (Gate)
+                    {
+                        if (_nativeBound) return _nativeHandle;
+                        if (CompleteBundle(Directory) && _state != Installing &&
+                            !NativeLibrary.TryLoad(NativeLibraryPath, out _nativeHandle))
+                        {
+                            HostLog.Warn("stems.gpu GPU runtime load failed, using bundled runtime");
+                        }
+                        _nativeBound = true;
+                        return _nativeHandle;
+                    }
+                });
             _resolverInstalled = true;
         }
+    }
 
-        try
-        {
-            NativeLibrary.SetDllImportResolver(typeof(StemGpuRuntime).Assembly, (name, assembly, path) =>
-            {
-                if (!string.Equals(name, "onnxruntime", StringComparison.OrdinalIgnoreCase))
-                {
-                    return IntPtr.Zero;
-                }
-
-                var candidate = NativeLibraryPath;
-                if (!File.Exists(candidate))
-                {
-                    return IntPtr.Zero;
-                }
-
-                return NativeLibrary.Load(candidate);
-            });
-        }
-        catch (InvalidOperationException exception)
-        {
-            // 解析器只能注册一次；已经有别的注册就先按默认加载。
-            HostLog.Warn($"stems.gpu resolver skipped: {exception.Message}");
-        }
+    internal static bool RequiresRestart
+    {
+        get { lock (Gate) return _nativeBound && _nativeHandle == IntPtr.Zero && CompleteBundle(Directory); }
     }
 
     /// <summary>开始下载组件包（已在下载就复用）。返回是否真的启动了一次。</summary>
@@ -148,6 +138,12 @@ internal static class StemGpuRuntime
                 return false;
             }
 
+            if (Environment.GetEnvironmentVariable("ZILUX2_STEMS_NO_DOWNLOAD") == "1")
+            {
+                _state = Failed;
+                _message = "已禁用组件下载";
+                return false;
+            }
             _cancel = new CancellationTokenSource();
             _state = Downloading;
             _progressBytes = 0;
@@ -169,118 +165,122 @@ internal static class StemGpuRuntime
 
     private static async Task RunAsync()
     {
-        CancellationToken token;
-        lock (Gate)
+        CancellationTokenSource job;
+        lock (Gate) job = _cancel!;
+        var result = Failed;
+        var message = "没有可用的组件包地址";
+        try
         {
-            token = _cancel?.Token ?? CancellationToken.None;
-        }
-
-        var urls = CandidateUrls();
-        var lastError = "没有可用的组件包地址";
-        foreach (var url in urls)
-        {
-            try
+            foreach (var url in CandidateUrls())
             {
-                HostLog.Info($"stems.gpu download {url}");
-                await DownloadAndInstallAsync(url, token).ConfigureAwait(false);
+                job.Token.ThrowIfCancellationRequested();
                 lock (Gate)
                 {
-                    _state = Ready;
-                    _message = "GPU 组件已就绪，重启后生效";
-                    _progressBytes = _totalBytes;
+                    _state = Downloading;
+                    _progressBytes = _totalBytes = 0;
+                    _message = "正在下载 GPU 组件…";
                 }
-
-                return;
-            }
-            catch (OperationCanceledException)
-            {
-                lock (Gate)
+                try
                 {
-                    _state = Idle;
-                    _message = "已取消下载";
+                    await DownloadAndInstallAsync(url, job.Token).ConfigureAwait(false);
+                    result = Ready;
+                    message = "GPU 组件已就绪";
+                    HostLog.Info("stems.gpu runtime installed and verified");
+                    return;
                 }
-
-                return;
-            }
-            catch (Exception exception)
-            {
-                lastError = exception.Message;
-                HostLog.Warn($"stems.gpu download failed {url}: {exception.Message}");
+                catch (Exception ex) when (!job.IsCancellationRequested)
+                {
+                    message = $"GPU 组件下载或安装失败：{ex.GetBaseException().Message}";
+                    HostLog.Warn($"stems.gpu {message}");
+                }
             }
         }
-
-        lock (Gate)
+        catch (Exception) when (job.IsCancellationRequested)
         {
-            _state = Failed;
-            _message = $"GPU 组件下载失败：{lastError}";
+            result = Idle;
+            message = "已取消下载";
+        }
+        catch (Exception ex)
+        {
+            message = ex.Message;
+        }
+        finally
+        {
+            lock (Gate)
+            {
+                _state = result;
+                _message = message;
+                _cancel = null;
+            }
+            job.Dispose();
         }
     }
 
     private static async Task DownloadAndInstallAsync(string url, CancellationToken token)
     {
-        using var response = await Client
-            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token)
-            .ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        var total = response.Content.Headers.ContentLength ?? 0;
-        lock (Gate)
-        {
-            _totalBytes = total;
-            _progressBytes = 0;
-        }
-
-        System.IO.Directory.CreateDirectory(Directory);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(StallTimeout);
         var temp = Path.Combine(Directory, "download.tmp");
-        await using (var file = new FileStream(temp, System.IO.FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true))
-        {
-            await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            var buffer = new byte[1 << 20];
-            int read;
-            while ((read = await stream.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
-            {
-                await file.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
-                lock (Gate)
-                {
-                    _progressBytes += read;
-                }
-            }
-        }
-
         var staging = Path.Combine(Directory, "staging");
-        if (System.IO.Directory.Exists(staging))
+        System.IO.Directory.CreateDirectory(Directory);
+        try
         {
-            System.IO.Directory.Delete(staging, true);
-        }
-
-        ZipFile.ExtractToDirectory(temp, staging, true);
-        File.Delete(temp);
-
-        // 结构规整：不管包里是不是多套了一层目录，都先把 dll 找出来再搬到位。
-        var sourceRoot = staging;
-        if (!File.Exists(Path.Combine(sourceRoot, "onnxruntime.dll")))
-        {
-            var nested = System.IO.Directory.GetFiles(staging, "onnxruntime.dll", SearchOption.AllDirectories);
-            if (nested.Length == 0)
+            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? 0;
+            lock (Gate) _totalBytes = total;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true))
             {
-                throw new InvalidOperationException("组件包里找不到 onnxruntime.dll");
+                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                var buffer = new byte[1 << 20];
+                while (true)
+                {
+                    timeout.CancelAfter(StallTimeout);
+                    var read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                    if (read == 0) break;
+                    hash.AppendData(buffer, 0, read);
+                    await file.WriteAsync(buffer.AsMemory(0, read), timeout.Token).ConfigureAwait(false);
+                    lock (Gate) _progressBytes += read;
+                }
+                if (total > 0 && file.Length != total) throw new InvalidDataException("文件下载不完整，请重试");
             }
 
-            sourceRoot = Path.GetDirectoryName(nested[0])!;
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (Convert.ToHexString(hash.GetHashAndReset()) != BundleHash)
+                throw new InvalidDataException("GPU 组件包校验失败，请重新下载");
+            lock (Gate)
+            {
+                token.ThrowIfCancellationRequested();
+                _state = Installing;
+                _message = "校验通过，正在解压安装…";
+            }
+            if (System.IO.Directory.Exists(staging)) System.IO.Directory.Delete(staging, true);
+            ZipFile.ExtractToDirectory(temp, staging);
+            if (!CompleteBundle(staging)) throw new InvalidDataException("缺少 GPU 运行库文件");
+            token.ThrowIfCancellationRequested();
+            // 只在解压、校验成功后替换文件，入口 DLL 最后落位。
+            foreach (var file in System.IO.Directory.GetFiles(staging, "*", SearchOption.AllDirectories)
+                         .OrderBy(file => Path.GetFileName(file) == "onnxruntime.dll"))
+            {
+                var target = Path.Combine(Directory, Path.GetRelativePath(staging, file));
+                System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Move(file, target, true);
+            }
         }
-
-        foreach (var file in System.IO.Directory.GetFiles(sourceRoot, "*", SearchOption.AllDirectories))
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            var relative = Path.GetRelativePath(sourceRoot, file);
-            var target = Path.Combine(Directory, relative);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, true);
+            throw new TimeoutException("网络连接或下载超过 90 秒没有进度，请重试");
         }
-
-        System.IO.Directory.Delete(staging, true);
-        lock (Gate)
+        finally
         {
-            _resolverInstalled = false;
+            try
+            {
+                File.Delete(temp);
+                if (System.IO.Directory.Exists(staging)) System.IO.Directory.Delete(staging, true);
+            }
+            catch (Exception ex) { HostLog.Warn($"stems.gpu cleanup: {ex.Message}"); }
         }
     }
 
@@ -321,6 +321,4 @@ internal static class StemGpuRuntime
         return client;
     }
 
-    /// <summary>组件包下载完成后要重启才能换掉已加载的 onnxruntime.dll。</summary>
-    internal static bool RequiresRestart => Installed && !_resolverInstalled;
 }

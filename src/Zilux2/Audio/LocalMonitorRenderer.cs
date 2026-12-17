@@ -50,6 +50,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
     private int _writeFrame;
     private int _count;
     private bool _primed;
+    private long _lastEnqueueTicks;
     private float _gain = 1f;
     private float _targetGain = 1f;
     private long _consumedFrames;
@@ -68,7 +69,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
     private volatile bool _running;
     private bool _disposed;
 
-    public LocalMonitorRenderer(int sourceRate, int sourceChannels, int targetDelayMilliseconds)
+    public LocalMonitorRenderer(int sourceRate, int sourceChannels, int targetDelayMilliseconds, string? deviceName = null)
     {
         _sourceRate = Math.Max(8000, sourceRate);
         _sourceChannels = Math.Clamp(sourceChannels, 1, 8);
@@ -77,16 +78,35 @@ internal sealed class LocalMonitorRenderer : IDisposable
         var enumerator = (LoopbackCapture.IMMDeviceEnumerator)enumeratorObject;
         try
         {
-            var hr = enumerator.GetDefaultAudioEndpoint(0 /*eRender*/, 1 /*eMultimedia*/, out var device);
-            if (hr < 0 || device is null)
+            LoopbackCapture.IMMDevice? device = null;
+            if (!string.IsNullOrWhiteSpace(deviceName))
             {
-                throw new InvalidOperationException($"GetDefaultAudioEndpoint failed 0x{hr:X8}");
+                try
+                {
+                    var wantedId = SystemAudioOutputService.FindRenderDeviceIdByName(deviceName);
+                    if (!string.IsNullOrEmpty(wantedId) && enumerator.GetDevice(wantedId, out var wanted) >= 0 && wanted is not null)
+                    {
+                        device = wanted;
+                    }
+                }
+                catch (Exception)
+                {
+                    // 设备已拔出或名称无法解析时回到系统默认端点。
+                }
+            }
+            if (device is null)
+            {
+                var hr = enumerator.GetDefaultAudioEndpoint(0 /*eRender*/, 1 /*eMultimedia*/, out device);
+                if (hr < 0 || device is null)
+                {
+                    throw new InvalidOperationException($"GetDefaultAudioEndpoint failed 0x{hr:X8}");
+                }
             }
 
             try
             {
                 var iid = AudioClientId;
-                hr = device.Activate(ref iid, 23 /*CLSCTX_ALL*/, IntPtr.Zero, out var activated);
+                var hr = device.Activate(ref iid, 23 /*CLSCTX_ALL*/, IntPtr.Zero, out var activated);
                 if (hr < 0 || activated is null)
                 {
                     throw new InvalidOperationException($"Activate(IAudioClient) failed 0x{hr:X8}");
@@ -314,6 +334,17 @@ internal sealed class LocalMonitorRenderer : IDisposable
 
         lock (_sync)
         {
+            // 暂停/静音后重新有声音：清空旧时间线并重新预充目标延迟，避免恢复瞬间爆音或长时间欠载。
+            var nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_lastEnqueueTicks != 0 &&
+                (nowTicks - _lastEnqueueTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency > 500)
+            {
+                _count = 0;
+                _readFrame = 0;
+                _writeFrame = 0;
+                _primed = false;
+            }
+            _lastEnqueueTicks = nowTicks;
 
             if (frames > _capacityFrames)
             {

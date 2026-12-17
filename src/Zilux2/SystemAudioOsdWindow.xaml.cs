@@ -26,8 +26,8 @@ public partial class SystemAudioOsdWindow : Window
     private const int WsExToolWindow = 0x00000080;
 
     private const int ShrinkMs = 455;
-    // 背景已经是高斯模糊，没必要按显示帧率重拍桌面；动画期间还会暂停重拍，把 CPU 留给前景内容。
-    private const int AcrylicRefreshMs = 110;
+    // 取景帧已缩小柔化成缓存，重拍只负责跟上桌面缓慢变化，低频刷新即可，把 CPU 留给前景动画。
+    private const int AcrylicRefreshMs = 200;
 
     private const double CollapsedWidth = 188;
     private const double SystemVolumeWidth = 232;
@@ -230,8 +230,14 @@ public partial class SystemAudioOsdWindow : Window
 
         var previousHoldMs = _settings.HoldMs;
         var previousHover = _settings.HoverControls;
+        var previousShowInScreenshots = _settings.ShowInScreenshots;
         _settings = (settings ?? new OsdSettings()).Clone();
         _settings.HoldMs = Math.Clamp(_settings.HoldMs, 1500, 6000);
+        if (previousShowInScreenshots != _settings.ShowInScreenshots)
+        {
+            ApplyCaptureVisibility();
+        }
+
         if (!_settings.Enabled)
         {
             if (IsVisible && !_hiding)
@@ -1602,6 +1608,21 @@ public partial class SystemAudioOsdWindow : Window
     private void EnableAcrylicGlass()
     {
         _hwnd = new WindowInteropHelper(this).Handle;
+        if (_settings.ShowInScreenshots)
+        {
+            if (!OsdAcrylicCapture.TryAllowScreenshotCapture(_hwnd))
+            {
+                Zilux2.HostLog.Warn("[osd] unable to allow screenshot capture for desktop island");
+            }
+
+            _acrylicExcluded = false;
+            StopAcrylicRefresh();
+            _hasAcrylicFrame = false;
+            _acrylicQuietUntil = 0;
+            AcrylicImage.Source = null;
+            return;
+        }
+
         _acrylicExcluded = OsdAcrylicCapture.TryExcludeFromCapture(_hwnd);
         if (!_acrylicExcluded)
         {
@@ -1609,10 +1630,65 @@ public partial class SystemAudioOsdWindow : Window
             return;
         }
 
+        EnsureAcrylicGrain();
+    }
+
+    private void EnsureAcrylicGrain()
+    {
         if (!_grainReady)
         {
             AcrylicGrainBrush.ImageSource = OsdAcrylicCapture.CreateGrain();
             _grainReady = true;
+        }
+    }
+
+    private void StopAcrylicRefresh()
+    {
+        _acrylicTimer?.Stop();
+        _acrylicTimer = null;
+    }
+
+    /// <summary>
+    /// 截图显示与 Acrylic 取景互斥：拍照/录屏要能拍到胶囊本身，而桌面取景依赖胶囊从截图中排除。
+    /// 因此开启截图显示时改用主题玻璃回退底；关闭后恢复 WDA 排除并重新启用桌面取景。
+    /// </summary>
+    private void ApplyCaptureVisibility()
+    {
+        if (_hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        if (_settings.ShowInScreenshots)
+        {
+            if (_acrylicExcluded && !OsdAcrylicCapture.TryAllowScreenshotCapture(_hwnd))
+            {
+                Zilux2.HostLog.Warn("[osd] unable to allow screenshot capture; keeping OSD hidden from captures");
+                return;
+            }
+
+            _acrylicExcluded = false;
+            StopAcrylicRefresh();
+            ClearAcrylicFrame();
+            return;
+        }
+
+        if (_acrylicExcluded)
+        {
+            return;
+        }
+
+        if (!OsdAcrylicCapture.TryExcludeFromCapture(_hwnd))
+        {
+            Zilux2.HostLog.Warn("[osd] capture exclusion unavailable; keeping glass fallback");
+            return;
+        }
+
+        _acrylicExcluded = true;
+        EnsureAcrylicGrain();
+        if (IsVisible && !_hiding)
+        {
+            _ = StartAcrylicRefresh();
         }
     }
 

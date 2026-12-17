@@ -578,6 +578,7 @@ public partial class MainWindow : Window
         if (next is not null)
         {
             ShowSystemAudioOsd(before, next);
+            _host?.NotifyNativeAudioDeviceChanged();
         }
 
         _host?.PostAudioOutputState();
@@ -650,6 +651,8 @@ public partial class MainWindow : Window
             {
                 ShowSystemAudioOsd(previous, current);
             }
+
+            _host?.NotifyNativeAudioDeviceChanged();
         };
         _systemAudioWatch.Start();
     }
@@ -763,7 +766,9 @@ public partial class MainWindow : Window
         osd.OutputChanged += () =>
         {
             _lastSystemAudioDevice = SystemAudioOutputService.CurrentDefault();
+            _lastSystemAudioDeviceId = _lastSystemAudioDevice?.Id;
             _host?.PostAudioOutputState();
+            _host?.NotifyNativeAudioDeviceChanged();
         };
         osd.ApplySettings(_osdSettings);
         osd.SetFullscreenSuppressed(_osdFullscreenSuppressed);
@@ -3361,7 +3366,8 @@ public partial class MainWindow : Window
 
         HostLog.Info($"[osd] settings reason={reason} enabled={next.Enabled} hover={next.HoverControls} " +
             $"lyrics={next.ShowLyrics} spectrum={next.ShowSpectrum} volumeKeys={next.SystemVolumeKeys} " +
-            $"avoidFullscreen={next.AvoidFullscreen} holdMs={next.HoldMs} hook={_volumeKeyHook is not null} fullscreen={_osdFullscreenSuppressed}");
+            $"avoidFullscreen={next.AvoidFullscreen} screenshots={next.ShowInScreenshots} holdMs={next.HoldMs} " +
+            $"hook={_volumeKeyHook is not null} fullscreen={_osdFullscreenSuppressed}");
     }
 
     private void StartOsdFullscreenWatch()

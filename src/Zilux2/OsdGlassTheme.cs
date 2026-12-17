@@ -26,7 +26,8 @@ internal static class OsdGlassTheme
 
     internal static OsdGlassPalette Resolve(bool dark, bool hasFrame) => dark
         ? new(
-            GlassTint: hasFrame ? 0x45101B30u : DarkFallbackTint,
+            // 取景帧已去饱和，再叠一层更厚的中性冷灰染色，避免桌面壁纸的粉紫透出来。
+            GlassTint: hasFrame ? 0x70131C29u : DarkFallbackTint,
             GlassEdge: 0x62FFFFFFu,
             Ink: 0xFFFAFCFFu,
             SecondaryInk: 0xFFE2EBF9u,
@@ -38,7 +39,7 @@ internal static class OsdGlassTheme
             ScrollHandle: 0x85FFFFFFu,
             ThumbEdge: 0xFF384F70u)
         : new(
-            GlassTint: hasFrame ? 0x48FFFEFAu : LightFallbackTint,
+            GlassTint: hasFrame ? 0x66F8FAFCu : LightFallbackTint,
             GlassEdge: 0xBDFFFFFFu,
             Ink: 0xFF101C2Eu,
             SecondaryInk: 0xFF24344Au,

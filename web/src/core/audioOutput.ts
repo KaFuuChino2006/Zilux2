@@ -22,13 +22,61 @@ export interface AppAudioOutput {
   label: string;
 }
 
+/** 已应用的「本软件输出」状态：WebView2 采集场景用它派生原生输出是否启用、目标设备与名称。 */
+export interface AppAudioOutputState {
+  sinkId: string;
+  native: boolean;
+  deviceLabel: string;
+  /** 设备热插拔/系统默认输出切换时递增，强制原生输出链路重建到新端点。 */
+  revision: number;
+}
+
 type SinkCapable = { setSinkId?: (sinkId: string) => Promise<void> };
 
 const sinkContexts = new Set<AudioContext>();
 const sinkElements = new Set<HTMLMediaElement>();
 const outputListeners = new Set<() => void>();
+const appliedListeners = new Set<(state: AppAudioOutputState) => void>();
 let appOutputStarted = false;
 let appliedSink = '';
+let knownOutputs: AppAudioOutput[] = [];
+let appliedState: AppAudioOutputState = { sinkId: '', native: false, deviceLabel: '', revision: 0 };
+let applySeq = 0;
+
+export function appliedAppAudioOutput(): AppAudioOutputState {
+  return appliedState;
+}
+
+/** 订阅已应用的输出状态（sinkId / 是否原生输出 / 固定设备名）。 */
+export function onAppliedAppAudioOutput(handler: (state: AppAudioOutputState) => void): () => void {
+  appliedListeners.add(handler);
+  try {
+    handler(appliedState);
+  } catch (error) {
+    console.warn('[audioOutput] applied listener failed', error);
+  }
+  return () => appliedListeners.delete(handler);
+}
+
+function publishApplied(next: Omit<AppAudioOutputState, 'revision'>, force = false): void {
+  if (
+    !force &&
+    appliedState.sinkId === next.sinkId &&
+    appliedState.native === next.native &&
+    appliedState.deviceLabel === next.deviceLabel
+  ) {
+    return;
+  }
+  appliedState = { ...next, revision: force ? appliedState.revision + 1 : appliedState.revision };
+  const published = appliedState;
+  appliedListeners.forEach((listener) => {
+    try {
+      listener(published);
+    } catch (error) {
+      console.warn('[audioOutput] applied listener failed', error);
+    }
+  });
+}
 
 /** 订阅设备列表变化（拔出/插入设备、切换默认输出）。 */
 export function onAppAudioOutputsChanged(handler: () => void): () => void {
@@ -80,6 +128,7 @@ export async function listAppAudioOutputs(): Promise<AppAudioOutput[]> {
       seen.add(id);
       result.push({ id, label: device.label || '未命名播放设备' });
     }
+    knownOutputs = result;
     return result;
   } catch (error) {
     console.warn('[audioOutput] enumerateDevices failed', error);
@@ -94,9 +143,25 @@ export function currentAppSinkId(): string {
 }
 
 /** 把当前设置的输出通道应用到所有已登记的 Context / 元素。 */
-export async function applyAppAudioOutput(): Promise<void> {
+export async function applyAppAudioOutput(options?: { force?: boolean }): Promise<void> {
+  const seq = ++applySeq;
+  const { playback } = getSettings();
   const sink = currentAppSinkId();
   appliedSink = sink;
+  let deviceLabel = '';
+  if (playback.appOutputMode === 'device' && playback.appOutputDeviceId) {
+    const wanted = playback.appOutputDeviceId;
+    deviceLabel = knownOutputs.find((output) => output.id === wanted)?.label ?? '';
+    if (!deviceLabel) {
+      const outputs = await listAppAudioOutputs();
+      if (seq !== applySeq) return;
+      deviceLabel = outputs.find((output) => output.id === wanted)?.label ?? '';
+    }
+  }
+  publishApplied(
+    { sinkId: sink, native: playback.appOutputNative === true, deviceLabel },
+    options?.force === true,
+  );
   const tasks: Array<Promise<void>> = [];
   sinkContexts.forEach((context) => tasks.push(setSink(context as unknown as SinkCapable, sink)));
   sinkElements.forEach((element) => tasks.push(setSink(element as unknown as SinkCapable, sink)));
@@ -113,7 +178,9 @@ export function initAppAudioOutput(): void {
   const media = navigator.mediaDevices;
   if (media && typeof media.addEventListener === 'function') {
     media.addEventListener('devicechange', () => {
-      void applyAppAudioOutput();
+      // 插入/拔出设备或切换系统默认输出时，即使设置里的 sinkId 字符串没变，
+      // 也要让原生输出重建到新的端点（revision 递增）。
+      void applyAppAudioOutput({ force: true });
       notifyOutputs();
     });
   }

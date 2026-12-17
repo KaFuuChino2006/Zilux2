@@ -57,6 +57,8 @@ img{display:block}
 }
 .stage.is-page-motion{animation:page-motion-blur 460ms cubic-bezier(.2,.7,.2,1) both;will-change:filter}
 /* 滚动模糊由 JS 按滚动速度写 --scroll-blur；换页动画优先级更高，不会互相叠加。 */
+/* 模糊只用于舞台自身，避免每帧向每首歌的所有后代传递新值。 */
+@property --scroll-blur{syntax:"<length>";inherits:false;initial-value:0px}
 .stage.is-scroll-motion{filter:blur(var(--scroll-blur,0px));will-change:filter}
 .wall{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;/* 左右对称：导航改成悬浮 dock 后不再需要给左侧让位 */padding:4px 26px calc(var(--player-h) + 34px) 26px;scrollbar-gutter:stable both-edges;scroll-behavior:smooth}
 .wall-head{position:sticky;top:0;z-index:14;display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:10px 0 16px;transition: opacity var(--motion-quick) var(--ease),transform var(--motion-quick) var(--ease)}
@@ -65,7 +67,8 @@ img{display:block}
 .wall-sub{margin-top:8px;color:var(--muted);font-size:13px;letter-spacing:.02em}
 .wall-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));align-content:start}
 /* 网格虚拟化：屏幕外的海报不参与布局与绘制（GitHub 1.3.06 的做法）。 */
-.wall-grid .poster{content-visibility:auto;contain-intrinsic-size:auto 180px}
+/* 喜欢墙由网格的实际列宽确定方形卡片高度，封面仍懒加载，避免滚动时跳过整张卡片的绘制。 */
+.wall-grid:not(.is-liked-wall) .poster{content-visibility:auto;contain-intrinsic-size:auto 180px}
 .wall-empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:15px;text-align:center;line-height:1.8}
 .poster{position:relative;aspect-ratio:1;overflow:hidden;background:var(--surface-hover);cursor:pointer;isolation:isolate;transition: transform var(--motion-fast) var(--motion-ease),box-shadow var(--motion-fast) var(--motion-ease),filter var(--motion-fast) var(--motion-ease);transform-origin:center}
 .poster img{width:100%;height:100%;object-fit:cover;transition: transform var(--motion-slow) var(--motion-ease)}
@@ -495,6 +498,7 @@ html.is-host-parked *,html.is-host-parked *::before,html.is-host-parked *::after
 to{opacity:1;transform:translateY(0) scale(1)}
 }
 .track-list{display:flex;flex-direction:column;gap:4px;padding-bottom:8px}
+.track-list > .track-row{content-visibility:auto;contain-intrinsic-block-size:auto 48px}
 .track-row{display:grid;grid-template-columns:34px 48px minmax(0,1fr) auto auto 38px 38px 38px;align-items:center;gap:12px;padding:8px 12px;border-radius:13px;border:1px solid transparent;background:transparent;cursor:pointer;transition: background var(--motion-instant) ease,border-color var(--motion-instant) ease}
 .track-row:hover{background:var(--surface-hover);border-color:var(--line)}
 .track-row.is-current{background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:color-mix(in srgb,var(--accent) 34%,transparent)}
@@ -2494,12 +2498,12 @@ body,
    歌词文字可见度：原来的浅灰（overlay 32% / 未唱字 42% / 远处行 opacity .24 + 模糊）
    在浅色背景上几乎看不清，统一改成接近黑的墨色，只靠字重、字号和透明度区分层次。
    ============================================================ */
+@property --fade{syntax:"<number>";inherits:false;initial-value:1}
 /* 远处行按距离渐隐：--fade 由 lyrics.ts 按「离当前句几行」写入（1 → 0），
    越远越淡，最后自然消失；这里不再用固定透明度一刀切。 */
 .lyrics-right .lyric-line {
   color: var(--lyric-unsung, rgb(var(--overlay-rgb) / 0.84)) !important;
   opacity: var(--fade, 1);
-  /* 景深：--d 是「离当前句几行」，越远越糊；当前句在下面单独清零 */
 }
 .lyrics-right .lyric-line.is-near {
   color: var(--lyric-unsung-near, rgb(var(--overlay-rgb) / 0.9)) !important;
@@ -4598,10 +4602,6 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
- {
-  outline: none;
-  border-color: var(--accent-strong);
 }
 
 .ts-bcurve-svg:focus-visible {
@@ -7953,7 +7953,7 @@ html.is-pb-expanded .playerbar.is-hidden {
   }
   /* 上浮：当前行下方的歌词统一压到最低可见度，不再按距离逐行渐隐，
      避免下面还没唱到的句子比正在上浮的字更抢眼；当前行和上方的已唱行不受影响。 */
-  .lyrics-view.lyric-style-rise .lyrics-right .lyric-line.is-active ~ .lyric-line {
+  .lyrics-view.lyric-style-rise .lyrics-right .lyrics-lines > .lyric-line.is-upcoming {
     opacity: 0.2 !important;
   }
 
@@ -8001,11 +8001,11 @@ html.is-pb-expanded .playerbar.is-hidden {
     opacity: 1 !important;
   }
   /* 打字机：还没唱到的整行歌词完全不可见（只留当前行逐字显形 + 上方已唱过的行）。 */
-  .lyrics-view.lyric-style-typewriter .lyrics-right .lyric-line.is-active ~ .lyric-line {
+  .lyrics-view.lyric-style-typewriter .lyrics-right .lyrics-lines > .lyric-line.is-upcoming {
     opacity: 0 !important;
   }
   /* 打字机：下方整行里的字平时也提前定成 0（下一行渐入的那一帧字不会亮），轮到它播放时不会从 1 闪到 0。 */
-  .lyrics-view.lyric-style-typewriter .lyrics-right .lyric-line.is-active ~ .lyric-line .lyric-char {
+  .lyrics-view.lyric-style-typewriter .lyrics-right .lyrics-lines > .lyric-line.is-upcoming .lyric-char {
     opacity: 0 !important;
     transition: none !important;
   }
@@ -8042,7 +8042,7 @@ html.is-pb-expanded .playerbar.is-hidden {
   }
   /* 旋入：还没轮到的整行歌词统一压到最低可见度（和「上浮」一致），不再按距离逐行渐隐；
      当前行与上方已唱过的行不受影响。 */
-  .lyrics-view.lyric-style-spin .lyrics-right .lyric-line.is-active ~ .lyric-line {
+  .lyrics-view.lyric-style-spin .lyrics-right .lyrics-lines > .lyric-line.is-upcoming {
     opacity: 0.2 !important;
   }
   /* 旋入：整列歌词按距当前行的远近使用同一份散开系数（--scatter 由 lyrics.ts 写入）：
@@ -9610,8 +9610,8 @@ html.is-bg-lyrics-scene body > .lyrics-view{z-index:1}
 .quick-panel .quick-body{transition: height var(--motion-fast) cubic-bezier(.2,.8,.25,1)}
 
 /* 旋入/上浮等样式用 !important 把当前行之后的整行压到 0.2；封面在左的背景模式覆盖成可读亮度 */
-.lyrics-view.is-background-lyrics.is-bg-cover-left .lyrics-right .lyric-line.is-active ~ .lyric-line{opacity:.55!important}
-.lyrics-view.is-background-lyrics.is-bg-cover-left .lyrics-right .lyric-line.is-active ~ .lyric-line.is-near{opacity:.78!important}
+.lyrics-view.is-background-lyrics.is-bg-cover-left .lyrics-right .lyrics-lines > .lyric-line.is-upcoming{opacity:.55!important}
+.lyrics-view.is-background-lyrics.is-bg-cover-left .lyrics-right .lyrics-lines > .lyric-line.is-upcoming.is-near{opacity:.78!important}
 
 /* 播放效果（纯字/房间/唱片）开启时，「封面在左」相关层一律不参与渲染 */
 .lyrics-view.is-lumiere .bg-cover-left{display:none!important}

@@ -10,14 +10,21 @@
  * 变成断续/无声）。AudioWorklet 不可用时回退到 ScriptProcessor。
  */
 
-import { postMessage } from './bridge';
-import { registerAppAudioContext } from './audioOutput';
+import { host, hostAvailable, postMessage } from './bridge';
+import {
+  applyAppAudioOutput,
+  appliedAppAudioOutput,
+  currentAppSinkId,
+  onAppliedAppAudioOutput,
+  registerAppAudioContext,
+  type AppAudioOutputState,
+} from './audioOutput';
 import { bindAirplayMediaFlush, unbindAirplayMediaFlush } from '../airplay';
 import { createTempo, feedTempo, tempoBeat } from './tempo';
 
 /** 页面取流的固定目标采样率；宿主按同样格式重采样到 44.1k。 */
 const TARGET_RATE = 48000;
-/** 每块取流的帧数（48kHz 下约 21ms）；小块更小延迟，宿主侧再攒到 120ms 水位。 */
+/** 每块取流的帧数（48kHz 下约 21ms）；小块更小延迟，宿主侧再攒到 80ms 水位。 */
 const BLOCK_FRAMES = 512;
 
 /**
@@ -84,6 +91,70 @@ class ZiluxTapProcessor extends AudioWorkletProcessor {
 }
 
 registerProcessor('zilux-tap', ZiluxTapProcessor);
+`;
+
+/** 原生输出每块的帧数：48kHz 下 1024 帧约 21ms，base64 后约 11KB/条，低于宿主单条消息上限。 */
+const NATIVE_BLOCK_FRAMES = 1024;
+
+/**
+ * 原生音频输出处理器：把最终立体声混音按块以 Float32 原样交给主线程，再经宿主桥送给
+ * Zilux2.exe 的 WASAPI 渲染器。这里绝不做 int16/限幅转换，保持与页面内完全相同的电平精度。
+ */
+const NATIVE_WORKLET_SOURCE = `
+class ZiluxNativeOutProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.block = ${NATIVE_BLOCK_FRAMES};
+    this.left = new Float32Array(this.block);
+    this.right = new Float32Array(this.block);
+    this.filled = 0;
+    this.stopped = false;
+    this.port.onmessage = (event) => {
+      if (event.data && event.data.stop) {
+        this.stopped = true;
+        return;
+      }
+      const next = Number(event.data && event.data.block);
+      if (Number.isFinite(next) && next >= 128 && next <= 8192 && next !== this.block) {
+        this.block = Math.round(next);
+        this.left = new Float32Array(this.block);
+        this.right = new Float32Array(this.block);
+        this.filled = 0;
+      }
+    };
+  }
+
+  process(inputs) {
+    if (this.stopped) return false;
+    const input = inputs[0];
+    if (!input || input.length === 0) return true;
+    const left = input[0];
+    if (!left) return true;
+    const right = input.length > 1 ? input[1] : left;
+    let offset = 0;
+    while (offset < left.length) {
+      const take = Math.min(left.length - offset, this.block - this.filled);
+      this.left.set(left.subarray(offset, offset + take), this.filled);
+      this.right.set(right.subarray(offset, offset + take), this.filled);
+      this.filled += take;
+      offset += take;
+      if (this.filled === this.block) {
+        const pcm = new Float32Array(this.block * 2);
+        for (let i = 0; i < this.block; i += 1) {
+          pcm[i * 2] = this.left[i] ?? 0;
+          pcm[i * 2 + 1] = this.right[i] ?? 0;
+        }
+        this.port.postMessage({ pcm }, [pcm.buffer]);
+        this.left = new Float32Array(this.block);
+        this.right = new Float32Array(this.block);
+        this.filled = 0;
+      }
+    }
+    return true;
+  }
+}
+
+registerProcessor('zilux-native-out', ZiluxNativeOutProcessor);
 `;
 
 let audio: HTMLAudioElement | null = null;
@@ -165,6 +236,257 @@ let outputSink: GainNode | null = null;
 let outputBuffer: Uint8Array<ArrayBuffer> | null = null;
 let running = false;
 
+/* ------------------------------------------------------------------ */
+/* 原生音频输出：把最终混音推给宿主 WASAPI（OBS 可按 Zylux2.exe 选中）   */
+/* ------------------------------------------------------------------ */
+
+let nativeStarted = false;
+let nativeNode: AudioWorkletNode | null = null;
+let nativeSink: GainNode | null = null;
+let nativeActive = false;
+let nativeRouteKey = '';
+let nativeBlockedKey = '';
+let nativeSeq = 0;
+let nativeTapSeq = 0;
+let nativeTapId = 0;
+let nativeModuleContext: AudioContext | null = null;
+let nativeModuleLoading: Promise<boolean> | null = null;
+let nativeHostReady = true;
+
+function encodeFloat32Base64(pcm: Float32Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  const chunk = 0x8000;
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    const part = bytes.subarray(offset, Math.min(bytes.length, offset + chunk));
+    binary += String.fromCharCode.apply(null, part as unknown as number[]);
+  }
+  return btoa(binary);
+}
+
+function sendNativeMessage(payload: Record<string, unknown>): void {
+  if (!hostAvailable()) return;
+  postMessage({ v: 1, type: 'nativeAudio', ...payload });
+}
+
+function teardownNativeRoute(sendReset: boolean): void {
+  const node = nativeNode;
+  const sink = nativeSink;
+  const ctx = context;
+  const wasActive = nativeActive;
+  nativeNode = null;
+  nativeSink = null;
+  nativeActive = false;
+  nativeRouteKey = '';
+  nativeTapId = 0;
+  if (node) {
+    try {
+      node.port.postMessage({ stop: true });
+    } catch {
+      /* 端口已关闭 */
+    }
+    try {
+      node.port.onmessage = null;
+    } catch {
+      /* 已分离 */
+    }
+    try {
+      node.disconnect();
+    } catch {
+      /* 已断开 */
+    }
+  }
+  try {
+    sink?.disconnect();
+  } catch {
+    /* 已断开 */
+  }
+  if (ctx && wasActive) {
+    try {
+      if (transitionOutput) transitionOutput.connect(ctx.destination);
+    } catch {
+      /* 已在 destination 上 */
+    }
+    try {
+      if (stemOut) stemOut.connect(ctx.destination);
+    } catch {
+      /* 已在 destination 上 */
+    }
+  }
+  if (sendReset) sendNativeMessage({ action: 'reset' });
+}
+
+async function ensureNativeModule(ctx: AudioContext): Promise<boolean> {
+  if (nativeModuleContext === ctx) return true;
+  if (typeof ctx.audioWorklet?.addModule !== 'function') return false;
+  if (nativeModuleLoading) {
+    await nativeModuleLoading;
+    if (nativeModuleContext === ctx) return true;
+  }
+  nativeModuleLoading = (async () => {
+    let url = '';
+    try {
+      url = URL.createObjectURL(new Blob([NATIVE_WORKLET_SOURCE], { type: 'application/javascript' }));
+      await ctx.audioWorklet.addModule(url);
+      nativeModuleContext = ctx;
+      return true;
+    } catch (error) {
+      console.warn('[audioTap] native AudioWorklet module unavailable', error);
+      return false;
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+      nativeModuleLoading = null;
+    }
+  })();
+  return nativeModuleLoading;
+}
+
+/**
+ * 根据已应用的输出状态建立/拆除原生输出。
+ * state.native=true 且宿主可用时：最终混音（transitionOutput + 分轨试听 stemOut）改接到
+ * zilux-native-out 节点；Chromium 的 destination 只保留零增益分析探针，不再出声。
+ */
+async function syncNativeOutput(state: AppAudioOutputState): Promise<void> {
+  const seq = ++nativeSeq;
+  if (!state.native) {
+    const wasActive = nativeActive || nativeNode !== null || nativeHostReady === false;
+    teardownNativeRoute(wasActive);
+    nativeHostReady = true;
+    nativeBlockedKey = '';
+    return;
+  }
+  if (!hostAvailable()) return;
+  const key = `${state.sinkId}|${state.deviceLabel}|${state.revision}`;
+  if (nativeActive && nativeRouteKey === key && nativeNode) return;
+  if (nativeBlockedKey === key) return;
+  if (!nativeHostReady) return;
+
+  const ctx = ensureAppAudioGraph();
+  if (!ctx || !transitionOutput) return;
+  let ok = false;
+  try {
+    ok = await ensureNativeModule(ctx);
+  } catch {
+    ok = false;
+  }
+  if (seq !== nativeSeq) return;
+  const latest = appliedAppAudioOutput();
+  if (!latest.native || `${latest.sinkId}|${latest.deviceLabel}|${latest.revision}` !== key) return;
+  if (!ok) {
+    nativeBlockedKey = key;
+    console.warn('[audioTap] native output unavailable in this browser; keeping WebView2 output');
+    return;
+  }
+  if (context !== ctx) return;
+
+  teardownNativeRoute(true);
+  try {
+    const node = new AudioWorkletNode(ctx, 'zilux-native-out', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'speakers',
+    });
+    const sink = ctx.createGain();
+    sink.gain.value = 0;
+    node.connect(sink);
+    sink.connect(ctx.destination);
+    node.port.postMessage({ block: NATIVE_BLOCK_FRAMES });
+    const tapId = ++nativeTapSeq;
+    node.port.onmessage = (event: MessageEvent) => {
+      if (node !== nativeNode) return;
+      const raw = event.data?.pcm as Float32Array | undefined;
+      if (!raw || typeof raw.length !== 'number' || raw.length < 2) return;
+      const pcm = raw instanceof Float32Array ? raw : new Float32Array(raw);
+      let data: string;
+      try {
+        data = encodeFloat32Base64(pcm);
+      } catch {
+        return;
+      }
+      sendNativeMessage({
+        action: 'push',
+        tap: tapId,
+        frames: Math.floor(pcm.length / 2),
+        data,
+      });
+    };
+    // 先把输出从 Chromium destination 转到原生节点，再通知宿主建立渲染器（消息按顺序到达，
+    // 第一块 PCM 要等 1024 帧之后才来，config 一定先被处理）。
+    try {
+      transitionOutput.connect(node);
+      transitionOutput.disconnect(ctx.destination);
+    } catch {
+      /* disconnect(destination) 在不支持定向断开的旧内核上退化为保留原输出 */
+    }
+    if (stemOut) {
+      try {
+        stemOut.connect(node);
+        stemOut.disconnect(ctx.destination);
+      } catch {
+        /* ignore */
+      }
+    }
+    nativeNode = node;
+    nativeSink = sink;
+    nativeActive = true;
+    nativeRouteKey = key;
+    nativeTapId = tapId;
+    sendNativeMessage({
+      action: 'config',
+      tap: tapId,
+      rate: ctx.sampleRate,
+      channels: 2,
+      device: state.sinkId ? state.deviceLabel : '',
+    });
+  } catch (error) {
+    console.warn('[audioTap] native output node failed; keeping WebView2 output', error);
+    nativeBlockedKey = key;
+    teardownNativeRoute(true);
+  }
+}
+
+/**
+ * 启动：监听宿主对原生输出的配置结果，并按已应用的输出设置自动建立 / 切换 / 拆除原生通道。
+ * 必须在 initAppAudioOutput() 之后调用。
+ */
+export function initNativeAudioOutput(): void {
+  if (nativeStarted) return;
+  nativeStarted = true;
+  if (hostAvailable()) {
+    host.onMessage((message) => {
+      if (message.type !== 'host' || message.event !== 'nativeAudio') return;
+      const payload = (message.payload ?? {}) as {
+        ok?: boolean;
+        error?: string;
+        tap?: number;
+        action?: string;
+      };
+      if (payload.action === 'deviceChanged') {
+        // 宿主发现 Windows 默认播放设备变化：跟随系统时强制重建原生输出到新端点。
+        if (!currentAppSinkId()) void applyAppAudioOutput({ force: true });
+        return;
+      }
+      if (payload.ok === true) {
+        nativeHostReady = true;
+        return;
+      }
+      if (payload.ok === false) {
+        if (typeof payload.tap === 'number' && payload.tap >= 0 && payload.tap !== nativeTapId) return;
+        console.warn('[audioTap] host native output failed', payload.error ?? '');
+        nativeHostReady = false;
+        nativeBlockedKey = nativeRouteKey;
+        teardownNativeRoute(false);
+      }
+    });
+  }
+  onAppliedAppAudioOutput((state) => {
+    void syncNativeOutput(state);
+  });
+}
+
 /**
  * 取流时是否静音本地输出。默认 true（本软件音频就是被投送的那一路，本机不该再响一遍）；
  * 音源切到「整台电脑」时由调用方关掉 —— 此时页面声音必须进系统混音，宿主管的是扬声器端点静音。
@@ -198,6 +520,8 @@ let nightCompressor: DynamicsCompressorNode | null = null;
 /** 母线真峰值限幅：threshold −1.5 dBFS、ratio 20、attack 1 ms、release 100 ms。 */
 let masterLimiter: DynamicsCompressorNode | null = null;
 let transitionOutput: GainNode | null = null;
+/** 辅助发声入口（节拍器等非播放器音源）：汇入母局限幅，再跟主混音一起走本地/原生输出。 */
+let auxInput: GainNode | null = null;
 
 // 压缩器会自动补偿电平，阈值并非峰值上限。只在六轨叠加期间留出额外的本地输出余量。
 export function setSixTrackHeadroom(active: boolean): void {
@@ -251,6 +575,11 @@ export function ensureAppAudioGraph(): AudioContext | null {
 /** 音乐混音取流点：EQ / 响度处理之后、本地音量之前；调用方只 connect，不要 disconnect。 */
 export function appMusicOutputNode(): AudioNode | null {
   return nightCompressor;
+}
+
+/** 辅助音源输出口：与主混音共用限幅与本地/原生路由，但不受 deck 音量与分轨监听闸影响。 */
+export function appAuxOutputNode(): AudioNode | null {
+  return auxInput;
 }
 
 /**
@@ -1507,6 +1836,9 @@ function buildLocalGraph(ctx: AudioContext): boolean {
     masterLimiter.attack.value = 0.001;
     masterLimiter.release.value = 0.1;
     masterGate.connect(masterLimiter);
+    auxInput = ctx.createGain();
+    auxInput.gain.value = 1;
+    auxInput.connect(masterLimiter);
     transitionOutput = ctx.createGain();
     masterLimiter.connect(transitionOutput);
     transitionOutput.connect(ctx.destination);

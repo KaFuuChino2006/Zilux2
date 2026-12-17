@@ -239,35 +239,33 @@ internal sealed class StemModelManager : IDisposable
         var provider = preference == BackendCpu
             ? "cpu"
             : (last.Provider == StemExecutionProvider.Cuda ? "cuda" : "cpu");
-        var reason = preference == BackendCpu ? "manual-cpu" : last.Reason;
-        // 有没有 GPU 能力只看随包的 cuda\ 目录：CudaExecutionProvider 就是按这个目录找 dll 的。
-        // （反射 AppendExecutionProvider_CUDA 不可靠：CPU 版包也导出这个扩展方法。）
-        var cudaPackage = hasCudaDirectory || StemGpuRuntime.Available;
-        var note = preference switch
+        var gpu = StemGpuRuntime.Snapshot();
+        var reason = preference == BackendCpu ? "manual-cpu"
+            : StemGpuRuntime.RequiresRestart ? "restart-required"
+            : gpu.Installed && (last.Reason is "disabled" or "gpu-package-missing") ? "not-configured"
+            : last.Reason;
+        var note = reason switch
         {
-            BackendCpu => "已按设置强制使用 CPU 推理。",
-            _ when provider == "cuda" => "正在使用 NVIDIA CUDA 推理。",
-            _ when reason == "not-configured" => cudaPackage
-                ? "还没跑过分离；第一次分离会尝试 CUDA，挂不上会自动回落 CPU。"
-                : "还没跑过分离；安装包没有 CUDA 运行库目录，会直接走 CPU。",
-            _ when reason == "gpu-package-missing" || !cudaPackage => "没有可用的 CUDA 运行库，已自动回落 CPU。",
-            _ => $"CUDA 初始化失败（{reason}），已自动回落 CPU。",
+            "manual-cpu" => "已选择 CPU 推理。",
+            "restart-required" => "请完全退出并重新打开 Zilux2 以启用 GPU。",
+            _ when provider == "cuda" => "上次分离会话使用了 NVIDIA CUDA。",
+            _ when !gpu.Installed => "GPU 组件就绪前使用 CPU 推理。",
+            "not-configured" => "首次分离时将尝试 NVIDIA CUDA，无法启用时会自动切换至 CPU。",
+            _ => $"CUDA 不可用（{reason}），已自动切换至 CPU。",
         };
-        if (provider == "cpu" && adapters.Any(name => name.Contains("AMD", StringComparison.OrdinalIgnoreCase)
-                || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase)))
+        if (!adapters.Any(name => name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)) &&
+            adapters.Any(name => name.Contains("AMD", StringComparison.OrdinalIgnoreCase) ||
+                                 name.Contains("Radeon", StringComparison.OrdinalIgnoreCase)))
         {
-            // 实测（ORT 1.24.4 + htdemucs_6s）：DirectML 能建会话但图融合阶段 E_OUTOFMEMORY，
-            // 关掉优化可以跑完但 7.8 s 窗口要 13 分钟，不可用；ROCm EP 只有 Linux 版。
-            note += " 检测到 AMD 显卡：DirectML 在 1.24.4 上跑不动这个模型（图融合 OOM，关优化后单窗口约 13 分钟），ROCm 只有 Linux 版，所以 A 卡目前只能走 CPU。";
+            note += " AMD 显卡不支持 NVIDIA CUDA，请使用 CPU 推理。";
         }
 
-        var gpu = StemGpuRuntime.Snapshot();
         return new StemBackendSnapshot
         {
             Preference = preference,
             Provider = provider,
             Reason = reason,
-            CudaPackage = cudaPackage,
+            CudaPackage = gpu.Installed,
             CudaDirectories = hasCudaDirectory ? new[] { cudaDirectory } : Array.Empty<string>(),
             Adapters = adapters,
             Note = note,
@@ -278,7 +276,7 @@ internal sealed class StemModelManager : IDisposable
                 TotalBytes = gpu.TotalBytes,
                 Message = gpu.Message,
                 Url = gpu.Url,
-                Installed = StemGpuRuntime.Installed,
+                Installed = gpu.Installed,
             },
         };
     }
