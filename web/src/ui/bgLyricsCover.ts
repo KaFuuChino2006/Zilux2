@@ -1,3 +1,5 @@
+import { lumiereMode } from './lyricStage';
+
 /**
  * 「封面在左」布局样式（软件内歌词页 + 桌面背景歌词共用）。
  *
@@ -23,13 +25,11 @@ export const LUMIERE_KEY = 'zilux2.lumiere';
 
 export function lumiereEffectOn(): boolean {
   try {
-    const raw = window.localStorage.getItem(LUMIERE_KEY);
-    // 与 lumiereMode() 同一套归一化：'off'、旧版 'lightfield' 以及已删除的 'geo'/'pv'/'collage'
-    // 都算关闭，其它非空值（text/room/vinyl/flow/poem/pressure）都算开启。两处判定必须一致，
-    // 否则旧存档升级后会出现「封面在左被禁用、却没有任何播放效果」。
-    return raw !== null && raw !== ''
-      && raw !== 'off' && raw !== 'lightfield'
-      && raw !== 'geo' && raw !== 'pv' && raw !== 'collage';
+    // 直接复用 lyricStage 的归一化结果。已下线的旧存档（moon / poem / pressure /
+    // dimension / wanxiang / typepv 等）在那里都会回落为 off；如果这里再维护一份
+    // 黑名单，就会出现「实际是默认歌词页，却因旧存档被判定为播放效果开启」，
+    // 从而把「封面在左」锁死。
+    return lumiereMode() !== 'off';
   } catch {
     return false;
   }

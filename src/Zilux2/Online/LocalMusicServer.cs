@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -130,6 +131,12 @@ internal sealed partial class LocalMusicServer : IDisposable
     /// 不存在时该接口返回 501，页面据此隐藏/禁用入口。
     /// </summary>
     internal Action? OpenDevTools { get; set; }
+
+    /// <summary>
+    /// 页面音频 Worker 通过 <c>/api/native-audio</c> WebSocket 送来的 PCM 块（tapId、float 帧、帧数）。
+    /// 由 WebViewHost 接到 NativeAudioOutput.Push；回调来自 WebSocket 接收循环线程。
+    /// </summary>
+    internal Action<int, float[], int>? NativeAudioPush { get; set; }
 
     /// <summary>桌面层是否可用（本机 26H2 为 false）。</summary>
     internal Func<bool>? DesktopSupported { get; set; }
@@ -283,6 +290,13 @@ internal sealed partial class LocalMusicServer : IDisposable
             if (isWallpaperPath)
             {
                 status = await HandleWallpaperV2Async(context, path, method).ConfigureAwait(false);
+                return;
+            }
+
+            // 原生音频输出：页面音频 Worker 把 PCM 直接经本机 WebSocket 送来，不再绕主线程。
+            if (path == "/api/native-audio" && isGet)
+            {
+                status = await HandleNativeAudioSocketAsync(context).ConfigureAwait(false);
                 return;
             }
 
@@ -449,6 +463,134 @@ internal sealed partial class LocalMusicServer : IDisposable
 
             OnlineHttp.Info($"req {method} {path} status={status} {stopwatch.ElapsedMilliseconds}ms");
         }
+    }
+
+    private const int NativeAudioMaxMessageBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// 原生音频输出的本机 WebSocket 通道。每条 Binary 消息 = 4 字节小端 tapId + float32 立体声 PCM；
+    /// 页面独立 Worker 持续送块，不等待 ACK（音频线程只入环形缓冲），因此主线程卡顿不会停流。
+    /// </summary>
+    private async Task<int> HandleNativeAudioSocketAsync(HttpListenerContext context)
+    {
+        if (!context.Request.IsWebSocketRequest)
+        {
+            return WriteError(context, 426, "upgrade-required", "该接口需要 WebSocket 升级");
+        }
+
+        HttpListenerWebSocketContext wsContext;
+        try
+        {
+            wsContext = await context.AcceptWebSocketAsync(null).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            OnlineHttp.Warn($"nativeAudio websocket accept failed: {exception.Message}");
+            return 400;
+        }
+
+        var socket = wsContext.WebSocket;
+        var receiveBuffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        byte[]? message = null;
+        var messageLength = 0;
+        var blocks = 0;
+        var framesTotal = 0L;
+        try
+        {
+            while (socket.State == WebSocketState.Open && !_shutdown.IsCancellationRequested)
+            {
+                var result = await socket.ReceiveAsync(new ArraySegment<byte>(receiveBuffer), _shutdown.Token).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    try
+                    {
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // 对端已经走了。
+                    }
+                    break;
+                }
+                if (result.MessageType != WebSocketMessageType.Binary) continue;
+                if (messageLength + result.Count > NativeAudioMaxMessageBytes)
+                {
+                    // 异常大块：丢弃这整条消息，等下一个 EndOfMessage 重新对齐。
+                    messageLength = 0;
+                    if (message is not null)
+                    {
+                        ArrayPool<byte>.Shared.Return(message);
+                        message = null;
+                    }
+                    continue;
+                }
+
+                var needed = messageLength + result.Count;
+                if (message is null || message.Length < needed)
+                {
+                    var next = ArrayPool<byte>.Shared.Rent(Math.Max(needed, 4 + 1024 * 8));
+                    if (message is not null)
+                    {
+                        Buffer.BlockCopy(message, 0, next, 0, messageLength);
+                        ArrayPool<byte>.Shared.Return(message);
+                    }
+                    message = next;
+                }
+                Buffer.BlockCopy(receiveBuffer, 0, message, messageLength, result.Count);
+                messageLength = needed;
+                if (!result.EndOfMessage) continue;
+
+                if (message is not null && messageLength >= 8)
+                {
+                    var tap = BitConverter.ToInt32(message, 0);
+                    var payloadBytes = (messageLength - 4) & ~7;
+                    var frames = payloadBytes / 8;
+                    if (frames > 0)
+                    {
+                        var pcm = ArrayPool<float>.Shared.Rent(frames * 2);
+                        try
+                        {
+                            Buffer.BlockCopy(message, 4, pcm, 0, frames * 8);
+                            NativeAudioPush?.Invoke(tap, pcm, frames);
+                            blocks++;
+                            framesTotal += frames;
+                        }
+                        finally
+                        {
+                            ArrayPool<float>.Shared.Return(pcm);
+                        }
+                    }
+                }
+                messageLength = 0;
+                if (message is not null && message.Length > 512 * 1024)
+                {
+                    ArrayPool<byte>.Shared.Return(message);
+                    message = null;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (WebSocketException exception)
+        {
+            OnlineHttp.Info($"nativeAudio websocket closed: {exception.WebSocketErrorCode}");
+        }
+        catch (Exception exception)
+        {
+            OnlineHttp.Warn($"nativeAudio websocket failed: {exception.Message}");
+        }
+        finally
+        {
+            if (message is not null) ArrayPool<byte>.Shared.Return(message);
+            ArrayPool<byte>.Shared.Return(receiveBuffer);
+            try { socket.Dispose(); } catch (Exception) { }
+            if (blocks > 0)
+            {
+                OnlineHttp.Info($"nativeAudio websocket ended blocks={blocks} frames={framesTotal}");
+            }
+        }
+        return 101;
     }
 
     // 默认拒绝：除显式公开的路由外，所有 /api/* 请求都必须带有效 token。
@@ -2706,6 +2848,9 @@ internal sealed partial class LocalMusicServer : IDisposable
                         OnlineHttp.Warn(
                             $"stream stalled source={source} id={id} after {bytesCopied}B " +
                             $"（上游 {StreamStallTimeout.TotalSeconds:0}s 无字节，主动断开让播放器重试）");
+                        // 不能只 return：外层 finally 会正常 Close 响应，浏览器把它当成「正常播完」，
+                        // 音频元素停住但界面仍显示播放。Abort 让连接以错误结束，播放器才会触发 onError/重试。
+                        try { context.Response.Abort(); } catch (Exception) { /* ignore */ }
                         return upstreamStatus;
                     }
                     if (read <= 0)
@@ -2731,6 +2876,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 var message = $"stream aborted source={source} id={id} after {bytesCopied}B: {exception.GetType().Name}";
                 if (bytesCopied > 0) OnlineHttp.Info(message);
                 else OnlineHttp.Warn(message);
+                try { context.Response.Abort(); } catch (Exception) { /* ignore */ }
                 return upstreamStatus;
             }
             finally
@@ -5011,9 +5157,6 @@ internal sealed partial class LocalMusicServer : IDisposable
         public DateTimeOffset LastAccessUtc { get; set; }
     }
 }
-
-
-
 
 
 

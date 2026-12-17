@@ -24,7 +24,7 @@ import { fetchStreamInfo, onlineInfo, qualityForSource, streamUrl, checkLiked, a
 import { analyzeTrack, cachedAnalysis, type AnalysisResult } from '../online/analysis';
 import type { OnlineTrack } from '../online/types';
 import { getSettings } from '../core/settings';
-import { attachAudioTap, audioTapGraphActive, audioTapState, audioSpectrum, deckGraphConnected, ensureEqualizerGraph, kickAudioContext, outputLevel, readDeckTrimState, resumeAudioContext, setAudioTapVolume, setDeckGraphGain, setDeckTrimGain, setEqualizer, setLoudnessGainDb, setNightCompressor, setVocalFade } from '../core/audioTap';
+import { attachAudioTap, audioTapGraphActive, audioTapState, audioSpectrum, deckGraphConnected, ensureEqualizerGraph, fallbackToLocalAudioOutput, kickAudioContext, nativeOutputHealth, outputLevel, readDeckTrimState, resumeAudioContext, setAudioTapVolume, setDeckGraphGain, setDeckTrimGain, setEqualizer, setLoudnessGainDb, setNightCompressor, setVocalFade } from '../core/audioTap';
 import { compensationDbFor, loudnessEnabled, nightModeEnabled } from './loudness';
 import {
   cancelCrossfade,
@@ -878,38 +878,220 @@ function silenceWatchdog(): void {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 播放健康看门狗：进度停滞 / 原生输出停送时的兜底                       */
+/* ------------------------------------------------------------------ */
+
+let lastTickGapMs = 0;
+let lastTickAt = typeof performance !== 'undefined' ? performance.now() : 0;
+
+let playHealthKey = '';
+let playHealthReloads = 0;
+let playHealthLastReloadAt = 0;
+let playHealthStablePos = 0;
+let playHealthLastPos = -1;
+let playHealthSameSince = 0;
+let recoveringStalledTrack = false;
+
+function resetPlayHealth(trackKey: string): void {
+  playHealthKey = trackKey;
+  playHealthReloads = 0;
+  playHealthLastReloadAt = 0;
+  playHealthStablePos = 0;
+  playHealthLastPos = -1;
+  playHealthSameSince = 0;
+}
+
+/**
+ * 「界面显示在播放，但进度停住 / 元素卡在缓冲」：浏览器对已经送过响应头的流断流，
+ * 或底层解码停住时，不一定触发 error/ended，paused 也保持 false，界面就会一直显示播放。
+ * 这里按元素真实进度判定：连续 5 秒不动先原位重装同一首（保留进度），仍不动最多再试一次，
+ * 第三次按坏源跳过。只在同曲重试期间保留计数；正常切歌或重载后真正前进 3 秒才清零。
+ */
+function playbackHealthWatchdog(): void {
+  const track = state.track;
+  if (!track) return;
+  const key = trackKeyOf(track);
+  const now = performance.now();
+  if (key !== playHealthKey) resetPlayHealth(key);
+  if (
+    !state.playing || audio.paused || audio.ended || preview || crossfadeIsFading() || pauseFadePending ||
+    lastTickGapMs > 1500
+  ) {
+    playHealthSameSince = 0;
+    playHealthLastPos = -1;
+    return;
+  }
+  const pos = Math.round(positionMs());
+  if (pos !== playHealthLastPos) {
+    playHealthLastPos = pos;
+    playHealthSameSince = now;
+    if (playHealthReloads > 0 && pos > playHealthStablePos + 3000) {
+      playHealthReloads = 0;
+      playHealthLastReloadAt = 0;
+    }
+    return;
+  }
+  if (playHealthSameSince === 0) {
+    playHealthSameSince = now;
+    return;
+  }
+  const stalledMs = now - playHealthSameSince;
+  // 元素明确在缓冲（readyState < HAVE_FUTURE_DATA）时多等一会儿，避免慢网下误重装；
+  // 元素状态正常却不再前进，则 5 秒即视为卡死。
+  const buffering = audio.readyState < 3;
+  const threshold = playHealthReloads === 0 ? (buffering ? 12_000 : 5000) : (buffering ? 15_000 : 9000);
+  if (stalledMs < threshold) return;
+  if (playHealthLastReloadAt !== 0 && now - playHealthLastReloadAt < 3000) return;
+  if (track.source !== 'local' && srcPort !== 0) {
+    const port = onlineInfo()?.port ?? 0;
+    if (port !== 0 && port !== srcPort) {
+      // 宿主重启换了端口：旧流不会再恢复，重新取地址后重装同一首。
+      srcPort = port;
+    }
+  }
+  if (playHealthReloads >= 2) {
+    playHealthReloads = 0;
+    console.warn('[player] playback stalled after recovery attempts; skipping', track.title);
+    skipBrokenTrack(track, 'stalled');
+    return;
+  }
+  playHealthReloads += 1;
+  playHealthLastReloadAt = now;
+  playHealthStablePos = pos;
+  playHealthSameSince = now;
+  playHealthLastPos = -1;
+  const resumeAt = Math.max(0, pos - 1000);
+  console.warn('[player] playback stalled; reloading same track', {
+    title: track.title,
+    pos,
+    attempt: playHealthReloads,
+    ready: audio.readyState,
+    network: audio.networkState,
+    source: track.source,
+  });
+  suppressAirplayFlush(2500);
+  recoveringStalledTrack = true;
+  try {
+    load(state.index, true, resumeAt);
+  } finally {
+    recoveringStalledTrack = false;
+  }
+}
+
+let nativeHealthKey = '';
+let nativeSeenSent = -1;
+let nativeLastProgressAt = 0;
+let nativeUnhealthySince = 0;
+
+/**
+ * 原生输出健康：Worker 每秒上报 sent。若上游分析探针明确有信号（歌曲确实在出声），
+ * Worker→WebSocket→宿主 这条链的 sent 却连续 3.5 秒不增长，就自动切回 WebView2 输出，
+ * 避免「界面在放、进度在走、没声音」。主线程卡顿由 Worker 独立送流，不受影响。
+ */
+function nativeOutputWatchdog(): void {
+  const now = performance.now();
+  const health = nativeOutputHealth();
+  if (!health.active) {
+    nativeHealthKey = '';
+    nativeSeenSent = -1;
+    nativeLastProgressAt = 0;
+    nativeUnhealthySince = 0;
+    return;
+  }
+  if (health.routeKey !== nativeHealthKey) {
+    nativeHealthKey = health.routeKey;
+    nativeSeenSent = health.sent;
+    nativeLastProgressAt = now;
+    nativeUnhealthySince = 0;
+    return;
+  }
+  const audible = state.playing && !audio.paused && !audio.ended && !preview && !crossfadeIsFading() &&
+    !pauseFadePending && state.volume > 0.001 && audio.volume > 0.001;
+  if (!audible) {
+    nativeSeenSent = health.sent;
+    nativeLastProgressAt = now;
+    nativeUnhealthySince = 0;
+    return;
+  }
+  if (health.sent !== nativeSeenSent) {
+    nativeSeenSent = health.sent;
+    nativeLastProgressAt = now;
+    nativeUnhealthySince = 0;
+    return;
+  }
+  if (lastTickGapMs > 1500) {
+    nativeLastProgressAt = now;
+    return;
+  }
+  if (nativeLastProgressAt === 0) {
+    nativeLastProgressAt = now;
+    return;
+  }
+  if (now - nativeLastProgressAt < 3500) return;
+  const level = outputLevel();
+  if (level !== null && level > 0.0015) {
+    if (nativeUnhealthySince === 0) nativeUnhealthySince = now;
+    if (now - nativeUnhealthySince < 1200) return;
+    console.warn('[player] native output stalled while upstream signal present; falling back', {
+      sent: health.sent,
+      dropped: health.dropped,
+      connected: health.connected,
+      statsAgeMs: Math.round(health.statsAgeMs),
+      level,
+    });
+    nativeSeenSent = -1;
+    nativeLastProgressAt = 0;
+    nativeUnhealthySince = 0;
+    fallbackToLocalAudioOutput('worker-stalled');
+  } else {
+    nativeUnhealthySince = 0;
+  }
+}
+
 function tick(): void {
   rafId = 0;
   if (!state.track) return;
-  healPlayback();
-  repairOutputGates();
-  silenceWatchdog();
-  // 兜底：引擎若在淡化中途自行取消（例如计划过期），界面不能停在已经切过去的 B 上。
-  if (preview && !crossfadeIsFading()) restorePreview('engine-stopped');
-  // 引擎永远看「正在淡出的 A」的进度；界面在过渡中看正在淡入的 B（preview）。
-  const deckPos = positionMs();
-  const deckDur = durationMs();
-  const nextPos = preview ? previewPositionMs() : deckPos;
-  const nextDur = preview ? preview.durationMs : deckDur;
-  enforceBarLoop(deckPos);
-  if (
-    Math.abs(nextPos - state.positionMs) > 40 ||
-    Math.abs(nextDur - state.durationMs) > 200 ||
-    state.playing !== !audio.paused ||
-    Math.abs(audio.playbackRate - state.rate) > 0.001
-  ) {
-    setState({
-      positionMs: nextPos,
-      durationMs: nextDur,
-      playing: !audio.paused,
-      rate: audio.playbackRate,
-      loadedMs: bufferedAheadMs(audio),
-    });
+  const now = performance.now();
+  lastTickGapMs = now - lastTickAt;
+  lastTickAt = now;
+  try {
+    healPlayback();
+    repairOutputGates();
+    silenceWatchdog();
+    nativeOutputWatchdog();
+    playbackHealthWatchdog();
+    // 兜底：引擎若在淡化中途自行取消（例如计划过期），界面不能停在已经切过去的 B 上。
+    if (preview && !crossfadeIsFading()) restorePreview('engine-stopped');
+    // 引擎永远看「正在淡出的 A」的进度；界面在过渡中看正在淡入的 B（preview）。
+    const deckPos = positionMs();
+    const deckDur = durationMs();
+    const nextPos = preview ? previewPositionMs() : deckPos;
+    const nextDur = preview ? preview.durationMs : deckDur;
+    enforceBarLoop(deckPos);
+    if (
+      Math.abs(nextPos - state.positionMs) > 40 ||
+      Math.abs(nextDur - state.durationMs) > 200 ||
+      state.playing !== !audio.paused ||
+      Math.abs(audio.playbackRate - state.rate) > 0.001
+    ) {
+      setState({
+        positionMs: nextPos,
+        durationMs: nextDur,
+        playing: !audio.paused,
+        rate: audio.playbackRate,
+        loadedMs: bufferedAheadMs(audio),
+      });
+    }
+    // 到点就起播 B 并开始等功率交叉淡化（内部有开关/图表/过期守卫）。
+    crossfadeTick(deckPos, deckDur);
+    maybeReport();
+  } catch (err) {
+    // tick 自身绝不能因一次异常停摆：否则进度/看门狗全部冻结，界面却还停在播放态。
+    console.warn('[player] tick failed', err);
+  } finally {
+    scheduleTick();
   }
-  // 到点就起播 B 并开始等功率交叉淡化（内部有开关/图表/过期守卫）。
-  crossfadeTick(deckPos, deckDur);
-  scheduleTick();
-  maybeReport();
 }
 
 function scheduleTick(): void {
@@ -1102,6 +1284,30 @@ function onError(element: HTMLAudioElement): void {
     audio.removeAttribute('src');
     return;
   }
+  if (track.source !== 'local' && playHealthKey === trackKeyOf(track) && playHealthReloads < 2) {
+    // 取流被上游中断 / 流代理 Abort 时，先保留进度重取同一首；重试仍失败才按坏源跳过。
+    const now = performance.now();
+    const at = Math.max(0, Math.max(Math.round(positionMs()), state.positionMs) - 1000);
+    playHealthReloads += 1;
+    playHealthLastReloadAt = now;
+    playHealthSameSince = now;
+    playHealthLastPos = -1;
+    playHealthStablePos = at;
+    console.warn('[player] stream error; retrying same track', {
+      title: track.title,
+      attempt: playHealthReloads,
+      at,
+      code: audio.error?.code,
+    });
+    suppressAirplayFlush(2500);
+    recoveringStalledTrack = true;
+    try {
+      load(state.index, true, at);
+    } finally {
+      recoveringStalledTrack = false;
+    }
+    return;
+  }
   console.warn('[player] audio error', track.title, audio.error?.code, audio.error?.message);
   skipBrokenTrack(track, 'audio-error');
 }
@@ -1257,6 +1463,7 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
       if (!track) { stop(); return; }
     }
   }
+  if (!recoveringStalledTrack) resetPlayHealth(trackKeyOf(track));
   // 悬停试听交接：从曲内指定位置开始（普通切歌是 0）。
   const startOffsetSec = Math.max(0, startMs) / 1000;
   const startPositionMs = startOffsetSec > 0 ? Math.round(startOffsetSec * 1000) : 0;
@@ -1327,7 +1534,7 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
     const watchdog = ++loadWatchdogToken;
     window.setTimeout(() => {
       if (watchdog !== loadWatchdogToken) return;
-      if (state.track?.id !== track.id || state.playing || !state.loading) return;
+      if (state.track?.id !== track.id || state.index !== index || !state.loading) return;
       if (audio.readyState >= 2) return;
       skipBrokenTrack(track, 'load-timeout');
     }, 12_000);

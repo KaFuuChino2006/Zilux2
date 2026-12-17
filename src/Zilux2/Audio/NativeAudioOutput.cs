@@ -19,6 +19,9 @@ internal sealed class NativeAudioOutput : IDisposable
     private long _lastPushTicks;
     private bool _disposed;
 
+    /// <summary>渲染线程异常退出 / 设备失效时触发（任意线程）。页面据此自动降级回系统输出。</summary>
+    public event Action<string>? Faulted;
+
     public bool IsRunning
     {
         get
@@ -39,16 +42,22 @@ internal sealed class NativeAudioOutput : IDisposable
             _tapId = -1;
             _lastPushTicks = 0;
         }
-        try { previous?.Dispose(); } catch (Exception) { /* ignore */ }
+        if (previous is not null)
+        {
+            previous.Faulted -= OnRendererFaulted;
+            try { previous.Dispose(); } catch (Exception) { /* ignore */ }
+        }
 
         var rate = Math.Clamp(sourceRate, 8000, 192000);
         var renderer = new LocalMonitorRenderer(rate, 2, TargetDelayMilliseconds, deviceName);
+        renderer.Faulted += OnRendererFaulted;
         try
         {
             renderer.Start();
         }
         catch
         {
+            renderer.Faulted -= OnRendererFaulted;
             try { renderer.Dispose(); } catch (Exception) { /* ignore */ }
             throw;
         }
@@ -57,11 +66,28 @@ internal sealed class NativeAudioOutput : IDisposable
         {
             if (_disposed)
             {
+                renderer.Faulted -= OnRendererFaulted;
                 try { renderer.Dispose(); } catch (Exception) { /* ignore */ }
                 return;
             }
             _renderer = renderer;
         }
+    }
+
+    private void OnRendererFaulted(string reason)
+    {
+        LocalMonitorRenderer? previous;
+        lock (_sync)
+        {
+            previous = _renderer;
+            if (previous is null) return;
+            _renderer = null;
+            _tapId = -1;
+            _lastPushTicks = 0;
+        }
+        previous.Faulted -= OnRendererFaulted;
+        try { previous.Dispose(); } catch (Exception) { /* ignore */ }
+        try { Faulted?.Invoke(reason); } catch (Exception) { /* 页面可能已销毁 */ }
     }
 
     /// <summary>推入一段交错双声道 Float32 PCM（frames 帧）。tapId 用于丢弃旧页面/旧节点迟到的数据。</summary>
@@ -109,7 +135,11 @@ internal sealed class NativeAudioOutput : IDisposable
             _tapId = -1;
             _lastPushTicks = 0;
         }
-        try { previous?.Dispose(); } catch (Exception) { /* ignore */ }
+        if (previous is not null)
+        {
+            previous.Faulted -= OnRendererFaulted;
+            try { previous.Dispose(); } catch (Exception) { /* ignore */ }
+        }
     }
 
     public void Dispose()
@@ -123,6 +153,10 @@ internal sealed class NativeAudioOutput : IDisposable
             _tapId = -1;
             _lastPushTicks = 0;
         }
-        try { previous?.Dispose(); } catch (Exception) { /* ignore */ }
+        if (previous is not null)
+        {
+            previous.Faulted -= OnRendererFaulted;
+            try { previous.Dispose(); } catch (Exception) { /* ignore */ }
+        }
     }
 }

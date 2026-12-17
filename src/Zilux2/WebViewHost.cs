@@ -454,6 +454,7 @@ internal sealed class WebViewHost : IDisposable
             _airplay.PlaybackStateReceived += OnAirPlayPlaybackState;
             _airplay.OccupancyChanged += OnAirPlayOccupancyChanged;
         }
+        _nativeAudio.Faulted += OnNativeAudioRendererFaulted;
     }
 
     /// <summary>
@@ -574,6 +575,8 @@ internal sealed class WebViewHost : IDisposable
             if (App.Online is { } onlineService)
             {
                 onlineService.OpenDevTools = OpenDevToolsWindow;
+                // 原生音频输出：页面音频 Worker 经本机 WebSocket 直送 PCM，由 NativeAudioOutput 独立线程消费。
+                onlineService.NativeAudioPush = _nativeAudio.Push;
             }
 
             // 注入窗口边缘缩放监听（见 EdgeResizeScript 注释）。失败只损失贴边缩放，不阻断启动。
@@ -821,6 +824,7 @@ internal sealed class WebViewHost : IDisposable
         _updates?.Dispose();
         // 先停本地目录监听，避免 WebView2 销毁后还有后台扫描往页面推消息。
         _localMusic.Dispose();
+        _nativeAudio.Faulted -= OnNativeAudioRendererFaulted;
         _nativeAudio.Dispose();
         DetachAudio();
         if (_media is not null)
@@ -2023,6 +2027,13 @@ internal sealed class WebViewHost : IDisposable
             (ok ? "true" : "false") + ",\"tap\":" + tap + ",\"error\":" +
             JsonSerializer.Serialize(error ?? string.Empty) + "}}";
         PostJson(payload);
+    }
+
+    private void OnNativeAudioRendererFaulted(string reason)
+    {
+        if (_disposed) return;
+        HostLog.Warn($"[nativeAudio] renderer fault: {reason}");
+        PostNativeAudioResult(false, reason, -1);
     }
 
     /// <summary>Windows 默认播放设备变了：通知页面让原生输出跟随重建（页面自行判断是否点选固定设备）。</summary>

@@ -64,10 +64,16 @@ internal sealed class LocalMonitorRenderer : IDisposable
 
     private long _underrunFrames;
     private long _droppedFrames;
+    /// <summary>上一块已经淡出或完全静音，下一段有效音频需要从 0 淡入，避免欠载/追帧恢复时的阶跃爆音。</summary>
+    private bool _fadeInPending = true;
+    private long _lastUnderrunLogTicks;
     private Thread? _thread;
     private CancellationTokenSource? _cts;
     private volatile bool _running;
     private bool _disposed;
+
+    /// <summary>渲染线程因设备/缓冲区错误退出时触发（参数为原因）；宿主据此通知页面自动降级。</summary>
+    public event Action<string>? Faulted;
 
     public LocalMonitorRenderer(int sourceRate, int sourceChannels, int targetDelayMilliseconds, string? deviceName = null)
     {
@@ -380,28 +386,44 @@ internal sealed class LocalMonitorRenderer : IDisposable
     private void RenderLoop(CancellationToken token)
     {
         var channels = _deviceChannels;
+        string? fault = null;
 
         while (!token.IsCancellationRequested)
         {
             try
             {
-                if (_client.GetCurrentPadding(out var padding) >= 0)
+                var hr = _client.GetCurrentPadding(out var padding);
+                if (hr < 0)
                 {
-                    var free = SafeBufferFrames - (int)padding;
-                    if (free > 0)
-                    {
-                        // 一次把设备能吃的全喂满：限制每次帧数会让队列越积越深（实测 640ms 音频
-                        // 积到 479ms），延迟就从 160ms 慢慢漂到半秒。
-                        WriteBlock(free, channels);
-                    }
+                    fault = $"GetCurrentPadding failed 0x{hr:X8}";
+                    break;
+                }
+                var free = SafeBufferFrames - (int)padding;
+                if (free > 0)
+                {
+                    // 一次把设备能吃的全喂满：限制每次帧数会让队列越积越深（实测 640ms 音频
+                    // 积到 479ms），延迟就从 160ms 慢慢漂到半秒。
+                    WriteBlock(free, channels);
                 }
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                fault = $"{exception.GetType().Name}: {exception.Message}";
                 break;
             }
 
-            token.WaitHandle.WaitOne(2);
+            if (token.WaitHandle.WaitOne(2)) break;
+        }
+
+        if (fault is not null && !token.IsCancellationRequested)
+        {
+            HostLog.Warn($"[nativeAudio] renderer faulted: {fault}");
+            try { Faulted?.Invoke(fault); } catch (Exception) { /* 页面可能已销毁 */ }
+            if (_running)
+            {
+                _running = false;
+                try { _cts?.Cancel(); } catch (Exception) { /* ignore */ }
+            }
         }
     }
 
@@ -412,15 +434,24 @@ internal sealed class LocalMonitorRenderer : IDisposable
     {
         if (frames <= 0 || _renderClient is null) return;
 
-        if (_renderClient.GetBuffer((uint)frames, out var ptr) < 0 || ptr == IntPtr.Zero) return;
+        var getBufferHr = _renderClient.GetBuffer((uint)frames, out var ptr);
+        if (getBufferHr < 0 || ptr == IntPtr.Zero)
+        {
+            throw new InvalidOperationException($"GetBuffer failed 0x{getBufferHr:X8}");
+        }
 
-        // 苹果那套「带播放时刻的音频块」：每一帧的声音都有一个应该被听到的绝对时刻
-        // （进队时刻 + targetDelay）。这里按时间线算「到这一块为止本该送出多少帧」，
-        // 而不是猜环形缓冲该有多深 —— 于是页面 tap 的时钟快慢、声卡的时钟快慢都只表现为
-        // 「多了就丢、少了就补静音」，延迟永远等于 targetDelay，不会累积漂移。
-        // 纯粹的「定深 FIFO」：环里留 targetFrames 帧就是为了做出 targetDelay 的延迟，
-        // 每块要多少就取多少，绝不按绝对时刻去追/跳（追与跳都会在输出上留下断点，就是爆音）。
+        // 定深 FIFO：环里保留 targetFrames 帧来形成 targetDelay。页面送流偶尔停顿、
+        // 成串补送或瞬时积压时，不能直接截断补零或硬跳帧——这会在输出上留下阶跃，
+        // 听感就是爆音。欠载、低水位与积压重同步统一走 8ms 余弦淡出/淡入，
+        // 听感只剩很轻的呼吸而不是咔哒声。
         var take = 0;
+        var skipped = 0;
+        var shortage = false;
+        var lowWater = false;
+        var fadeFrames = Math.Clamp(_deviceRate / 125, 64, 4096);
+        var total = frames * channels;
+        Array.Clear(_pending, 0, Math.Min(_pending.Length, total));
+
         lock (_sync)
         {
             if (!_primed)
@@ -433,24 +464,20 @@ internal sealed class LocalMonitorRenderer : IDisposable
                 take = (int)Math.Min(_count, Math.Max(0, frames));
             }
 
-            // 源比声卡快时环会缓慢积压，超过目标 10 ms 就丢最旧的，延迟不许往上飘。
+            var remaining = _count - take;
+            // 源比声卡快时环会缓慢积压，超过目标 10 ms 就准备重同步；重同步不硬跳，
+            // 而是当前块先平滑淡出，再从环里丢掉超出的旧帧，下一块淡入。
             var slack = Math.Max(1, _deviceRate / 100);
-            var backlog = _count - _targetFrames - (frames - take);
+            var backlog = remaining - _targetFrames;
             if (backlog > slack)
             {
-                var slip = Math.Min(backlog - slack, Math.Max(1, frames / 8));
-                _readFrame = (_readFrame + slip) % _capacityFrames;
-                _count -= slip;
-                Interlocked.Add(ref _droppedFrames, slip);
+                skipped = Math.Min(backlog - slack, Math.Max(1, frames / 4));
             }
-        }
 
-        var total = frames * channels;
-        Array.Clear(_pending, 0, Math.Min(_pending.Length, total));
+            shortage = _primed && take < frames;
+            lowWater = take > 0 && remaining < fadeFrames && skipped == 0;
 
-        if (take > 0)
-        {
-            lock (_sync)
+            if (take > 0)
             {
                 var first = Math.Min(take, _capacityFrames - _readFrame);
                 WriteChannels(_ring.AsSpan(_readFrame * 2, first * 2), first, 0, channels);
@@ -463,12 +490,42 @@ internal sealed class LocalMonitorRenderer : IDisposable
                 _readFrame = (_readFrame + take) % _capacityFrames;
                 _count -= take;
                 _consumedFrames += take;
+
+                if (_fadeInPending)
+                {
+                    ApplyFadeIn(take, channels, fadeFrames);
+                    _fadeInPending = false;
+                }
+                if (shortage || lowWater || skipped > 0)
+                {
+                    ApplyFadeOut(take, channels, fadeFrames);
+                    _fadeInPending = true;
+                }
+            }
+            else if (_primed)
+            {
+                _fadeInPending = true;
+            }
+
+            if (skipped > 0)
+            {
+                _readFrame = (_readFrame + skipped) % _capacityFrames;
+                _count -= skipped;
+                Interlocked.Add(ref _droppedFrames, skipped);
+                _fadeInPending = true;
             }
         }
 
-        if (take < frames)
+        if (shortage)
         {
-            Interlocked.Add(ref _underrunFrames, frames - take);
+            var totalUnderrun = Interlocked.Add(ref _underrunFrames, frames - take);
+            var nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_lastUnderrunLogTicks == 0 ||
+                (nowTicks - _lastUnderrunLogTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency >= 1000)
+            {
+                _lastUnderrunLogTicks = nowTicks;
+                HostLog.Warn($"[nativeAudio] underrun totalFrames={totalUnderrun} droppedFrames={Interlocked.Read(ref _droppedFrames)}");
+            }
         }
 
         try
@@ -477,8 +534,46 @@ internal sealed class LocalMonitorRenderer : IDisposable
         }
         finally
         {
-            _renderClient.ReleaseBuffer((uint)frames, 0);
+            var releaseHr = _renderClient.ReleaseBuffer((uint)frames, 0);
+            if (releaseHr < 0)
+            {
+                throw new InvalidOperationException($"ReleaseBuffer failed 0x{releaseHr:X8}");
+            }
+        }
+    }
 
+    private void ApplyFadeIn(int played, int channels, int fadeFrames)
+    {
+        var count = Math.Min(played, fadeFrames);
+        if (count <= 0) return;
+        for (var i = 0; i < count; i++)
+        {
+            // 可用帧不足一个完整淡变时，在已有帧内完成整段淡入，避免下一块开头残留阶跃。
+            var t = (i + 0.5f) / count;
+            var gain = 0.5f - 0.5f * MathF.Cos(MathF.PI * t);
+            var index = i * channels;
+            for (var c = 0; c < channels && index + c < _pending.Length; c++)
+            {
+                _pending[index + c] *= gain;
+            }
+        }
+    }
+
+    private void ApplyFadeOut(int played, int channels, int fadeFrames)
+    {
+        var count = Math.Min(played, fadeFrames);
+        if (count <= 0) return;
+        for (var i = 0; i < count; i++)
+        {
+            // 欠载块可能比淡变窗口短：在最后这些有效帧内淡到 0，再进静音，避免半途截断的咔哒。
+            var t = (i + 0.5f) / count;
+            var gain = 0.5f + 0.5f * MathF.Cos(MathF.PI * t);
+            var frame = played - count + i;
+            var index = frame * channels;
+            for (var c = 0; c < channels && index + c < _pending.Length; c++)
+            {
+                _pending[index + c] *= gain;
+            }
         }
     }
 

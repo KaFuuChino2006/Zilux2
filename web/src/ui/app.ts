@@ -681,6 +681,7 @@ const SETTINGS_PANE_NOTES: Record<string, string> = {
   general: '全局偏好：启动画面与窗口行为、关闭/托盘方式、开机自启、语言与桌面歌词。这里的选择会影响到软件启动和退出时的表现。',
   guide: '操作说明与提示：重看任意一段导览、开关“进入新页面时显示提示”、重置全部进度。',
   wallpaper: '动态壁纸：素材库、当前壁纸的画布/性能设置、桌面接管与暂停策略。壁纸层会盖住页面底图。',
+  osd: '桌面胶囊（灵动岛）：歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示的悬浮胶囊；可单独开关，并设置截图/录屏可见、悬停控制、歌词、频谱与系统音量键接管。',
   appearance: '外观与个性化：主题、配色、字体、界面密度、圆角与动效强度；改动会即时套到所有页面。',
   playback: '播放：播放模式、音量与输出设备、淡入淡出、无缝衔接、音质与睡眠定时。这里只影响播放链路。',
   systemAudio: '系统音频：切换 Windows 的默认播放设备，并可把 Zilux2 自己的输出立即送往指定设备；两个快捷键用途不同，这里不录制或调节系统声音。',
@@ -721,7 +722,7 @@ const SETTINGS_SUBNAV: Record<string, SettingsSubGroupSpec[]> = {
       ],
     },
     // 兜底：以后在这个分类里加字段忘了登记，也不会「切到哪都显示」。
-    { key: 'system', label: '系统', labels: ['监控本地文件夹', '系统媒体控制', '桌面胶囊（灵动岛）'], fallback: true },
+    { key: 'system', label: '系统', labels: ['监控本地文件夹', '系统媒体控制'], fallback: true },
   ],
   appearance: [
     {
@@ -1657,6 +1658,12 @@ export class App {
     };
     window.addEventListener('zilux:track-skipped', onTrackSkipped);
     this.disposers.add(() => window.removeEventListener('zilux:track-skipped', onTrackSkipped));
+    // 原生音频输出（Worker/宿主渲染器）故障时播放器会自动降级回 WebView2 输出。
+    const onNativeOutputFallback = (): void => {
+      toast('原生音频输出异常，已自动切回系统输出', 'error');
+    };
+    window.addEventListener('zilux:native-output-fallback', onNativeOutputFallback);
+    this.disposers.add(() => window.removeEventListener('zilux:native-output-fallback', onNativeOutputFallback));
     this.localDispose = onLocalLibraryChange(() => {
       if (this.wall.kind === 'local' && this.stageLayer === this.wallHost) {
         if (localLibrary()) this.showLocal();
@@ -8660,7 +8667,8 @@ export class App {
 
       // 桌面胶囊（顶部 Acrylic 音乐 / 音频 OSD，也称灵动岛）
       // 总开关做成和上面系统选项一样的行内切换；其余子项由 syncConditionalFields 在关闭时整行禁用。
-      general.append(
+      const osd = section(
+        '桌面胶囊（灵动岛）',
         toggleField(
           '桌面胶囊（灵动岛）',
           '歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示桌面胶囊；关闭后立即收起并不再弹出，同时恢复 Windows 原生音量键反馈',
@@ -9620,7 +9628,7 @@ export class App {
           '在截图和录屏中显示', '悬停展开播放控制', '显示当前歌词', '显示真实音频频谱',
           '接管系统音量键', '全屏时自动避让', '自动收起前停留',
         ]) {
-          const field = fieldByLabel(general, label);
+          const field = fieldByLabel(osd, label);
           if (field) setControlDisabled(field, !state.osd.enabled);
         }
         const vocalTail = fieldByLabel(sound, '人声尾音');
@@ -9645,6 +9653,7 @@ export class App {
         { key: 'general', label: '通用', node: general },
         { key: 'guide', label: '操作说明', node: guidePane },
         { key: 'wallpaper', label: '动态壁纸', node: wallpaperPanel.root },
+        { key: 'osd', label: '桌面胶囊', node: osd },
         { key: 'appearance', label: '外观', node: appearance },
         { key: 'playback', label: '播放', node: playback },
         { key: 'systemAudio', label: '系统音频', node: systemAudio },

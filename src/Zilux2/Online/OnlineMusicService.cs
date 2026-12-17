@@ -109,6 +109,22 @@ internal sealed class OnlineMusicService : IDisposable
     /// </summary>
     internal Action? OpenDevTools { get; set; }
 
+    private Action<int, float[], int>? _nativeAudioPush;
+
+    /// <summary>
+    /// 原生音频输出回调（页面音频 Worker 经 /api/native-audio WebSocket 送来的 PCM）。
+    /// WebViewHost 在 CoreWebView2 就绪后接到 NativeAudioOutput.Push；服务提前启动时先缓存。
+    /// </summary>
+    internal Action<int, float[], int>? NativeAudioPush
+    {
+        get => _nativeAudioPush;
+        set
+        {
+            _nativeAudioPush = value;
+            if (_server is not null) _server.NativeAudioPush = value;
+        }
+    }
+
     public OnlineEndpoint? Endpoint { get; private set; }
 
     public string? FailureMessage { get; private set; }
@@ -148,6 +164,7 @@ internal sealed class OnlineMusicService : IDisposable
                 LocalPathResolver = rel => LocalPathResolver?.Invoke(rel),
                 LocalFileChanged = path => LocalFileChanged?.Invoke(path),
                 OpenDevTools = () => OpenDevTools?.Invoke(),
+                NativeAudioPush = _nativeAudioPush,
                 Wallpaper = _wallpaper,
                 Settings = _settings,
             };

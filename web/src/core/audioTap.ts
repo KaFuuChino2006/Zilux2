@@ -157,6 +157,145 @@ class ZiluxNativeOutProcessor extends AudioWorkletProcessor {
 registerProcessor('zilux-native-out', ZiluxNativeOutProcessor);
 `;
 
+const NATIVE_WORKER_SOURCE = `
+let audioPort = null;
+let ws = null;
+let endpoint = null;
+let tapId = 0;
+let stopped = false;
+let queue = [];
+let queuedFrames = 0;
+let reconnectTimer = 0;
+let sentBlocks = 0;
+let droppedBlocks = 0;
+const MAX_QUEUED_FRAMES = 96000;
+function post(event, detail) {
+  try { self.postMessage({ event: event, detail: detail }); } catch (e) {}
+}
+function postStats() {
+  post('stats', {
+    tap: tapId,
+    sent: sentBlocks,
+    dropped: droppedBlocks,
+    queued: queue.length,
+    queuedFrames: queuedFrames,
+    connected: !!ws && ws.readyState === 1,
+  });
+}
+function dropQueue() {
+  if (queuedFrames > 0) droppedBlocks += queue.length;
+  queue = [];
+  queuedFrames = 0;
+}
+function trimQueue() {
+  while (queuedFrames > MAX_QUEUED_FRAMES && queue.length) {
+    const block = queue.shift();
+    queuedFrames -= Math.floor(block.length / 2);
+    droppedBlocks += 1;
+  }
+}
+function writeFrame(pcm) {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  const out = new Uint8Array(4 + bytes.byteLength);
+  new DataView(out.buffer).setInt32(0, tapId, true);
+  out.set(bytes, 4);
+  ws.send(out.buffer);
+  sentBlocks += 1;
+  if (sentBlocks % 24 === 0) postStats();
+}
+function flush() {
+  while (ws && ws.readyState === 1 && queue.length && ws.bufferedAmount < 512 * 1024) {
+    const pcm = queue.shift();
+    queuedFrames -= Math.floor(pcm.length / 2);
+    try { writeFrame(pcm); }
+    catch (e) { queue.unshift(pcm); queuedFrames += Math.floor(pcm.length / 2); break; }
+  }
+}
+function sendBlock(pcm) {
+  const frames = Math.floor(pcm.length / 2);
+  if (frames < 1) return;
+  // 断线/重连期间直接丢块：不囤旧 PCM，避免重连后把几百毫秒前的音频灌给宿主（延迟+爆音）。
+  if (!ws || ws.readyState !== 1) {
+    droppedBlocks += 1;
+    return;
+  }
+  if (ws && ws.readyState === 1 && queue.length === 0 && ws.bufferedAmount < 512 * 1024) {
+    try { writeFrame(pcm); return; } catch (e) {}
+  }
+  queue.push(pcm);
+  queuedFrames += frames;
+  trimQueue();
+  flush();
+}
+function scheduleReconnect() {
+  if (stopped || reconnectTimer) return;
+  reconnectTimer = setTimeout(function () { reconnectTimer = 0; openSocket(); }, 500);
+}
+function openSocket() {
+  if (stopped || ws || !endpoint) return;
+  let sock;
+  try {
+    sock = new WebSocket('ws://127.0.0.1:' + endpoint.port + '/api/native-audio?token=' + encodeURIComponent(endpoint.token));
+  } catch (e) { scheduleReconnect(); return; }
+  sock.binaryType = 'arraybuffer';
+  ws = sock;
+  sock.onopen = function () {
+    if (ws !== sock) return;
+    dropQueue();
+    post('open', { tap: tapId });
+    postStats();
+    flush();
+  };
+  sock.onclose = function () {
+    if (ws !== sock) return;
+    ws = null;
+    dropQueue();
+    post('close', { tap: tapId, sent: sentBlocks, dropped: droppedBlocks });
+    if (!stopped) scheduleReconnect();
+  };
+  sock.onerror = function () { try { sock.close(); } catch (e) {} };
+  sock.onmessage = function () {};
+}
+function onAudio(event) {
+  const raw = event.data && event.data.pcm;
+  if (!raw || typeof raw.length !== 'number') return;
+  const pcm = raw instanceof Float32Array ? raw : new Float32Array(raw);
+  sendBlock(pcm);
+}
+self.onmessage = function (event) {
+  const port = event.ports && event.ports[0];
+  if (port) {
+    audioPort = port;
+    audioPort.onmessage = onAudio;
+    audioPort.start();
+    return;
+  }
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'endpoint') {
+    endpoint = { port: data.port, token: data.token };
+    openSocket();
+  } else if (data.type === 'tap') {
+    tapId = data.tap | 0;
+  } else if (data.type === 'stop') {
+    stopped = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    try {
+      if (audioPort) {
+        audioPort.postMessage({ stop: true });
+        audioPort.close();
+      }
+    } catch (e) {}
+    try { if (ws) ws.close(); } catch (e) {}
+    self.close();
+  }
+};
+setInterval(function () {
+  if (stopped) return;
+  postStats();
+}, 1000);
+`;
+
 let audio: HTMLAudioElement | null = null;
 let context: AudioContext | null = null;
 let mediaSource: MediaElementAudioSourceNode | null = null;
@@ -252,6 +391,77 @@ let nativeTapId = 0;
 let nativeModuleContext: AudioContext | null = null;
 let nativeModuleLoading: Promise<boolean> | null = null;
 let nativeHostReady = true;
+let nativeWorker: Worker | null = null;
+let nativeOnlineEndpoint: { port: number; token: string } | null = null;
+interface NativeWorkerStats {
+  tap: number;
+  sent: number;
+  dropped: number;
+  queued: number;
+  queuedFrames: number;
+  connected: boolean;
+  at: number;
+}
+let nativeLastStats: NativeWorkerStats | null = null;
+let nativeRuntimeBlockedKey = '';
+
+export interface NativeOutputHealth {
+  active: boolean;
+  worker: boolean;
+  hasStats: boolean;
+  tap: number;
+  connected: boolean;
+  sent: number;
+  dropped: number;
+  queued: number;
+  queuedFrames: number;
+  statsAgeMs: number;
+  routeKey: string;
+}
+
+/** 原生输出健康快照：供播放器判断 Worker→宿主这条路是否还在真的送音频。 */
+export function nativeOutputHealth(): NativeOutputHealth {
+  const stats = nativeLastStats;
+  return {
+    active: nativeActive && nativeNode !== null,
+    worker: nativeWorker !== null,
+    hasStats: !!stats && stats.tap === nativeTapId,
+    tap: nativeTapId,
+    connected: stats?.connected === true,
+    sent: stats?.sent ?? 0,
+    dropped: stats?.dropped ?? 0,
+    queued: stats?.queued ?? 0,
+    queuedFrames: stats?.queuedFrames ?? 0,
+    statsAgeMs: stats ? Math.max(0, performance.now() - stats.at) : 0,
+    routeKey: nativeRouteKey,
+  };
+}
+
+function notifyNativeFallback(reason: string): void {
+  try {
+    window.dispatchEvent(new CustomEvent('zilux:native-output-fallback', { detail: { reason } }));
+  } catch {
+    /* 事件派发失败不影响降级 */
+  }
+}
+
+/**
+ * 原生通道运行时故障（Worker 停送、WebSocket 断线、宿主渲染器失效）时的兜底：
+ * 停掉原生路由并把最终混音接回 WebView2 的 destination，避免「界面在放但没声」。
+ * 同一个设备/路由在本会话内不再自动重建；用户关开开关或切换输出设备会重试。
+ */
+export function fallbackToLocalAudioOutput(reason: string): boolean {
+  if (!nativeActive && !nativeNode) return false;
+  const key = nativeRouteKey;
+  if (key) {
+    nativeRuntimeBlockedKey = key;
+    nativeBlockedKey = key;
+  }
+  console.warn('[audioTap] native output failed; switching to WebView2 output:', reason);
+  teardownNativeRoute(true);
+  notifyNativeFallback(reason);
+  return true;
+}
 
 function encodeFloat32Base64(pcm: Float32Array): string {
   const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
@@ -274,11 +484,26 @@ function teardownNativeRoute(sendReset: boolean): void {
   const sink = nativeSink;
   const ctx = context;
   const wasActive = nativeActive;
+  const worker = nativeWorker;
+  nativeWorker = null;
+  if (worker) {
+    try {
+      worker.postMessage({ type: 'stop' });
+    } catch {
+      /* ignore */
+    }
+    try {
+      worker.terminate();
+    } catch {
+      /* ignore */
+    }
+  }
   nativeNode = null;
   nativeSink = null;
   nativeActive = false;
   nativeRouteKey = '';
   nativeTapId = 0;
+  nativeLastStats = null;
   if (node) {
     try {
       node.port.postMessage({ stop: true });
@@ -314,6 +539,120 @@ function teardownNativeRoute(sendReset: boolean): void {
     }
   }
   if (sendReset) sendNativeMessage({ action: 'reset' });
+}
+
+function resolveNativeEndpoint(): { port: number; token: string } | null {
+  if (nativeOnlineEndpoint) return nativeOnlineEndpoint;
+  const info = (window as unknown as { __ziluxOnline?: { port?: unknown; token?: unknown } }).__ziluxOnline;
+  if (info && Number(info.port) > 0 && typeof info.token === 'string' && info.token) {
+    nativeOnlineEndpoint = { port: Number(info.port), token: info.token };
+    return nativeOnlineEndpoint;
+  }
+  return null;
+}
+
+function attachMainNativeTransport(node: AudioWorkletNode, tapId: number): void {
+  node.port.onmessage = (event: MessageEvent) => {
+    if (node !== nativeNode) return;
+    const raw = event.data?.pcm as Float32Array | undefined;
+    if (!raw || typeof raw.length !== 'number' || raw.length < 2) return;
+    const pcm = raw instanceof Float32Array ? raw : new Float32Array(raw);
+    let data: string;
+    try {
+      data = encodeFloat32Base64(pcm);
+    } catch {
+      return;
+    }
+    sendNativeMessage({
+      action: 'push',
+      tap: tapId,
+      frames: Math.floor(pcm.length / 2),
+      data,
+    });
+  };
+}
+
+function attachWorkerNativeTransport(
+  node: AudioWorkletNode,
+  tapId: number,
+  endpoint: { port: number; token: string } | null,
+): boolean {
+  if (typeof Worker !== 'function') return false;
+  let url = '';
+  let worker: Worker;
+  try {
+    url = URL.createObjectURL(new Blob([NATIVE_WORKER_SOURCE], { type: 'application/javascript' }));
+    worker = new Worker(url);
+  } catch (error) {
+    console.warn('[audioTap] native output worker unavailable; keeping main-thread bridge', error);
+    return false;
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+  }
+  worker.onmessage = (event: MessageEvent) => {
+    if (worker !== nativeWorker) return;
+    const data = event.data as { event?: string; detail?: unknown } | null;
+    if (!data || typeof data !== 'object') return;
+    if (data.event === 'stats') {
+      const raw = data.detail as Partial<NativeWorkerStats> | null;
+      if (!raw || typeof raw !== 'object') return;
+      nativeLastStats = {
+        tap: Number(raw.tap) | 0,
+        sent: Math.max(0, Number(raw.sent) | 0),
+        dropped: Math.max(0, Number(raw.dropped) | 0),
+        queued: Math.max(0, Number(raw.queued) | 0),
+        queuedFrames: Math.max(0, Number(raw.queuedFrames) | 0),
+        connected: raw.connected === true,
+        at: performance.now(),
+      };
+      try {
+        (window as unknown as { __ziluxNativeStats?: unknown }).__ziluxNativeStats = data.detail;
+      } catch {
+        /* ignore */
+      }
+    } else if (data.event === 'close') {
+      nativeLastStats = {
+        tap: nativeTapId,
+        sent: nativeLastStats?.sent ?? 0,
+        dropped: nativeLastStats?.dropped ?? 0,
+        queued: 0,
+        queuedFrames: 0,
+        connected: false,
+        at: performance.now(),
+      };
+    } else if (data.event === 'open') {
+      nativeLastStats = {
+        tap: nativeTapId,
+        sent: nativeLastStats?.sent ?? 0,
+        dropped: nativeLastStats?.dropped ?? 0,
+        queued: 0,
+        queuedFrames: 0,
+        connected: true,
+        at: performance.now(),
+      };
+    }
+  };
+  worker.onerror = (event) => {
+    console.warn('[audioTap] native output worker error', event.message || '');
+  };
+  try {
+    if (endpoint) {
+      worker.postMessage({ type: 'endpoint', port: endpoint.port, token: endpoint.token });
+    }
+    worker.postMessage({ type: 'tap', tap: tapId });
+    // 把 Worklet 的端口直接转移给 Worker：PCM 从此不再经过主线程。
+    worker.postMessage(node.port, [node.port]);
+  } catch (error) {
+    console.warn('[audioTap] native output worker setup failed; keeping main-thread bridge', error);
+    try {
+      worker.terminate();
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+  nativeWorker = worker;
+  return true;
 }
 
 async function ensureNativeModule(ctx: AudioContext): Promise<boolean> {
@@ -353,11 +692,13 @@ async function syncNativeOutput(state: AppAudioOutputState): Promise<void> {
     teardownNativeRoute(wasActive);
     nativeHostReady = true;
     nativeBlockedKey = '';
+    nativeRuntimeBlockedKey = '';
     return;
   }
   if (!hostAvailable()) return;
   const key = `${state.sinkId}|${state.deviceLabel}|${state.revision}`;
   if (nativeActive && nativeRouteKey === key && nativeNode) return;
+  if (nativeRuntimeBlockedKey === key) return;
   if (nativeBlockedKey === key) return;
   if (!nativeHostReady) return;
 
@@ -395,24 +736,11 @@ async function syncNativeOutput(state: AppAudioOutputState): Promise<void> {
     sink.connect(ctx.destination);
     node.port.postMessage({ block: NATIVE_BLOCK_FRAMES });
     const tapId = ++nativeTapSeq;
-    node.port.onmessage = (event: MessageEvent) => {
-      if (node !== nativeNode) return;
-      const raw = event.data?.pcm as Float32Array | undefined;
-      if (!raw || typeof raw.length !== 'number' || raw.length < 2) return;
-      const pcm = raw instanceof Float32Array ? raw : new Float32Array(raw);
-      let data: string;
-      try {
-        data = encodeFloat32Base64(pcm);
-      } catch {
-        return;
-      }
-      sendNativeMessage({
-        action: 'push',
-        tap: tapId,
-        frames: Math.floor(pcm.length / 2),
-        data,
-      });
-    };
+    const endpoint = resolveNativeEndpoint();
+    // 即使此刻 online 端点还没到（页面刚启动时状态消息可能稍后才重放），也先走 Worker：
+    // 端点到达后由 initNativeAudioOutput 的 online 分支补发给 Worker 建立 WebSocket。
+    const bridgedByWorker = attachWorkerNativeTransport(node, tapId, endpoint);
+    if (!bridgedByWorker) attachMainNativeTransport(node, tapId);
     // 先把输出从 Chromium destination 转到原生节点，再通知宿主建立渲染器（消息按顺序到达，
     // 第一块 PCM 要等 1024 帧之后才来，config 一定先被处理）。
     try {
@@ -457,6 +785,22 @@ export function initNativeAudioOutput(): void {
   nativeStarted = true;
   if (hostAvailable()) {
     host.onMessage((message) => {
+      if (message.type === 'host' && message.event === 'online') {
+        const info = (message.payload ?? {}) as { port?: unknown; token?: unknown };
+        if (Number(info.port) > 0 && typeof info.token === 'string' && info.token) {
+          nativeOnlineEndpoint = { port: Number(info.port), token: info.token };
+          try {
+            nativeWorker?.postMessage({
+              type: 'endpoint',
+              port: nativeOnlineEndpoint.port,
+              token: nativeOnlineEndpoint.token,
+            });
+          } catch {
+            /* ignore */
+          }
+        }
+        return;
+      }
       if (message.type !== 'host' || message.event !== 'nativeAudio') return;
       const payload = (message.payload ?? {}) as {
         ok?: boolean;
@@ -476,9 +820,14 @@ export function initNativeAudioOutput(): void {
       if (payload.ok === false) {
         if (typeof payload.tap === 'number' && payload.tap >= 0 && payload.tap !== nativeTapId) return;
         console.warn('[audioTap] host native output failed', payload.error ?? '');
+        const failedKey = nativeRouteKey;
         nativeHostReady = false;
-        nativeBlockedKey = nativeRouteKey;
+        if (failedKey) {
+          nativeBlockedKey = failedKey;
+          nativeRuntimeBlockedKey = failedKey;
+        }
         teardownNativeRoute(false);
+        notifyNativeFallback(payload.error || 'host-renderer-failed');
       }
     });
   }
