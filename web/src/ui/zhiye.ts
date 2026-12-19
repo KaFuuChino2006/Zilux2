@@ -331,10 +331,11 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       clockMs = reported;
       return clockMs;
     }
-    clockMs += step;
+    const rate = state.playing && Number.isFinite(state.rate) && state.rate > 0 ? state.rate : 1;
+    clockMs += step * rate;
     const delta = reported - clockMs;
     if (Math.abs(delta) > 400) clockMs = reported;
-    else if (delta > 0) clockMs += Math.min(6, delta * 0.15);
+    else if (delta > 0) clockMs += Math.min(6 * Math.max(1, rate), delta * 0.15);
     else clockMs += Math.max(-0.6, delta * 0.06);
     return Math.max(0, clockMs);
   };

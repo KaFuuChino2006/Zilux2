@@ -59,7 +59,7 @@ test('歌词页整页覆盖时导航条彻底停用', () => {
   assert.match(app, /pointerY = event\.clientY;[\s\S]{0,80}if \(this\.dockSuspended\) return;/, '悬停判定最早处返回');
   assert.match(app, /const summon = async \(centerX: number, centerY: number\): Promise<void> => \{[\s\S]{0,80}if \(this\.dockSuspended\) return;/, '歌词页里右键不召唤');
   assert.match(app, /this\.root\.classList\.add\('is-lyrics-open'\);[\s\S]{0,220}this\.dockSuspend\?\.\(true\);/, '进歌词页就停用');
-  assert.match(app, /this\.stage\.inert = false;[\s\S]{0,220}this\.dockSuspend\?\.\(false\);/, '出歌词页再恢复');
+  assert.match(app, /this\.stage\.removeAttribute\('aria-hidden'\);[\s\S]{0,360}this\.dockSuspend\?\.\(false\);/, '出歌词页再恢复（移除 aria-hidden，不切 inert）');
   assert.match(app, /this\.dockSuspend\?\.\(false\);[\s\S]{0,80}this\.refreshWallShortcuts\(\);/, '恢复后才刷新快捷入口');
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'styles', 'app.css'), 'utf8'), /\.rail\.nav-dock\.is-dock-suspended \{[\s\S]{0,160}visibility: hidden !important;/, 'CSS 里连悬停也关掉');
 });

@@ -124,7 +124,8 @@ function playbackMock() {
     state, listeners,
     api: {
       onPlayer(fn) { listeners.add(fn); fn(state); return () => listeners.delete(fn); },
-      playerState: () => state, peekUpcoming: () => null, getTransitionTarget: () => null,
+      playerState: () => state, lyricClockPositionMs: () => state.positionMs, lyricClockRate: () => state.rate ?? 1,
+      peekUpcoming: () => null, getTransitionTarget: () => null,
     },
   };
 }

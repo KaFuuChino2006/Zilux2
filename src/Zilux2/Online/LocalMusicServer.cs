@@ -1360,12 +1360,21 @@ internal sealed partial class LocalMusicServer : IDisposable
             totalBytes = model.TotalBytes,
             message = model.Message,
             downloadUrl = model.DownloadUrl,
+            mirrors = model.Mirrors,
+            defaultMirrors = model.DefaultMirrors,
         }).ToArray();
         var backend = manager.Backend();
+        var modelSettings = StemModelSettings.Snapshot();
 
         WriteJson(context, 200, JsonSerializer.Serialize(new
         {
             models,
+            settings = new
+            {
+                directory = modelSettings.Directory,
+                defaultDirectory = modelSettings.DefaultDirectory,
+                custom = modelSettings.Custom,
+            },
             backend = new
             {
                 preference = backend.Preference,
@@ -1390,8 +1399,9 @@ internal sealed partial class LocalMusicServer : IDisposable
     }
 
     /// <summary>
-    /// POST /api/stems/models：?model=&lt;six|vocals&gt;&amp;action=download|verify|cancel，
-    /// 或 ?action=backend&amp;value=auto|cpu|cuda。返回和 GET 同样的整包快照。
+    /// POST /api/stems/models：?model=&lt;six|vocals&gt;&amp;action=download|verify|cancel|set-mirrors，
+    /// 或 ?action=backend&amp;value=auto|cpu|cuda、?action=choose-directory|reset-directory。
+    /// 返回和 GET 同样的整包快照。
     /// </summary>
     private int HandleStemModelsAction(HttpListenerContext context)
     {
@@ -1433,12 +1443,91 @@ internal sealed partial class LocalMusicServer : IDisposable
             case "gpu-cancel":
                 StemGpuRuntime.Cancel();
                 break;
+            case "set-mirrors":
+                if (!manager.TrySetMirrors(modelId, query["value"], out var mirrorError))
+                {
+                    return WriteStemsError(context, 400, 0, "invalid-mirror", mirrorError);
+                }
+
+                break;
+            case "reset-directory":
+                if (!manager.TrySetDirectory(null, out var resetDirectoryError))
+                {
+                    return WriteStemsError(context, 409, 0, "directory-busy", resetDirectoryError);
+                }
+
+                break;
+            case "choose-directory":
+                if (!manager.CanChangeDirectory(out var directoryBusyError))
+                {
+                    return WriteStemsError(context, 409, 0, "directory-busy", directoryBusyError);
+                }
+
+                var pickedDirectory = PickStemModelDirectory(out var pickerError);
+                if (pickerError.Length > 0)
+                {
+                    return WriteStemsError(context, 500, 0, "directory-picker-failed", pickerError);
+                }
+
+                if (pickedDirectory is not null &&
+                    !manager.TrySetDirectory(pickedDirectory, out var directoryError))
+                {
+                    return WriteStemsError(context, 400, 0, "invalid-directory", directoryError);
+                }
+
+                break;
             default:
-                return WriteStemsError(context, 400, 0, "action-not-supported", "action 只支持 download / verify / cancel / backend / gpu-install / gpu-cancel");
+                return WriteStemsError(context, 400, 0, "action-not-supported", "action 只支持 download / verify / cancel / backend / gpu-install / gpu-cancel / set-mirrors / choose-directory / reset-directory");
         }
 
         // 动作完成后重新读一遍，前端不用再发一次 GET。
         return HandleStemModelsStatus(context);
+    }
+
+    /// <summary>在 UI 线程弹模型目录选择框；取消返回 null 且 error 为空。</summary>
+    private static string? PickStemModelDirectory(out string error)
+    {
+        error = string.Empty;
+        string? picked = null;
+        try
+        {
+            var app = System.Windows.Application.Current;
+            if (app is null)
+            {
+                error = "无法打开文件夹选择器：应用尚未就绪";
+                return null;
+            }
+
+            app.Dispatcher.Invoke(() =>
+            {
+                var dialog = new Microsoft.Win32.OpenFolderDialog
+                {
+                    Title = "选择模型存放目录",
+                    Multiselect = false,
+                };
+                var current = StemModelSettings.Directory;
+                if (System.IO.Directory.Exists(current))
+                {
+                    dialog.InitialDirectory = current;
+                }
+
+                var owner = app.MainWindow;
+                var result = owner is not null && owner.IsLoaded
+                    ? dialog.ShowDialog(owner)
+                    : dialog.ShowDialog();
+                if (result == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
+                {
+                    picked = dialog.FolderName;
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            error = "打开文件夹选择器失败：" + exception.Message;
+            HostLog.Warn("[stems] directory picker failed: " + exception.Message);
+        }
+
+        return picked;
     }
 
     private static string SerializeStemModel(StemSeparationService stems)    {
@@ -1459,7 +1548,7 @@ internal sealed partial class LocalMusicServer : IDisposable
                 writer.WriteString("message", status.Error);
             }
 
-            writer.WriteString("downloadUrl", StemSeparationService.ModelDownloadUrl);
+            writer.WriteString("downloadUrl", StemModelCatalog.Six.Urls().FirstOrDefault() ?? StemSeparationService.ModelDownloadUrl);
             writer.WriteString("sha256", StemSeparationService.ModelSha256);
             writer.WriteString("model", StemSeparationService.ModelFileName);
             writer.WriteNumber("stems", StemsContract.SixStemCount);
@@ -5157,6 +5246,4 @@ internal sealed partial class LocalMusicServer : IDisposable
         public DateTimeOffset LastAccessUtc { get; set; }
     }
 }
-
-
 

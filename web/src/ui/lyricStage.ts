@@ -1,7 +1,7 @@
 import { lyricDominantLang, lyricFontFamilyFor } from './lyricFont';
 
 /** 播放效果标识与历史存档兼容。 */
-export type LumiereMode = 'off' | 'pixel' | 'candy' | 'signal' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'zhaixing' | 'shijian' | 'poem' | 'pressure' | 'am';
+export type LumiereMode = 'off' | 'pixel' | 'candy' | 'signal' | 'text' | 'room' | 'vinyl' | 'sakura' | 'overlap' | 'wenflash' | 'flow' | 'huayu' | 'zhiye' | 'zhaixing' | 'shijian' | 'poem' | 'pressure' | 'am' | 'moonfall' | 'sandglint';
 
 export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string }> = [
   { id: 'pixel', label: '像素旅途', hint: '和围巾小狐一起踩过歌词，在落日海港、森林与星河间穿行。' },
@@ -18,6 +18,8 @@ export const LUMIERE_MODES: Array<{ id: LumiereMode; label: string; hint: string
   { id: 'huayu', label: '话语', hint: '把每句歌词拆成聊天气泡，镜头跟着当前句推进，背景随封面染色；到「快捷设置 → 话语设置」可调气泡、字体与运镜' },
   { id: 'am', label: 'AM样式', hint: '仿 Apple Music：左侧大封面、左对齐大字歌词、当前行弹簧放大、上下句虚化；逐词擦亮，当前词轻微上浮' },
   { id: 'zhiye', label: '零散', hint: '零散：整页散着歌词里的字，各有字体与飘移速度；唱到哪一句，这句要用的字就从散字里被找出来飞到一起拼成整句，唱完再散开' },
+  { id: 'sandglint', label: '流麻闪粉', hint: '歌词随歌声逐词浮现，唱完后化成彩色闪粉，随颜料缓缓流动。' },
+  { id: 'moonfall', label: '月落星阶', hint: '沿螺旋金阶向前推进或向后拉远，月相渐变，歌词随阶梯起伏。' },
   { id: 'zhaixing', label: '摘星', hint: '从银心涌出的星尘沿旋臂聚成歌词。拖动环视，滚轮缩放，右键拖动平移，双击复位。' },
 ];
 
@@ -54,7 +56,7 @@ export function lumiereMode(): LumiereMode {
     else if (raw === 'zhiye') mode = 'zhiye';
     // 「时之狭间」已从当前版本下线，旧存档回落到纯字。
     // 「维度裂变」「万象」「文字 PV」已删除，旧存档回落到关闭。
-    else if (raw === 'zhaixing') mode = raw;
+    else if (raw === 'sandglint' || raw === 'moonfall' || raw === 'zhaixing') mode = raw;
     // 「月相」已从当前版本移除，旧存档回落到关闭。
     else if (raw === 'moon') mode = 'off';
     else if (raw === 'dimension' || raw === 'wanxiang' || raw === 'typepv' || raw === 'textbeta') mode = 'off';

@@ -12,6 +12,7 @@ import {
   stemModelsAction,
   type StemBackendInfo,
   type StemModelEntry,
+  type StemModelSettingsInfo,
   type StemModelsPayload,
 } from '../core/stemsClient';
 import { h, toast, type Disposers } from './dom';
@@ -57,6 +58,7 @@ function stateLabel(entry: StemModelEntry): string {
 export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   const root = h('div', { class: 'stems-models', 'data-qa': 'stems-models' });
   const summary = h('div', { class: 'stems-models-summary', text: '正在读取模型状态…' });
+  const directoryBox = h('div', { class: 'stems-models-dir', 'data-qa': 'stems-models-dir' });
   const backendBox = h('div', { class: 'stems-models-backend' });
   const list = h('div', { class: 'stems-models-list' });
   root.append(
@@ -65,6 +67,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
       text: '两个分离模型：六轨用于 V3 六轨播放，人声分离用于把人声与伴奏分开。模型随安装包自带，这里可以单独重新下载或校验。',
     }),
     summary,
+    directoryBox,
     backendBox,
     h('div', { class: 'stems-models-title', text: '模型文件' }),
     list,
@@ -75,6 +78,52 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   let disposed = false;
   let pollTimer = 0;
   let busy = false;
+  let currentSettings: StemModelSettingsInfo | null = null;
+  /** 镜像输入框草稿：轮询刷新时不打断正在编辑的内容。 */
+  const drafts = new Map<string, string>();
+
+  const renderDirectory = (settings: StemModelSettingsInfo | undefined): void => {
+    directoryBox.replaceChildren();
+    if (!settings) return;
+    const head = h('div', { class: 'stems-models-dir-head' });
+    head.append(
+      h('div', { class: 'stems-models-dir-title', text: '模型存放目录' }),
+      h('div', {
+        class: `stems-models-dir-state${settings.custom ? ' is-custom' : ''}`,
+        text: settings.custom ? '自定义目录' : '默认目录',
+      }),
+    );
+    const path = h('div', { class: 'stems-models-dir-path', text: settings.directory });
+    path.title = settings.directory;
+    const actions = h('div', { class: 'stems-models-actions' });
+    const choose = h('button', {
+      class: 'btn stems-models-btn is-primary',
+      type: 'button',
+      text: '选择文件夹…',
+    });
+    choose.addEventListener('click', () => {
+      void chooseDirectory();
+    });
+    const reset = h('button', {
+      class: 'btn stems-models-btn',
+      type: 'button',
+      text: '恢复默认',
+    });
+    reset.disabled = !settings.custom;
+    reset.addEventListener('click', () => {
+      void runAction({ action: 'reset-directory' }, '已恢复默认模型目录');
+    });
+    actions.append(choose, reset);
+    directoryBox.append(
+      head,
+      path,
+      h('div', {
+        class: 'stems-models-dir-hint',
+        text: '下载的模型会保存到所选目录；选择自定义目录后，该目录里已有的模型优先使用，否则使用安装包自带模型。下载或校验进行中时不能更改目录。',
+      }),
+      actions,
+    );
+  };
 
   const renderBackend = (backend: StemBackendInfo): void => {
     backendBox.replaceChildren();
@@ -176,6 +225,20 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   };
 
   const renderModels = (models: StemModelEntry[]): void => {
+    const activeEl = document.activeElement;
+    let activeId = '';
+    let activeStart = 0;
+    let activeEnd = 0;
+    if (
+      activeEl instanceof HTMLTextAreaElement &&
+      activeEl.classList.contains('stems-models-mirror-input') &&
+      list.contains(activeEl)
+    ) {
+      activeId = activeEl.dataset.model ?? '';
+      activeStart = activeEl.selectionStart;
+      activeEnd = activeEl.selectionEnd;
+    }
+
     list.replaceChildren();
     if (models.length === 0) {
       list.append(h('div', { class: 'stems-models-note', text: '宿主没有返回模型列表。' }));
@@ -244,8 +307,85 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
         actions.append(download, verify);
       }
 
-      card.append(head, meta, actions);
+      const mirrorBox = h('div', { class: 'stems-models-mirror' });
+      const mirrorLabel = h('div', {
+        class: 'stems-models-mirror-label',
+        text: '自定义下载镜像',
+      });
+      const textarea = h('textarea', {
+        class: 'stems-models-mirror-input',
+        rows: '2',
+        placeholder: '留空使用默认下载源；每行一个地址，可填目录前缀或完整 .onnx 链接',
+        spellcheck: 'false',
+      });
+      textarea.dataset.model = entry.id;
+      textarea.value = drafts.has(entry.id)
+        ? drafts.get(entry.id)!
+        : (entry.mirrors ?? []).join('\n');
+      textarea.addEventListener('input', () => {
+        drafts.set(entry.id, textarea.value);
+      });
+      const mirrorActions = h('div', { class: 'stems-models-actions' });
+      const saveMirror = h('button', {
+        class: 'btn stems-models-btn is-primary',
+        type: 'button',
+        text: '保存镜像',
+      });
+      saveMirror.addEventListener('click', () => {
+        void runAction(
+          { model: entry.id, action: 'set-mirrors', value: textarea.value },
+          '已保存镜像地址',
+          { beforeRender: () => drafts.delete(entry.id) },
+        );
+      });
+      const resetMirror = h('button', {
+        class: 'btn stems-models-btn',
+        type: 'button',
+        text: '恢复默认',
+      });
+      resetMirror.disabled = (entry.mirrors?.length ?? 0) === 0;
+      resetMirror.addEventListener('click', () => {
+        void runAction(
+          { model: entry.id, action: 'set-mirrors', value: '' },
+          '已恢复默认下载源',
+          { beforeRender: () => drafts.delete(entry.id) },
+        );
+      });
+      mirrorActions.append(saveMirror, resetMirror);
+      mirrorBox.append(
+        mirrorLabel,
+        textarea,
+        h('div', {
+          class: 'stems-models-mirror-hint',
+          text: '自定义镜像优先于默认源，按顺序尝试，失败自动换下一个；最多 8 个。',
+        }),
+        mirrorActions,
+      );
+      if ((entry.defaultMirrors?.length ?? 0) > 0) {
+        mirrorBox.append(
+          h('div', {
+            class: 'stems-models-mirror-default',
+            text: `默认源：${entry.defaultMirrors.join('  ·  ')}`,
+          }),
+        );
+      }
+
+      card.append(head, meta, actions, mirrorBox);
       list.append(card);
+    }
+
+    if (activeId) {
+      const textareas = list.querySelectorAll<HTMLTextAreaElement>('.stems-models-mirror-input');
+      for (const el of textareas) {
+        if (el.dataset.model !== activeId) continue;
+        el.focus({ preventScroll: true });
+        try {
+          el.setSelectionRange(activeStart, activeEnd);
+        } catch {
+          // 忽略恢复选区失败
+        }
+        break;
+      }
     }
   };
 
@@ -253,6 +393,8 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     if (disposed) return;
     const ready = next.models.filter((model) => model.state === 'ready' || (model.exists && model.state === 'idle'));
     summary.textContent = `${ready.length} / ${next.models.length} 个模型已就绪 · ${providerLabel(next.backend)}`;
+    currentSettings = next.settings ?? null;
+    renderDirectory(next.settings);
     renderBackend(next.backend);
     renderModels(next.models);
     const pending =
@@ -288,15 +430,40 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     }
   };
 
-  const runAction = async (params: Record<string, string>, okText: string): Promise<void> => {
+  const runAction = async (
+    params: Record<string, string>,
+    okText: string,
+    options?: { beforeRender?: () => void },
+  ): Promise<void> => {
     if (busy) return;
     busy = true;
     revision++;
     try {
-      render(await stemModelsAction(params));
+      const next = await stemModelsAction(params);
+      options?.beforeRender?.();
+      render(next);
       toast(okText);
     } catch (error) {
       toast(`操作失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const chooseDirectory = async (): Promise<void> => {
+    if (busy) return;
+    busy = true;
+    revision++;
+    try {
+      const before = currentSettings?.directory ?? '';
+      const next = await stemModelsAction({ action: 'choose-directory' }, 5 * 60_000);
+      currentSettings = next.settings ?? null;
+      render(next);
+      if (next.settings && next.settings.directory !== before) {
+        toast('模型存放目录已更新');
+      }
+    } catch (error) {
+      toast(`选择目录失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
       busy = false;
     }

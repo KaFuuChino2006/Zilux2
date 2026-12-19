@@ -1,0 +1,305 @@
+/* 推荐歌单：四平台分区。颜色全部取自主题令牌，各平台只提供品牌点缀色。 */
+
+.recommend-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  padding-bottom: 24px;
+}
+
+.recommend-section {
+  --recommend-tint: var(--accent);
+  --recommend-index: 0;
+  position: relative;
+  min-width: 0;
+  padding: 18px 20px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background:
+    radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--recommend-tint) 11%, transparent), transparent 58%),
+    color-mix(in srgb, var(--panel-solid) 66%, transparent);
+  box-shadow: var(--shadow-1);
+  backdrop-filter: blur(14px) saturate(1.08);
+  animation: recommend-section-in var(--motion-base) var(--motion-ease) both;
+  animation-delay: calc(var(--recommend-index, 0) * 45ms);
+  transition: border-color var(--motion-quick) var(--ease), box-shadow var(--motion-quick) var(--ease);
+}
+
+.recommend-section[data-source="qq"] {
+  --recommend-tint: #31c27c;
+}
+
+.recommend-section[data-source="netease"] {
+  --recommend-tint: #e74c3c;
+}
+
+.recommend-section[data-source="kugou"] {
+  --recommend-tint: #2fb0ff;
+}
+
+.recommend-section[data-source="soda"] {
+  --recommend-tint: #e9b900;
+}
+
+.recommend-section:hover {
+  border-color: color-mix(in srgb, var(--recommend-tint) 26%, var(--line));
+  box-shadow: 0 16px 38px color-mix(in srgb, var(--recommend-tint) 7%, transparent), var(--shadow-1);
+}
+
+.recommend-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.recommend-section-title {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.recommend-section .source-dot {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  font-size: 14px;
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--recommend-tint) 24%, transparent);
+}
+
+.recommend-section-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.recommend-section-name {
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 720;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.recommend-section-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.recommend-section-aside {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  flex: none;
+}
+
+.recommend-section-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.recommend-section-count.is-error {
+  color: var(--danger);
+}
+
+.recommend-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 5px 10px 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--recommend-tint) 8%, var(--panel-raised));
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
+}
+
+.recommend-toggle svg {
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+.recommend-toggle:hover {
+  border-color: color-mix(in srgb, var(--recommend-tint) 42%, var(--line-strong));
+  background: color-mix(in srgb, var(--recommend-tint) 16%, var(--panel-raised));
+  color: var(--text);
+}
+
+.recommend-toggle:focus-visible,
+.recommend-state-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.recommend-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.recommend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  align-content: start;
+  gap: 18px 14px;
+  margin-top: 16px;
+}
+
+.recommend-tile {
+  height: 100%;
+  min-width: 0;
+}
+
+.recommend-tile .ui-tile-cover {
+  background: linear-gradient(140deg, color-mix(in srgb, var(--recommend-tint) 18%, var(--bg-soft)), var(--bg-soft));
+}
+
+.recommend-tile .ui-tile-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-height: 2.56em;
+  line-height: 1.28;
+}
+
+.recommend-tile.is-extra {
+  display: none;
+}
+
+.recommend-section.is-expanded .recommend-tile.is-extra {
+  display: flex;
+  animation: recommend-tile-in var(--motion-base) var(--motion-ease) both;
+}
+
+.recommend-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-m);
+}
+
+.recommend-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  min-height: 108px;
+  padding: 22px 10px 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.recommend-state.is-error .recommend-state-copy {
+  color: color-mix(in srgb, var(--danger) 76%, var(--text));
+}
+
+.recommend-state-action {
+  flex: none;
+  gap: 5px;
+}
+
+.recommend-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, var(--recommend-tint) 22%, transparent);
+  border-top-color: var(--recommend-tint);
+  border-radius: 50%;
+  animation: recommend-spin 0.8s linear infinite;
+}
+
+@keyframes recommend-section-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes recommend-tile-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes recommend-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 900px) {
+  .recommend-section {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .recommend-page {
+    gap: 14px;
+  }
+
+  .recommend-section {
+    padding: 14px 13px 16px;
+    border-radius: var(--radius-m);
+  }
+
+  .recommend-section-head {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .recommend-section .source-dot {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+
+  .recommend-grid {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 14px 12px;
+    margin-top: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recommend-section,
+  .recommend-section.is-expanded .recommend-tile.is-extra {
+    animation: none;
+  }
+
+  .recommend-toggle,
+  .recommend-toggle svg,
+  .recommend-section {
+    transition: none;
+  }
+
+  .recommend-spinner {
+    animation: none;
+  }
+}

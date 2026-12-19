@@ -64,6 +64,9 @@ export class WallpaperLayer {
   };
   private beatPulse = 0;
   private beatTimer = 0;
+  /** 壁纸层节拍脉冲动画。不要写 #wallpaper-root 的 style：祖先带 :has(#wallpaper-root) 选择器，
+   *  每次写行内变量都会让整个 .app 子树重算样式；节拍必须走 WAAPI 的独立 scale 属性。 */
+  private pulseAnim: Animation | null = null;
   /** 「这一页暂时不显示壁纸」时保留媒体的宽限期，超时才真正销毁（见 park）。 */
   private parkTimer = 0;
   /** park 之后延迟暂停解码的定时器（两秒内切回来就不用重启解码器）。 */
@@ -120,6 +123,17 @@ export class WallpaperLayer {
 
     this.root.append(this.dim, this.scrim, this.overlay, this.flash);
     document.body.insertBefore(this.root, document.body.firstChild ?? null);
+    this.syncRootFlags();
+  }
+
+  /** 把壁纸层的显隐状态镜像到 <html> 的 class，替代祖先 :has(#wallpaper-root…)：
+   *  后者会让每次向 body/.app 增删节点都触发整树样式失效（5000 张喜欢墙时 300ms+）。 */
+  private syncRootFlags(): void {
+    const html = document.documentElement;
+    const hidden = this.root.classList.contains('is-hidden');
+    html.classList.add('has-wallpaper-root');
+    html.classList.toggle('is-wallpaper-root-hidden', hidden);
+    html.classList.toggle('is-wallpaper-root-fading', this.root.classList.contains('is-fading') && !hidden);
   }
 
   /** 背景歌词场景要把壁纸层搬进歌词视图，才能和 stage 处于同一个 stacking context。 */
@@ -463,18 +477,36 @@ export class WallpaperLayer {
   }
 
   /**
-   * 把节拍脉冲写成 root 上的 CSS 变量（0.8% 幅度，肉眼可感但不晃）。
-   * 不直接改 media 的 transform —— 那是转场用的，两者会互相覆盖。
+   * 节拍脉冲只对可见壁纸层做独立 scale 的 Web Animations 动画（0.8% 幅度，肉眼可感但不晃）。
+   * 不写 #wallpaper-root 的 style/class：wallpaper.css 里有 html:has(#wallpaper-root…) 选择器，
+   * 每次改它的属性都会让浏览器把整个 .app 子树标脏重算；喜欢墙上几千张卡时会直接卡死。
+   * 不动 transform / media 的 transform：那是场景缩放、转场用的，两者会互相覆盖。
    */
   private applyBeatPulse(): void {
-    const scale = 1 + this.beatPulse * 0.010;
-    this.root.style.setProperty('--wp-beat', scale.toFixed(4));
     // 界面侧的节拍微动效只作用于壁纸页当前封面。以前写到 documentElement 上，
     // 每次节拍都会让整棵应用树（卡片页 5000+ 节点）重新解析 var()；现在只写
     // 封面容器，没有封面时完全不产生样式失效。
     const ui = 1 + this.beatPulse * 0.022;
     const cover = document.querySelector<HTMLElement>('.wp-current-cover');
     cover?.style.setProperty('--wp-beat-ui', ui.toFixed(4));
+    // 落点定时器只负责把封面变量收回 1；壁纸层动画自己完成回落，不在这里中途取消。
+    if (this.beatPulse <= 0.001) return;
+    // 壁纸隐藏时连动画都不必起（节拍仍在跑，但不需要任何渲染工作）。
+    if (this.root.classList.contains('is-hidden') || typeof this.root.animate !== 'function') return;
+    const scale = 1 + this.beatPulse * 0.010;
+    this.pulseAnim?.cancel();
+    const anim = this.root.animate(
+      [
+        { scale: '1' },
+        { scale: scale.toFixed(4), offset: 0.28 },
+        { scale: '1' },
+      ],
+      { duration: 260, easing: 'cubic-bezier(0.22, 0.8, 0.28, 1)' },
+    );
+    this.pulseAnim = anim;
+    anim.addEventListener('finish', () => {
+      if (this.pulseAnim === anim) this.pulseAnim = null;
+    }, { once: true });
   }
 
   /** 画面变换与播放速度就地在当前媒体上生效（不重建元素，避免闪一下）。 */
@@ -598,9 +630,11 @@ export class WallpaperLayer {
     if (hidden) {
       if (root.classList.contains('is-hidden')) return;
       root.classList.add('is-fading');
+      this.syncRootFlags();
       this.hideTimer = window.setTimeout(() => {
         root.classList.add('is-hidden');
         root.classList.remove('is-fading');
+        this.syncRootFlags();
       }, 420);
       return;
     }
@@ -615,6 +649,7 @@ export class WallpaperLayer {
       root.classList.remove('is-hidden');
       void root.offsetWidth;
       root.classList.remove('is-fading');
+      this.syncRootFlags();
     };
     if (!needFrame) { reveal(); return; }
     window.clearTimeout(this.revealTimer);
@@ -725,6 +760,7 @@ export class WallpaperLayer {
     window.clearTimeout(this.hideTimer);
     this.root.classList.remove('is-fading');
     this.root.classList.add('is-hidden');
+    this.syncRootFlags();
     // 壁纸没了就不能再让歌词页透壁纸：撤掉开关类，否则歌词页会变成一块没有底的透明层。
     if (immersiveClassOn) {
       immersiveClassOn = false;

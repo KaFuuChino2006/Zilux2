@@ -160,3 +160,13 @@ test('还在退场时也要能开新的，不能整页没动画', () => {
   assert.doesNotMatch(body, /if \(this\.leaveDone\) return;/, '不许因为出场未收完就跳过入场');
   assert.match(body, /this\.finishLeave\(\);/, '先收尾再开新的');
 });
+
+// 维护者：喜欢墙有几千首歌时，滚完整个软件（包括歌词、界面动效）都掉帧。
+// 根因：每次追加 24 张卡都走 playOn，落定后全留 `.is-block-settled` 的 will-change: transform，
+// 3313 张卡 = 3313 个常驻合成层。海报墙落定必须放掉层，普通卡片仍保留以免像素抖动。
+test('海报网格落定后释放合成层，避免数千张卡拖垮整个 WebView', () => {
+  assert.match(entrance, /retainLayer\?: \(el: HTMLElement\) => boolean/, 'BlockEntrance 支持控制是否留层');
+  assert.match(entrance, /if \(this\.options\.retainLayer && !this\.options\.retainLayer\(el\)\)/, '落定时按目标决定是否留层');
+  assert.match(entrance, /this\.resetMotion\(el\);\s*\}\s*else\s*\{\s*el\.classList\.remove\(IN_CLASS\);\s*el\.classList\.add\(SETTLE_CLASS\);/, '不留层时清干净运动类');
+  assert.match(app, /retainLayer: \(el\) => !el\.matches\('\.wall-grid \.poster'\)/, '只有墙上的海报不保留常驻合成层');
+});

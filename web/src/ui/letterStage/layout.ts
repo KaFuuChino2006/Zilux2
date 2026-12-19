@@ -59,7 +59,7 @@ export const graphicEntranceSalt = (index: number) => index * 991 + 7;
 export const randomGlyphEntryAngle = (seed: number, salt: number, magnitude: number) =>
     (sample(seed, salt, 167) - 0.5) * 2 * magnitude;
 
-const resolveFlowEntrance = (
+export const resolveFlowEntrance = (
     fontSize: number,
     seed: number,
     salt: number,

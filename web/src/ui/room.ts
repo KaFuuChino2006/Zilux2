@@ -15,7 +15,7 @@
 
 import { playbackAnalyser } from '../core/audioTap';
 import { getSettings } from '../core/settings';
-import { onPlayer, playerState } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState } from './player';
 import type { LumiereMode, LumiereSongInput } from './lyricStage';
 import { createRoomScene } from './roomScene';
 import type { RoomLyricTint, RoomScene, RoomSceneSong } from './roomScene';
@@ -111,14 +111,16 @@ export function createRoomStage(): RoomStage {
   let anchorMs = 0;
   let anchorAt = 0;
   let playing = false;
+  let playbackRate = 1;
   let analyser: AnalyserNode | null = null;
   let freq: Uint8Array<ArrayBuffer> | null = null;
 
   const syncPlayer = (): void => {
     const state = playerState();
-    anchorMs = Number.isFinite(state.positionMs) ? Math.max(0, state.positionMs) : 0;
+    anchorMs = lyricClockPositionMs();
     anchorAt = performance.now();
     playing = state.playing;
+    playbackRate = lyricClockRate();
   };
 
   const unsubscribe = onPlayer(() => {
@@ -186,7 +188,7 @@ export function createRoomStage(): RoomStage {
   const renderFrame = (): void => {
     if (!active || disposed || !scene) return;
     const now = performance.now();
-    const rawPosition = anchorMs + (playing ? now - anchorAt : 0);
+    const rawPosition = anchorMs + (playing ? (now - anchorAt) * playbackRate : 0);
     const positionMs = Number.isFinite(rawPosition) ? Math.max(0, rawPosition) : 0;
     // 单帧异常不能让整条 rAF 链停掉：之前一旦抛错，画布就永久冻在那一帧（歌词全部 opacity 0）。
     try {

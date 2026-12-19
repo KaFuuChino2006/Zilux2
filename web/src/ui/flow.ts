@@ -1,7 +1,7 @@
 import { pageVisible, registerPage } from './pageLifecycle';
 import type { LumiereMode, LumiereSongInput, LumiereStage } from './lyricStage';
 import { lumiereThemeForCover } from './lyricStage';
-import { onPlayer, playerState, peekUpcoming, getTransitionTarget } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState, peekUpcoming, getTransitionTarget } from './player';
 import type { OnlineTrack } from '../online/types';
 import { coverColorsOf, fallbackColors } from './coverColors';
 import { flowHandoffFrame, flowSongSignature } from './flowHandoff';
@@ -42,7 +42,7 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
  let spare:Slot|null=null;
  let song:LumiereSongInput|null=null,palette:string[]=[],theme:Theme|null=null;
   let active=false,disposed=false,raf=0,token=0,pendingKey='',retryAt=0;
-  let anchor=0,stamp=0,playing=false,transitionAt=0;
+   let anchor=0,stamp=0,playing=false,playbackRate=1,transitionAt=0;
   let liveTimer=0,lastFrameAt=0;
  let cueCheckedAt=-Infinity,cue= {phase:'idle',nextTitle:'',bStartFileMs:0};
  let unsubscribe:(()=>void)|null=null;
@@ -159,8 +159,8 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
    console.warn('[flow] upcoming song preparation failed',error);
   });
  }
- const sync=()=>{
-  const state=playerState();anchor=Number.isFinite(state.positionMs)?state.positionMs:0;stamp=performance.now();playing=state.playing;
+  const sync=()=>{
+   const state=playerState();anchor=lyricClockPositionMs();stamp=performance.now();playing=state.playing;playbackRate=lyricClockRate();
   if(standby?.ready&&standby.song.trackKey===currentKey())promote(standby);
   prepareUpcoming();
  };
@@ -172,12 +172,12 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
     if(!fromLivePump)lastFrameAt=now;
     if(current?.song.trackKey!==key&&(!standby||standby.song.trackKey!==key)&&song?.trackKey===key&&now>=retryAt)accept(song);
     if(current){
-     const position=current.song.trackKey===key?anchor+(playing?now-stamp:0):current.position+(playing?now-current.stamp:0);
+      const position=current.song.trackKey===key?anchor+(playing?(now-stamp)*playbackRate:0):current.position+(playing?(now-current.stamp)*playbackRate:0);
      current.position=position;current.stamp=now;current.scene.update(position);
      // update 可能同步触发 onError 释放当前场景，不能在同一帧继续访问它。
      if(current && outgoing){
       const mix=flowHandoffFrame(now-transitionAt);
-      outgoing.scene.update(outgoing.position+(playing?now-outgoing.stamp:0));
+      outgoing.scene.update(outgoing.position+(playing?(now-outgoing.stamp)*playbackRate:0));
       outgoing.scene.root.style.opacity=String(mix.outgoingAlpha);outgoing.scene.root.style.transform=`translateX(${mix.outgoingX}px)`;
       current.scene.root.style.opacity=String(mix.incomingAlpha);current.scene.root.style.transform=`translateX(${mix.incomingX}px)`;
       if(mix.done){perfEvent('flow.handoff.done');retire(outgoing);outgoing=null;current.scene.root.style.transform='';pendingKey='';prepareUpcoming();}

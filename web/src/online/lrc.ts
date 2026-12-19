@@ -323,23 +323,33 @@ export function parseQrcLyric(raw: string | null | undefined): QrcLine[] {
     QRC_TAG.lastIndex = 0;
     let cursor = 0;
     let tag: RegExpExecArray | null;
+    // 英文的空格不属于它所在的词：QQ 有时挂在**前一个**词文本末尾
+    // （`Take (0,100)my (100,100)`），有时是独立的空白词（`Shape(0,10) (10,10)of`）。
+    // 两种情况都要记到下一个词的 spaceBefore 上，否则整行英文会被粘成一个词，
+    // 拼合效果按词拆句就失效了。
+    let trailingSpace = false;
     while ((tag = QRC_TAG.exec(body))) {
       const wordText = body.slice(cursor, tag.index);
       cursor = QRC_TAG.lastIndex;
       const startMs = Number(tag[1]);
       const wordDur = Number(tag[2]);
-      if (!wordText.trim()) continue;
+      if (!wordText.trim()) {
+        trailingSpace = /\s/.test(wordText) || trailingSpace;
+        continue;
+      }
       // 括号是正文的一部分时（如「GUMI (」），单独成词的纯括号并回前一个词
       if (/^[()\s]+$/.test(wordText) && words.length > 0) {
-        words[words.length - 1]!.text += wordText;
+        words[words.length - 1]!.text += wordText.trimEnd();
+        trailingSpace = /\s$/.test(wordText);
         continue;
       }
       words.push({
         text: wordText.trim(),
         startMs,
         endMs: startMs + (Number.isFinite(wordDur) ? wordDur : 0),
-        spaceBefore: words.length > 0 && /^\s/.test(wordText),
+        spaceBefore: words.length > 0 && (trailingSpace || /^\s/.test(wordText)),
       });
+      trailingSpace = /\s$/.test(wordText);
     }
     const tail = body.slice(cursor);
     if (tail.trim() && words.length > 0) {

@@ -1,7 +1,7 @@
 import type { LumiereSongInput } from './lyricStage';
 import { playbackAnalyser } from '../core/audioTap';
 import { getSettings } from '../core/settings';
-import { onPlayer, playerState } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState } from './player';
 import { createPressureScene } from './pressureScene';
 
 export type PressureStage = ReturnType<typeof createPressureStage>;
@@ -10,11 +10,11 @@ export function createPressureStage() {
   const root = document.createElement('div'); root.className = 'lyrics-stage is-pressure';
   let scene: ReturnType<typeof createPressureScene> | null = null;
   let song: LumiereSongInput | null = null;
-  let active = false, disposed = false, raf = 0, anchor = 0, stamp = 0, playing = false, lastFrame = 0;
+  let active = false, disposed = false, raf = 0, anchor = 0, stamp = 0, playing = false, playbackRate = 1, lastFrame = 0;
   let unsubscribe: (() => void) | null = null;
   let analyser: AnalyserNode | null = null, bins: Uint8Array<ArrayBuffer> | null = null, power = 0;
   const sync = () => {
-    const state = playerState(); anchor = state.positionMs; stamp = performance.now(); playing = state.playing;
+    const state = playerState(); anchor = lyricClockPositionMs(); stamp = performance.now(); playing = state.playing; playbackRate = lyricClockRate();
   };
   function deactivate() {
     active = false; cancelAnimationFrame(raf); raf = 0; unsubscribe?.(); unsubscribe = null;
@@ -39,7 +39,7 @@ export function createPressureStage() {
           }
           power += (target - power) * (1 - Math.exp(-dt / (target > power ? 45 : 160)));
         }
-        const duration = playerState().durationMs, position = anchor + (playing ? now - stamp : 0);
+        const duration = playerState().durationMs, position = anchor + (playing ? (now - stamp) * playbackRate : 0);
         scene.update(duration > 0 ? Math.min(duration, position) : position, power);
         root.classList.add('is-ready', 'is-painted');
       }

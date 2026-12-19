@@ -142,21 +142,44 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  border-radius: 14px;
+  gap: 4px;
+  padding: 8px 6px 10px;
+  border-radius: 16px;
   background: rgb(var(--overlay-rgb) / .05);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
+}
+
+.settings-nav::-webkit-scrollbar {
+  width: 8px;
+}
+
+.settings-nav::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 8px 0 10px;
+}
+
+.settings-nav::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgb(var(--overlay-rgb) / .24);
+  background-clip: content-box;
+}
+
+.settings-nav::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--overlay-rgb) / .38);
+  background-clip: content-box;
 }
 
 .settings-nav-thumb {
   position: absolute;
   top: 0;
   left: 6px;
-  right: 6px;
-  height: 36px;
-  border-radius: 9px;
+  height: 40px;
+  border-radius: 10px;
   background: var(--panel-strong, #fff);
   box-shadow: 0 2px 8px rgba(0, 0, 0, .16);
   transform: translateY(6px);
@@ -168,11 +191,18 @@
 .settings-nav-btn {
   position: relative;
   z-index: 1;
-  height: 36px;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
   padding: 0 12px;
-  border-radius: 9px;
+  border-radius: 10px;
   text-align: left;
+  line-height: 1.2;
   font-size: 13px;
+  white-space: nowrap;
   color: var(--text-soft);
   background: transparent;
   transition: color var(--motion-quick) var(--ease);
@@ -185,6 +215,11 @@
 .settings-nav-btn.is-on {
   color: var(--accent-strong, var(--accent));
   font-weight: 600;
+}
+
+.settings-nav-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
+  outline-offset: -2px;
 }
 
 .settings-content {
@@ -388,7 +423,7 @@
 
 .settings-nav-thumb,
 .settings-nav-btn {
-  border-radius: 9px;
+  border-radius: 10px;
 }
 
 .pill-switch,
@@ -592,4 +627,164 @@
   flex: none;
   opacity: 0.5;
   transform: rotate(-90deg);
+}
+
+/* 设置页搜索、分模块恢复与歌单导入导出 */
+.settings-side {
+  width: 216px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.settings-nav-shell {
+  --settings-nav-fade: 22px;
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/*
+ * 滚动渐隐直接用蒙版淡出导航自身，不用色块覆盖圆角容器。
+ * 面板底色会随主题/壁纸变化，覆盖层既会留下硬边，也容易露出错位的圆角阴影。
+ */
+.settings-nav-shell.is-scrollable-up .settings-nav {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--settings-nav-fade));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--settings-nav-fade));
+}
+
+.settings-nav-shell.is-scrollable-down .settings-nav {
+  -webkit-mask-image: linear-gradient(to top, transparent 0, #000 var(--settings-nav-fade));
+  mask-image: linear-gradient(to top, transparent 0, #000 var(--settings-nav-fade));
+}
+
+.settings-nav-shell.is-scrollable-up.is-scrollable-down .settings-nav {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--settings-nav-fade),
+    #000 calc(100% - var(--settings-nav-fade)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--settings-nav-fade),
+    #000 calc(100% - var(--settings-nav-fade)),
+    transparent 100%
+  );
+}
+
+.settings-side .settings-nav {
+  height: 100%;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+}
+
+.settings-search {
+  position: relative;
+  flex: none;
+}
+
+.settings-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  display: inline-flex;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.settings-search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 30px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--overlay-rgb) / .1);
+  background: rgb(var(--overlay-rgb) / .05);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.settings-search-input::placeholder { color: var(--muted); }
+.settings-search-input:focus { border-color: color-mix(in srgb, var(--accent) 52%, transparent); background: rgb(var(--overlay-rgb) / .08); }
+
+.settings-search-results {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: -26px;
+  top: calc(100% + 5px);
+  max-height: 296px;
+  overflow: auto;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid, var(--panel-strong, #fff));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+}
+
+.settings-search-results[hidden], .settings-search-empty[hidden], .settings-footer [hidden] { display: none; }
+
+.settings-search-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-search-item:hover, .settings-search-item.is-active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.settings-search-label { font-size: 12px; font-weight: 600; }
+.settings-search-place { font-size: 10px; color: var(--muted); }
+
+.settings-search-empty {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: -26px;
+  top: calc(100% + 5px);
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid, var(--panel-strong, #fff));
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@keyframes settings-search-flash {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  20%, 70% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 42%, transparent); border-radius: 8px; }
+}
+
+.settings-search-hit { animation: settings-search-flash 1.8s ease; }
+
+.playlist-io-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.playlist-io-file { display: none; }
+.playlist-io-actions .btn.is-on {
+  color: var(--accent-strong, var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+@media (max-width: 760px) {
+  .settings-side { width: 158px; gap: 8px; }
+  .settings-search-input { padding-left: 26px; font-size: 11px; }
+  .settings-search-icon { left: 7px; }
+  .settings-nav { padding: 6px 4px 8px; gap: 3px; border-radius: 14px; }
+  .settings-nav-btn { height: 38px; min-height: 38px; padding: 0 10px; font-size: 12px; }
+  .settings-nav-shell { --settings-nav-fade: 18px; }
 }

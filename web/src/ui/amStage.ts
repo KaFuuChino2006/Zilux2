@@ -329,6 +329,7 @@ export class AmStage {
   private sampleMs = Number.NaN;
   private sampleAt = 0;
   private playing = false;
+  private playbackRate = 1;
   private clock = 0;
   private queueList!: HTMLDivElement;
   private upnextEl: HTMLElement | null = null;
@@ -835,7 +836,7 @@ export class AmStage {
     }
     const dt = clamp(now - this.clock, 0, 64);
     this.clock = now;
-    if (this.playing) this.playhead += dt;
+    if (this.playing) this.playhead += dt * this.playbackRate;
     this.frame(now);
     this.raf = requestAnimationFrame(this.tick);
   };
@@ -1048,6 +1049,7 @@ export class AmStage {
     playing: boolean,
     track: OnlineTrack | null,
     offsetMs = 0,
+    rate = 1,
   ): void {
     if (this.disposed || !this.root.classList.contains('is-on')) return;
     this.offsetMs = offsetMs;
@@ -1060,6 +1062,7 @@ export class AmStage {
       if (track && track.source !== 'local') this.ensureSpec(track);
     }
     this.playing = playing;
+    this.playbackRate = Number.isFinite(rate) && rate > 0 ? Math.max(0.25, Math.min(4, rate)) : 1;
     this.durationMs = durationMs > 0 ? durationMs : track?.durationMs ?? 0;
     this.maybeProbeLive(track, playing, positionMs, this.durationMs);
     this.root.classList.toggle('is-playing', playing);
@@ -1070,9 +1073,9 @@ export class AmStage {
     if (!Number.isFinite(this.sampleMs) || !playing || Math.abs(positionMs - this.sampleMs) > 900) {
       this.playhead = positionMs;
     } else {
-      const expected = positionMs + Math.min(300, Math.max(0, now - this.sampleAt));
+      const expected = positionMs + Math.min(300, Math.max(0, now - this.sampleAt)) * this.playbackRate;
       const drift = expected - this.playhead;
-      if (Math.abs(drift) > 400) this.playhead = expected;
+      if (Math.abs(drift) > 400 * Math.max(1, this.playbackRate)) this.playhead = expected;
       else this.playhead += drift * 0.45;
     }
     this.sampleMs = positionMs;

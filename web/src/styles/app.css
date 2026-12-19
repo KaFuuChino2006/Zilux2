@@ -1,4 +1,5 @@
 @import './wallpaper.css';
+@import './visualizer.css';
 
 /* app.css —— 由已部署产物恢复（重建样式源），后续样式统一追加在文件末尾 */
 
@@ -122,9 +123,9 @@ img{display:block}
 .pb-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:var(--text-soft);transition: background var(--motion-instant) var(--ease),color var(--motion-instant) var(--ease)}
 .pb-btn:hover{background:rgb(var(--overlay-rgb) / .09);color:var(--text)}
 .pb-btn svg{width:18px;height:18px}
-.pb-btn.is-main{width:46px;height:46px;color:var(--accent-contrast);background:linear-gradient(135deg,var(--accent-strong),var(--accent))}
-.pb-btn.is-main:hover{filter:brightness(1.06)}
-.pb-btn.is-main svg{width:20px;height:20px}
+.pb-btn.is-main{width:44px;height:44px;flex:none;color:var(--accent);background:transparent;box-shadow:none;border-radius:50%}
+.pb-btn.is-main:hover{background:transparent;color:var(--accent-strong);filter:none}
+.pb-btn.is-main svg{width:32px;height:32px}
 /* 人声分离：文字按钮（原声/伴奏/人声），开启时点亮 */
 .pb-btn.pb-stem{width:auto;min-width:46px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.02em;line-height:1;color:var(--text-soft)}
 .pb-btn.pb-stem .pb-stem-label{white-space:nowrap;font-family:var(--font-ui)}
@@ -615,7 +616,7 @@ to{transform:translate(-58%) scale(.9) rotate(-5deg);opacity:0}
 .track-fill{background:linear-gradient(90deg,var(--accent-strong),var(--accent))}
 .volume-rail{background:rgb(var(--overlay-rgb) / .14)}
 .volume-fill{background:rgb(var(--overlay-rgb) / .5)}
-.pb-btn.is-main{background:linear-gradient(135deg,var(--accent-strong),var(--accent));color:var(--accent-contrast)}
+.pb-btn.is-main{background:transparent;color:var(--accent)}
 .recent-strip{height:156px;overflow-y:auto;overflow-x:hidden;padding:6px;display:flex;flex-direction:column;gap:2px;border-radius:var(--radius-l);border:1px solid var(--line);background:var(--surface);scrollbar-width:thin}
 .recent-strip::-webkit-scrollbar{width:6px}
 .recent-strip::-webkit-scrollbar-thumb{background:rgb(var(--overlay-rgb) / .18);border-radius:999px}
@@ -906,8 +907,8 @@ to{opacity:0;transform:scale(.985) translateY(10px)}
 .playerbar .pb-title{font-size:13px}
 .playerbar .pb-artist{font-size:11px}
 .playerbar .pb-btn{width:32px;height:32px}
-.playerbar .pb-btn.is-main{width:38px;height:38px}
-.playerbar .pb-btn.is-main svg{width:18px;height:18px}
+.playerbar .pb-btn.is-main{width:44px;height:44px}
+.playerbar .pb-btn.is-main svg{width:32px;height:32px}
 .playerbar .pb-time{font-size:11px}
 .upnext{bottom:14px}
 .upnext-summary{height:56px;padding:0 14px 0 10px;gap:10px}
@@ -957,8 +958,8 @@ to{opacity:1;transform:none}
 .playerbar .pb-btn{width:34px;height:34px}
 /* 文字按钮不受圆形宽度限制 */
 .playerbar .pb-btn.pb-stem{width:auto;min-width:46px;height:34px;padding:0 11px}
-.playerbar .pb-btn.is-main{width:34px;height:34px}
-.playerbar .pb-btn.is-main svg{width:16px;height:16px}
+.playerbar .pb-btn.is-main{width:44px;height:44px}
+.playerbar .pb-btn.is-main svg{width:32px;height:32px}
 .upnext-summary{height:46px;padding:0 16px 0 14px;border-radius:999px}
 .pb-quick{width:46px;height:46px}
 .upnext-summary,.upnext-summary:hover,.pb-quick,.pb-quick:hover{box-shadow:none}
@@ -1400,7 +1401,7 @@ to{transform:translate(28px);opacity:0}
   );
 }
 /* 自定义页面背景在歌词页里也走同一个亮度；只影响歌词打开时的背景层。 */
-.app.is-lyrics-open.is-app-bg .app-bg-layer {
+.app.is-app-bg .app-bg-layer.is-under-lyrics {
   filter: blur(64px) saturate(1.4) brightness(var(--lyrics-bg-brightness, 1));
 }
 
@@ -1429,38 +1430,41 @@ to{transform:translate(28px);opacity:0}
 /* 歌词页打开时内容层整体被抬到 81（见文件末尾 .app.is-lyrics-open .main），
    所以这一层的页面必须自己隐退：漏掉哪个页面，它就会整块压住歌词页。
    动态壁零散（.wallpaper-host）同理——它盖住的不只是背景，是整个歌词页。 */
-.app.is-lyrics-open .wall,
-.app.is-lyrics-open .home-host,
-.app.is-lyrics-open .daily-view,
-.app.is-lyrics-open .wallpaper-host {
+.app .home-host.is-under-lyrics,
+.app .daily-view.is-under-lyrics,
+.app .wallpaper-host.is-under-lyrics {
   opacity: 0;
   transform: scale(0.985);
-  /* 淡出走完就整块收掉可见性：opacity:0 的元素仍然在合成、仍然是动画与 rAF 的绘制目标，
-     歌词页开着的时候下面这几页（尤其动态壁零散/首页卡片动画）完全看不见却还在耗。
-     visibility 的延迟用 --motion-fast 对齐淡出时长，回来时规则不匹配、立刻恢复可见。 */
-  visibility: hidden;
+  /* 整页跳过后台内容（风格化页面/喜欢墙动辄数万节点）。不要用 visibility:hidden：
+     那是继承属性，会给每个后代重算样式；content-visibility:hidden 直接跳过整棵子树，
+     开歌词时不再把喜欢墙的几千张卡片全部重算一遍。 */
+  content-visibility: hidden;
   transition:
     opacity var(--motion-fast) var(--ease),
-    transform var(--motion-base) var(--ease),
-    visibility 0s linear var(--motion-fast);
+    transform var(--motion-base) var(--ease);
+}
+/* 喜欢墙动辄 5000+ 卡片、五万多节点：不能给它挂 visibility:hidden 或
+   content-visibility:hidden。前者是继承属性，切换时会逐个节点重算样式；
+   后者在关闭歌词、恢复子树时又会一次性重建五万节点的样式与布局。
+   也不能在这里加 opacity/transform 过渡：5000+ 卡片、十万像素高的 .wall
+   一旦开始合成动画，浏览器会为整张长墙建图层并逐帧绘制，打开歌词仍会卡数百毫秒。
+   直接瞬时 opacity:0（无 transform、无 transition）即可让合成器跳过整棵舞台；
+   歌词页本身从上方覆盖，关闭时恢复原样。 */
+.app .wall.is-under-lyrics {
+  opacity: 0;
 }
 /* 今日推荐整页（.daily-view）里的卡片与大封面自己开着 pointer-events:auto，
    只靠父层的 opacity/pointer-events 挡不住命中 —— 它的 z-index 又跟着 .main 被抬到 81，
    于是整块压在歌词页（40）上面，表现为「歌词在内容后面」。这一层必须连可见性一起收掉：
    淡出走完（260ms）再切 visibility，回来时规则不匹配、立刻恢复。 */
-.app.is-lyrics-open .daily-view {
-  visibility: hidden;
-  pointer-events: none;
+.app .daily-view.is-under-lyrics {
+  content-visibility: hidden;
   transition:
     opacity var(--motion-fast) var(--ease),
-    transform var(--motion-base) var(--ease),
-    visibility 0s linear var(--motion-fast);
+    transform var(--motion-base) var(--ease);
 }
-.app.is-lyrics-open .wallpaper-host {
-  /* 整页隐退后不接受任何命中，键盘/滚轮也不会落到抽屉里。 */
-  pointer-events: none;
-}
-.app.is-lyrics-open .playerbar-wrap {
+.app .wallpaper-host.is-under-lyrics { content-visibility: hidden; }
+.app .playerbar-wrap.is-under-lyrics {
   z-index: 90;
 }
 
@@ -1643,15 +1647,15 @@ body,
   transition: none;
 }
 /* 兜底：自定义页面背景在歌词页里也吃亮度变量。放在最后覆盖旧滤镜声明。 */
-.app.is-lyrics-open.is-app-bg .app-bg-fade .app-bg-layer {
+.app.is-app-bg .app-bg-fade .app-bg-layer.is-under-lyrics {
   filter: blur(var(--app-bg-blur, 64px)) saturate(1.4) brightness(var(--lyrics-bg-brightness, 1)) !important;
 }
 
 /* 歌词页整窗覆盖时，左侧导航仍浮在最上层、可点可用 */
-.app.is-lyrics-open .rail {
+.app .rail.is-under-lyrics {
   z-index: 86;
 }
-.app.is-lyrics-open .top-peek {
+.app .top-peek.is-under-lyrics {
   z-index: 87;
 }
 
@@ -1677,14 +1681,12 @@ body,
   animation: none;
 }
 
-/* 歌词页时：整个内容层抬到歌词之上但只有侧栏可点，其余事件穿透给歌词 */
-.app.is-lyrics-open .main {
-  z-index: 81;
+/* 歌词页 z-index:80 本身就在 .main(1) 之上，侧栏和播放条是它的兄弟层，
+   各自抬到 86/90 保持可点；不需要把 .main 抬到歌词之上。
+   不要给 .main 加 pointer-events:none：它会被喜欢墙的数万后代继承，
+   每开一次歌词就是一次五万多节点的样式重算。 */
+.app .main.is-under-lyrics {
   background: transparent;
-  pointer-events: none;
-}
-.app.is-lyrics-open .rail {
-  pointer-events: auto;
 }
 
 /* 正在唱的词不要在切换时改字重：字重变化会让整行重新排版，看起来就是微微抖动 */
@@ -5327,10 +5329,14 @@ body,
 }
 
 .lyrics-stage.is-zhaixing { background: radial-gradient(ellipse at 50% 32%, #30345c, #101632 32%, #040619 72%); }
-.lyrics-stage.is-zhaixing.is-on.is-painted { pointer-events:auto; touch-action:none; cursor:grab; }
-.lyrics-stage.is-zhaixing canvas { position:absolute; inset:0; touch-action:none; }
-.lyrics-stage.is-zhaixing:active { cursor:grabbing; }
+.lyrics-stage:is(.is-moonfall,.is-zhaixing,.is-sandglint.is-free).is-on.is-painted { pointer-events:auto; touch-action:none; cursor:grab; }
+.lyrics-stage:is(.is-moonfall,.is-zhaixing,.is-sandglint.is-free) canvas { position:absolute; inset:0; touch-action:none; }
+.lyrics-stage:is(.is-moonfall,.is-zhaixing,.is-sandglint.is-free):active { cursor:grabbing; }
+.lyrics-stage.is-sandglint { background:#070b12; }
+.lyrics-view.is-sandglint :is(.lyrics-bg,.lyrics-scrim),
+.lyrics-view.is-moonfall :is(.lyrics-bg,.lyrics-scrim),
 .lyrics-view.is-zhaixing :is(.lyrics-bg,.lyrics-scrim) { opacity: 0; }
+.world-sheet.is-moonfall .world-choices:has(.world-swatch),
 .world-sheet.is-zhaixing .world-choices:has(.world-swatch) {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
@@ -8712,22 +8718,22 @@ html.is-pb-expanded .playerbar.is-hidden {
 /* -------------------------------------------------------------------------- */
 /* 沉浸首页（MG 画布）：画布覆盖整个窗口，顶栏改为悬浮搜索胶囊，左栏隐藏        */
 /* -------------------------------------------------------------------------- */
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) {
+.app.is-mg-mode.is-home-layer {
   /* 顶栏改为绝对定位的悬浮搜索胶囊后，.app 只剩 main 一个在流子项：
      若仍保留两行模板，main 会被自动放进高度为 0 的第一行。 */
   grid-template-rows: 1fr;
 }
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .main {
+.app.is-mg-mode.is-home-layer .main {
   grid-template-columns: 1fr;
   height: 100%;
 }
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .stage {
+.app.is-mg-mode.is-home-layer .stage {
   inset: 0;
 }
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .rail {
+.app.is-mg-mode.is-home-layer .rail {
   display: none;
 }
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .topbar {
+.app.is-mg-mode.is-home-layer .topbar {
   position: absolute;
   top: 0;
   left: 0;
@@ -8740,11 +8746,11 @@ html.is-pb-expanded .playerbar.is-hidden {
   border: 0;
   pointer-events: none;
 }
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .topbar-left,
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .topbar-right {
+.app.is-mg-mode.is-home-layer .topbar-left,
+.app.is-mg-mode.is-home-layer .topbar-right {
   display: none;
 }
-.app.is-mg-mode:has(.home-host:not(.is-hidden)) .topbar-center {
+.app.is-mg-mode.is-home-layer .topbar-center {
   position: fixed;
   top: 14px;
   left: 50%;
@@ -8765,7 +8771,7 @@ html.is-pb-expanded .playerbar.is-hidden {
 }
 
 /* 平面世界展开分区列表时隐藏顶部搜索胶囊，避免与列表 header 重叠 */
-.app.is-mg-mode:has(.mgplane.is-zone-open) .topbar-center {
+.app.is-mg-mode.is-mg-zone-open .topbar-center {
   opacity: 0;
   pointer-events: none;
 }
@@ -9173,12 +9179,12 @@ html.is-pb-expanded .playerbar:focus-within {
   display: none;
 }
 /* 歌词页是整窗沉浸视图：顶部搜索不该浮在歌词上 */
-.app.is-lyrics-open .search-wrap {
+.app .search-wrap.is-under-lyrics {
   opacity: 0;
   transform: translateY(-10px);
   pointer-events: none;
 }
-.app.is-lyrics-open .search-pop {
+.app .search-pop.is-under-lyrics {
   opacity: 0;
   pointer-events: none;
 }
@@ -10811,7 +10817,7 @@ html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiti
     scale var(--pb-settle-duration, .6s) var(--pb-settle-curve, cubic-bezier(.22,1.28,.36,1));
 }
 .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar:not(.is-open):not(:focus-within) .pb-btn.is-main {
-  scale: .9;
+  scale: 1;
 }
 html.is-pb-expanded .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar:not(.is-open):not(:focus-within) .pb-btn.is-main {
   scale: 1;

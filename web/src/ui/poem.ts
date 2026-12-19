@@ -1,5 +1,5 @@
 import type { LumiereSongInput } from './lyricStage';
-import { onPlayer, playerState } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState } from './player';
 import { createPoemScene } from './poemScene';
 
 export type PoemStage = ReturnType<typeof createPoemStage>;
@@ -9,11 +9,11 @@ export function createPoemStage() {
   root.className = 'lyrics-stage is-poem';
   let scene: ReturnType<typeof createPoemScene> | null = null;
   let song: LumiereSongInput | null = null, palette: string[] = [];
-  let active = false, disposed = false, raf = 0, anchor = 0, stamp = 0, playing = false;
+  let active = false, disposed = false, raf = 0, anchor = 0, stamp = 0, playing = false, playbackRate = 1;
   let ambience = 0, previous = 0, unsubscribe: (() => void) | null = null;
   const sync = () => {
     const state = playerState();
-    anchor = state.positionMs; stamp = performance.now(); playing = state.playing;
+    anchor = lyricClockPositionMs(); stamp = performance.now(); playing = state.playing; playbackRate = lyricClockRate();
   };
   const frame = (now: number) => {
     raf = 0;
@@ -23,7 +23,7 @@ export function createPoemStage() {
     if (!document.hidden && scene) {
       try {
         const duration = playerState().durationMs;
-        const position = anchor + (playing ? now - stamp : 0);
+        const position = anchor + (playing ? (now - stamp) * playbackRate : 0);
         scene.update(duration > 0 ? Math.min(duration, position) : position, ambience);
         root.classList.add('is-ready', 'is-painted');
       } catch (error) {

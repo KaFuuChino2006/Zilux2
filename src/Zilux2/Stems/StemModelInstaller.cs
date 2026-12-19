@@ -25,24 +25,7 @@ internal sealed class StemModelInstaller : IDisposable
     /// <summary>
     /// 镜像顺序：ZILUX2_STEMS_MODEL_URL 覆盖（内网/自建镜像）→ hf-mirror → 官方站。
     /// </summary>
-    internal static IReadOnlyList<string> Mirrors
-    {
-        get
-        {
-            var list = new List<string>(3);
-            var custom = Environment.GetEnvironmentVariable("ZILUX2_STEMS_MODEL_URL");
-            if (!string.IsNullOrWhiteSpace(custom))
-            {
-                list.Add(custom.Trim());
-            }
-
-            list.Add("https://hf-mirror.com/StemSplitio/htdemucs-6s-onnx/resolve/main/" +
-                     StemSeparationService.ModelDownloadFileName);
-            list.Add("https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/" +
-                     StemSeparationService.ModelDownloadFileName);
-            return list;
-        }
-    }
+    internal static IReadOnlyList<string> Mirrors => StemModelCatalog.Six.Urls();
 
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(20);
 
@@ -65,7 +48,7 @@ internal sealed class StemModelInstaller : IDisposable
         _client.DefaultRequestHeaders.UserAgent.ParseAdd("Zilux2/stems-model");
     }
 
-    internal static string ModelDirectory => Path.Combine(HostFolders.Root, "models");
+    internal static string ModelDirectory => StemModelSettings.Directory;
 
     internal static string TargetPath => Path.Combine(ModelDirectory, StemSeparationService.ModelFileName);
 
@@ -143,59 +126,68 @@ internal sealed class StemModelInstaller : IDisposable
     private async Task DownloadAsync(CancellationToken cancellationToken)
     {
         var directory = ModelDirectory;
-        var partPath = TargetPath + ".part";
+        var target = TargetPath;
+        var partPath = target + ".part";
         var failure = string.Empty;
+        StemModelSettings.MarkDownloadStarted();
         try
         {
-            Directory.CreateDirectory(directory);
-            foreach (var url in Mirrors)
+            try
             {
-                try
+                Directory.CreateDirectory(directory);
+                foreach (var url in Mirrors)
                 {
-                    await DownloadFromAsync(url, partPath, cancellationToken).ConfigureAwait(false);
-                    failure = string.Empty;
-                    break;
+                    try
+                    {
+                        await DownloadFromAsync(url, partPath, target, cancellationToken).ConfigureAwait(false);
+                        failure = string.Empty;
+                        break;
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        failure = exception.Message;
+                        HostLog.Warn($"stems.model-download mirror-failed url={url}: {exception.Message}");
+                    }
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+                if (failure.Length > 0)
                 {
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    failure = exception.Message;
-                    HostLog.Warn($"stems.model-download mirror-failed url={url}: {exception.Message}");
+                    throw new InvalidOperationException(failure);
                 }
             }
-
-            if (failure.Length > 0)
+            catch (OperationCanceledException)
             {
-                throw new InvalidOperationException(failure);
+                lock (_gate)
+                {
+                    _state = Idle;
+                }
+
+                TryDelete(partPath);
+                HostLog.Info("stems.model-download cancelled");
+            }
+            catch (Exception exception)
+            {
+                lock (_gate)
+                {
+                    _state = Failed;
+                    _error = exception.Message;
+                }
+
+                TryDelete(partPath);
+                HostLog.Warn($"stems.model-download failed: {exception.Message}");
             }
         }
-        catch (OperationCanceledException)
+        finally
         {
-            lock (_gate)
-            {
-                _state = Idle;
-            }
-
-            TryDelete(partPath);
-            HostLog.Info("stems.model-download cancelled");
-        }
-        catch (Exception exception)
-        {
-            lock (_gate)
-            {
-                _state = Failed;
-                _error = exception.Message;
-            }
-
-            TryDelete(partPath);
-            HostLog.Warn($"stems.model-download failed: {exception.Message}");
+            StemModelSettings.MarkDownloadFinished();
         }
     }
 
-    private async Task DownloadFromAsync(string url, string partPath, CancellationToken cancellationToken)
+    private async Task DownloadFromAsync(string url, string partPath, string target, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -249,9 +241,9 @@ internal sealed class StemModelInstaller : IDisposable
                     $"模型校验失败（期望 {StemSeparationService.ModelSha256[..12]}…，实际 {actual[..12]}…）"));
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(TargetPath)!);
-        File.Move(partPath, TargetPath, overwrite: true);
-        Interlocked.Exchange(ref _done, new FileInfo(TargetPath).Length);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Move(partPath, target, overwrite: true);
+        Interlocked.Exchange(ref _done, new FileInfo(target).Length);
         Interlocked.Exchange(ref _total, Interlocked.Read(ref _done));
         lock (_gate)
         {
@@ -259,7 +251,7 @@ internal sealed class StemModelInstaller : IDisposable
             _error = string.Empty;
         }
 
-        HostLog.Info($"stems.model-download ready path={TargetPath} bytes={Interlocked.Read(ref _done)}");
+        HostLog.Info($"stems.model-download ready path={target} bytes={Interlocked.Read(ref _done)}");
     }
 
     private static string Sha256Of(string path)

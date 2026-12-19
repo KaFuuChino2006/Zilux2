@@ -1,0 +1,715 @@
+/* ── 歌词页叠加可视化（LIVE VISUAL） ──────────────────────────────────
+   三种基础声形直接叠在任意歌词页上，不占独立舞台。面板沿用快捷设置
+   的白色磨砂与现有 accent，保持紧凑、好调。 */
+
+.vis-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 1px 4px;
+  color: var(--text);
+  min-width: 0;
+}
+
+.vis-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.vis-panel-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.vis-panel-kicker {
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 9px;
+  letter-spacing: .17em;
+  color: var(--muted);
+  opacity: .8;
+}
+
+.vis-panel-title {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  color: var(--text);
+}
+
+.vis-panel-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.vis-panel-state i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.vis-panel-state.is-off {
+  background: rgb(var(--overlay-rgb) / .06);
+  color: var(--muted);
+}
+
+.vis-panel-state.is-off i {
+  background: var(--muted);
+  opacity: .55;
+  box-shadow: none;
+}
+
+.vis-panel-styles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.vis-panel-style {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--motion-quick, .16s) ease, border-color var(--motion-quick, .16s) ease, color var(--motion-quick, .16s) ease, transform var(--motion-quick, .16s) ease;
+}
+
+.vis-panel-style:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.vis-panel-style:active {
+  transform: scale(.97);
+}
+
+.vis-panel-style:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vis-panel-style.is-on {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--accent-strong);
+}
+
+.vis-panel-style-thumb {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgb(var(--overlay-rgb) / .055);
+  transition: background var(--motion-quick, .16s) ease, color var(--motion-quick, .16s) ease;
+}
+
+.vis-panel-style[data-style="spectrum"] .vis-panel-style-thumb {
+  background: linear-gradient(135deg, rgb(72 196 255 / .22), rgb(153 120 255 / .2) 42%, rgb(255 108 168 / .2) 76%, rgb(255 180 92 / .2));
+}
+
+.vis-panel-style[data-style="wave"] .vis-panel-style-thumb {
+  background: linear-gradient(145deg, rgb(88 210 255 / .2), rgb(255 168 196 / .18) 55%, rgb(255 196 112 / .16));
+}
+
+.vis-panel-style[data-style="particles"] .vis-panel-style-thumb {
+  background: radial-gradient(circle at 32% 28%, rgb(110 200 255 / .25), transparent 46%), radial-gradient(circle at 68% 72%, rgb(255 132 180 / .22), transparent 52%), rgb(178 146 255 / .11);
+}
+
+.vis-panel-style[data-style="off"] .vis-panel-style-thumb {
+  background: rgb(var(--overlay-rgb) / .04);
+}
+
+.vis-panel-style.is-on .vis-panel-style-thumb {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.vis-panel-style-name {
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.15;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+
+.vis-panel-style.is-on .vis-panel-style-name {
+  font-weight: 650;
+}
+
+.vis-look {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px 9px;
+  border-radius: 12px;
+  background: var(--surface);
+  transition: opacity var(--motion-quick, .16s) ease;
+}
+
+.vis-look.is-disabled {
+  opacity: .48;
+}
+
+.vis-look-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 26px;
+}
+
+.vis-look-label {
+  flex: none;
+  width: 26px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: .02em;
+  color: var(--muted);
+}
+
+.vis-seg {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgb(var(--overlay-rgb) / .065);
+}
+
+.vis-seg-btn {
+  appearance: none;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-quick, .16s) ease, color var(--motion-quick, .16s) ease, box-shadow var(--motion-quick, .16s) ease;
+}
+
+.vis-seg-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.vis-seg-btn.is-on {
+  background: var(--surface-strong, #fff);
+  color: var(--accent-strong);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgb(var(--ink-rgb) / .12), inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.vis-seg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.vis-seg-btn:disabled {
+  cursor: default;
+}
+
+.vis-swatches {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.vis-swatches[hidden],
+.vis-color-note[hidden] {
+  display: none;
+}
+
+.vis-swatch {
+  appearance: none;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1px solid rgb(var(--ink-rgb) / .13);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+  transition: transform var(--motion-quick, .16s) ease, box-shadow var(--motion-quick, .16s) ease;
+}
+
+.vis-swatch:hover:not(:disabled) {
+  transform: scale(1.1);
+}
+
+.vis-swatch.is-on {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px color-mix(in srgb, var(--accent) 72%, transparent);
+}
+
+.vis-swatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vis-swatch:disabled {
+  cursor: default;
+}
+
+.vis-color-custom {
+  --picked: #69dcff;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg, #ff7eb3, #ffd07a, #8ef0c8, #69dcff, #b59cff, #ff7eb3);
+  box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .12);
+  cursor: pointer;
+  transition: transform var(--motion-quick, .16s) ease, box-shadow var(--motion-quick, .16s) ease;
+}
+
+.vis-color-custom:hover:not(.is-disabled) {
+  transform: scale(1.1);
+}
+
+.vis-color-custom.is-on {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px color-mix(in srgb, var(--accent) 72%, transparent);
+}
+
+.vis-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--surface-strong, #fff);
+  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .14);
+  pointer-events: none;
+}
+
+.vis-color-custom.is-on .vis-color-dot {
+  background: var(--picked);
+  box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .2);
+}
+
+.vis-color-custom:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vis-color-custom.is-disabled {
+  cursor: default;
+}
+
+.vis-color-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.vis-color-input:disabled {
+  cursor: default;
+}
+
+.vis-color-note {
+  margin-left: auto;
+  font-size: 10.5px;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  color: var(--muted);
+  opacity: .8;
+}
+
+.vis-shapes {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  min-width: 0;
+}
+
+.vis-shape-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: rgb(var(--overlay-rgb) / .055);
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--motion-quick, .16s) ease, border-color var(--motion-quick, .16s) ease, color var(--motion-quick, .16s) ease, transform var(--motion-quick, .16s) ease;
+}
+
+.vis-shape-btn:hover:not(:disabled) {
+  background: rgb(var(--overlay-rgb) / .085);
+  color: var(--text);
+}
+
+.vis-shape-btn:active:not(:disabled) {
+  transform: scale(.97);
+}
+
+.vis-shape-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.vis-shape-btn.is-on {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--surface-strong, #fff);
+  color: var(--accent-strong);
+  box-shadow: 0 1px 3px rgb(var(--ink-rgb) / .08);
+}
+
+.vis-shape-btn:disabled {
+  cursor: default;
+}
+
+.vis-shape-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  opacity: .9;
+}
+
+.vis-shape-name {
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.vis-shape-btn.is-on .vis-shape-name {
+  font-weight: 650;
+}
+
+.vis-panel-intensity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px 9px;
+  border-radius: 12px;
+  background: var(--surface);
+  transition: opacity var(--motion-quick, .16s) ease;
+}
+
+.vis-panel-intensity.is-disabled {
+  opacity: .48;
+}
+
+.vis-panel-intensity-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vis-panel-intensity-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: .02em;
+}
+
+.vis-panel-value {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-strong);
+}
+
+.vis-panel-range {
+  --vis-fill: 65%;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+.vis-panel-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--accent) 0 var(--vis-fill), rgb(var(--overlay-rgb) / .13) var(--vis-fill) 100%);
+}
+
+.vis-panel-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgb(var(--overlay-rgb) / .13);
+}
+
+.vis-panel-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.vis-panel-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface-strong, #fff);
+  box-shadow: 0 1px 3px rgb(var(--ink-rgb) / .16);
+  transition: transform var(--motion-quick, .16s) ease, box-shadow var(--motion-quick, .16s) ease;
+}
+
+.vis-panel-range::-moz-range-thumb {
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface-strong, #fff);
+  box-shadow: 0 1px 3px rgb(var(--ink-rgb) / .16);
+}
+
+.vis-panel-range:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.vis-panel-range:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vis-panel-range:disabled {
+  cursor: default;
+}
+
+.vis-tuning {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  transition: opacity var(--motion-quick, .16s) ease;
+}
+
+.vis-tuning.is-disabled {
+  opacity: .48;
+}
+
+.vis-tuning-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vis-tuning-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: .02em;
+}
+
+.vis-tuning-note {
+  font-size: 10px;
+  color: var(--muted);
+  opacity: .8;
+}
+
+.vis-tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 13px;
+}
+
+.vis-tune {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.vis-tune-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vis-tune-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+
+.vis-tune-value {
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.vis-tune-range {
+  height: 14px;
+}
+
+.vis-panel-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 2px;
+  min-height: 45px;
+}
+
+.vis-panel-hint-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.vis-panel-hint-text {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+  opacity: .9;
+  text-wrap: pretty;
+}
+
+/* ── 歌词页里的叠加画布 ────────────────────────────────────────────── */
+/* 放在 .lyrics-view 内、所有歌词舞台之上（AM 舞台本身是 z-index:6）；
+   不接收指针事件，不参与歌词滚动与点击。 */
+.lyrics-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  contain: layout paint style;
+  transition: opacity .2s ease;
+}
+
+.lyrics-overlay[data-active="true"] {
+  opacity: var(--vis-opacity, 1);
+}
+
+.lyrics-overlay-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 叠加层只在画面中段给歌词留白，避免任何点击/选中/滚动被影响。 */
+.lyrics-view .lyrics-overlay,
+.lyrics-view .lyrics-overlay * {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyrics-overlay {
+    transition: none;
+  }
+}
+
+.reduce-motion .lyrics-overlay {
+  transition: none;
+}
+
+/* 矮屏桌面（如 1280×720）：收紧面板内部留白，让全部滑杆一次看全。 */
+@media (max-height: 780px) and (min-width: 721px) {
+  .vis-panel {
+    gap: 7px;
+  }
+
+  .vis-panel-intensity {
+    gap: 4px;
+    padding: 5px 9px 6px;
+  }
+
+  .vis-tuning {
+    gap: 4px;
+    padding: 5px 9px 6px;
+  }
+
+  .vis-tuning-grid {
+    gap: 4px 13px;
+  }
+
+  .vis-tune {
+    gap: 1px;
+  }
+
+  .vis-tune-range {
+    height: 12px;
+  }
+
+  .vis-panel-hint {
+    min-height: 38px;
+  }
+}
+
+/* 窄快捷面板：按钮排四列时略收紧，不折行。 */
+@media (max-width: 380px) {
+  .vis-panel-styles {
+    gap: 4px;
+  }
+
+  .vis-panel-style {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .vis-panel-style-name {
+    font-size: 11px;
+  }
+
+  .vis-tuning-grid {
+    gap: 7px 10px;
+  }
+}

@@ -8,9 +8,11 @@ type Letter = Pick<StageGlyphPlacement,
 
 // A pose is relative to the typeset glyph. Phase 0 is at launch, 1 is at rest.
 // Run the same trajectory backwards for departure, with a separate direction of travel.
-export function letterPose(g: Letter, phase: number, strength: number) {
-    if (phase >= 1 || strength === 0) return {x:0, y:0, rotation:0, scaleX:1, scaleY:1};
-    const t = clamp01(phase);
+export function letterPose(g: Letter, phase: number, strength: number, extrapolate = false): {
+    x: number; y: number; rotation: number; scaleX: number; scaleY: number;
+} {
+    if (strength === 0 || (phase >= 1 && !extrapolate)) return {x:0, y:0, rotation:0, scaleX:1, scaleY:1};
+    const t = extrapolate ? Math.max(0, phase) : clamp01(phase);
     const r = 1 - t;
     const side = g.enterX < 0 ? -1 : 1;
     const size = g.fontSize;

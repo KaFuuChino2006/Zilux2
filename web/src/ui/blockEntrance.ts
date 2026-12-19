@@ -93,6 +93,12 @@ export interface BlockEntranceOptions {
    * 隐藏态播入场等于没播，所以要能问出「舞台是不是亮着」。
    */
   host?: () => HTMLElement | null;
+  /**
+   * 落定后是否保留合成层（`.is-block-settled` 的 `will-change: transform`）。
+   * 普通页面保留，避免撤层时的亚像素抖动；会不断追加数百上千张卡片的海报墙必须返回 false，
+   * 否则每张海报都会留下一个常驻合成层，越滚越卡，还会拖慢同一 WebView 里的歌词和界面动画。
+   */
+  retainLayer?: (el: HTMLElement) => boolean;
 }
 
 export class BlockEntrance {
@@ -295,9 +301,15 @@ export class BlockEntrance {
         //  实测撤层那一帧整页 diff 88462 px / 留层则是 0）。
         // 层跟着类一起在 resetMotion()（换页 / 重播 / 销毁）里撤，那时要么正在演离场、
         // 要么页已经藏起来了，没人看得见。
-        el.classList.remove(IN_CLASS);
-        el.classList.add(SETTLE_CLASS);
-        el.style.removeProperty(ENTER_DELAY_VAR);
+        if (this.options.retainLayer && !this.options.retainLayer(el)) {
+          // 大网格里的海报不保留合成层：落定就彻底清掉运动类和行内状态；
+          // 重新 playOn 时会像新卡一样重新选款，不依赖 SETTLE_CLASS。
+          this.resetMotion(el);
+        } else {
+          el.classList.remove(IN_CLASS);
+          el.classList.add(SETTLE_CLASS);
+          el.style.removeProperty(ENTER_DELAY_VAR);
+        }
       }
     }, total + MOTION.base + 90);
     this.enterTimers.add(timer);

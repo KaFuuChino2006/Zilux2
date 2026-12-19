@@ -32,6 +32,30 @@ function markWords(letters: StageSegment[]) {
     }
 }
 
+// Some lyric sources hang the space on the previous token or send it as a bare
+// token; an older parse can leave every word with spaceBefore=false. The line
+// text still carries the original spacing, so when its characters match the
+// word list, restore the missing gaps from it. Without this the rebuilt text
+// glues a whole English line into one "word" and split captions stop breaking.
+function alignSpaces(letters: StageSegment[], fullText: string) {
+    const solid = fullText.replace(/\s+/g, '');
+    let joined = '';
+    for (const g of letters) if (g.char.trim()) joined += g.char;
+    if (!solid || joined !== solid) return;
+    let at = 0;
+    let prev: StageSegment | undefined;
+    for (const g of letters) {
+        if (!g.char.trim()) { prev = g; continue; }
+        const found = fullText.indexOf(g.char, at);
+        if (found < 0) return;
+        const gap = fullText.slice(at, found);
+        // A whitespace grapheme of its own already draws the gap.
+        if (gap && /\s/.test(gap) && !(prev && !prev.char.trim())) g.spaceBefore = true;
+        at = found + g.char.length;
+        prev = g;
+    }
+}
+
 const graphemes = new Intl.Segmenter(undefined, {granularity:'grapheme'});
 
 export function scoreSong(song:LumiereSongInput, palette:string[], flash:boolean,
@@ -69,6 +93,7 @@ export function scoreSong(song:LumiereSongInput, palette:string[], flash:boolean
                 letters.push({char,color,spaceBefore:i===0 && !!word.spaceBefore,startTime:word.startTime+i*unit,endTime:word.startTime+(i+1)*unit});
             }
         }
+        alignSpaces(letters, line.fullText);
         markWords(letters);
         const count=letters.length;
         const divide=!card && (split==='split'||mixed.has(lineIndex));

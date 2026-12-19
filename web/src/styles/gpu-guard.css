@@ -8,9 +8,29 @@
  * 不写进 ui-template.css：那条铁律只管 FX 界面样式；这里是全站性能兜底，
  * 独立成文件，避免改既有规则。
  */
-html.is-gpu-starved *,
-html.is-gpu-starved *::before,
-html.is-gpu-starved *::after {
+/* Only actual glass surfaces. A universal `html.is-gpu-starved *` selector forces a
+   full-document style recalc whenever the guard trips/recovers; with a 5k-poster wall
+   that single `classList.add` blocks the main thread for hundreds of milliseconds. */
+html.is-gpu-starved :is(
+  .pill, .win-btns, .account-btn, .login-card, .playerbar, .toast,
+  .stem-dl-card, .stem-dl-tab, .app-tooltip, .upnext-summary, .upnext-panel,
+  .ui-btn, .poster-action, .daily-play, .rail, .topbar-peekbar, .pb-quick,
+  .account-panel, .topbar, .lyrics-bg-control, .airplay-view.is-popover,
+  .text-sheet, .ts-section-nav, .ui-confirm-backdrop, .upnext-toast,
+  .playlists-page .row, .pb-seamless-hint, .track-menu, .chorus-chip,
+  .mood-cover-tag, .lab-overlay, .lyrics-transbar, .ui-menu,
+  .update-notes-overlay, .mix-picker, .guide-hub-layer, .artist-page-bar,
+  .artist-page-album-index, .am-badge, .dev-hud, .mixhud, .dlqp-panel,
+  .dlq-panel, .sg-tip, .recommend-section, .fx-dock, .fx-home-tile-play,
+  .sd-modal, .v3mix-head, .wp-current-card, .wp-badge, .wp-drawer,
+  .wp-overlay, .wp-selbar, .wp-btn, .wp-icon-btn, .wp-search, .wp-select,
+  .wp-settings, .wp-card-check, .wp-canvas-layer, .lyrics-close
+) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html.is-gpu-starved .am-queue::before,
+html.is-gpu-starved .am-badge::before {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }

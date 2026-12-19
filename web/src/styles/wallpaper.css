@@ -1229,8 +1229,8 @@ html.is-wallpaper-layer .topbar {
    这里直接关掉并显式给终态。
    `:not(.is-lyrics-open)` 保留歌词页对首页的隐藏语义。
    ------------------------------------------------------------------ */
-html.is-wallpaper-layer .app:not(.is-lyrics-open) .home-host:not(.is-hidden),
-html.is-wallpaper-layer .app:not(.is-lyrics-open) .wall:not(.is-hidden) {
+html.is-wallpaper-layer .home-host:not(.is-hidden):not(.is-under-lyrics),
+html.is-wallpaper-layer .wall:not(.is-hidden):not(.is-under-lyrics) {
   animation: none;
   opacity: 1;
   transform: none;
@@ -1268,7 +1268,7 @@ html.is-wallpaper-layer .app.is-lyrics-open.is-wallpaper-immersive {
    但这一刻壁纸 opacity 还是 1，整块盖住它，所以看不见；
    接下来 420ms 壁纸淡出，露出来的就是已经就位的页面底色，
    整个过程只有壁纸在变，没有「底色从深到浅」的那道白洗。 */
-.app.is-lyrics-open .lyrics-view {
+.lyrics-view {
   /* 只留 opacity 过渡；background-color 绝不能参与过渡，
      否则撤掉沉浸态时底色会从深灰渐变到浅米色，那就是用户看到的「白闪」。 */
   transition: opacity 420ms var(--ease, cubic-bezier(0.22, 0.8, 0.28, 1)) !important;
@@ -1355,8 +1355,9 @@ html.is-wallpaper-layer .app.is-lyrics-open.is-wallpaper-immersive {
 /* ---- 软件内壁纸层（画面在页面里播，见 ui/wallpaperLayer.ts） ---- */
 
 #wallpaper-root {
-  /* 节拍脉冲：由 wallpaperLayer 写入 --wp-beat，仅缩放整层，不碰媒体元素的转场 transform。 */
-  transform: scale(var(--wp-beat, 1)) translateZ(0);
+  /* 节拍脉冲：由 wallpaperLayer 用 Web Animations 的独立 scale 属性驱动，不碰 transform（场景缩放/媒体转场会用到）。
+     不要改回根元素行内变量：html:has(#wallpaper-root…) 会让每次写 style 都重算整棵 .app。 */
+  transform: translateZ(0);
   transform-origin: center center;
   /* opacity 这条是「切到/切离动态壁纸」的过渡（420ms，与 wallpaperLayer.setHidden 对齐）。 */
   transition: transform 80ms ease-out, opacity 420ms var(--ease, cubic-bezier(0.22, 0.8, 0.28, 1));
@@ -2030,16 +2031,16 @@ html.is-bg-lyrics-scene.is-bg-motion .wp-immersive-scrim {
 }
 
 /* 隐藏壁纸后的窗口底色与各内容页共用；压暗层只随可见壁纸显示。 */
-html[data-theme="light"]:has(#wallpaper-root.is-hidden) .app:not(.is-app-bg),
+html[data-theme="light"].is-wallpaper-root-hidden .app:not(.is-app-bg),
 html[data-theme="light"]:not(.is-wallpaper-layer) .app:not(.is-app-bg) {
   background: #fff;
 }
-html[data-theme="light"]:not(.is-wallpaper-scene):has(#wallpaper-root) body {
+html[data-theme="light"]:not(.is-wallpaper-scene).has-wallpaper-root body {
   background: #fff;
 }
 
 /* 淡出期间让白色画布从壁纸下面连续显露，避免窗口抢先盖住壁纸。 */
-html[data-theme="light"]:not(.is-wallpaper-scene):has(#wallpaper-root.is-fading:not(.is-hidden)) .app:not(.is-app-bg) {
+html[data-theme="light"]:not(.is-wallpaper-scene).is-wallpaper-root-fading .app:not(.is-app-bg) {
   background: transparent;
 }
 /* 推荐式：定位到左侧大封面时的提示光环（.fx-hero-cover 不在 .fx-cards 里，没有网格卡片的高亮）。 */

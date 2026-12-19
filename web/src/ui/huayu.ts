@@ -37,7 +37,7 @@ import {
 } from './huayuSettings';
 import { drawMessageMotif, lineMotifs } from './huayuMessageMotifs';
 import { coverColorsOfUrl } from './coverColors';
-import { onPlayer, playAt, playerState } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playAt, playerState } from './player';
 import type { OnlineTrack } from '../online/types';
 import { onlineArtwork } from '../online/artwork';
 import type { LumiereMode, LumiereSongInput } from './lyricStage';
@@ -329,12 +329,14 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   let anchorMs = 0;
   let anchorAt = 0;
   let playing = false;
+  let playbackRate = 1;
 
   const syncPlayer = (): void => {
     const state = playerState();
-    anchorMs = Number.isFinite(state.positionMs) ? Math.max(0, state.positionMs) : 0;
+    anchorMs = lyricClockPositionMs();
     anchorAt = performance.now();
     playing = state.playing;
+    playbackRate = lyricClockRate();
   };
 
   const unsubscribe = onPlayer(() => {
@@ -2417,7 +2419,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     const now = performance.now();
     const dt = lastFrameAt > 0 ? Math.min(0.1, Math.max(0, (now - lastFrameAt) / 1000)) : 1 / 60;
     lastFrameAt = now;
-    const raw = externalClock ? externalClock() : anchorMs + (playing ? now - anchorAt : 0);
+    const raw = externalClock ? externalClock() : anchorMs + (playing ? (now - anchorAt) * playbackRate : 0);
     const songMs = Number.isFinite(raw) ? Math.max(0, raw) : 0;
     lastSongMs = songMs;
 

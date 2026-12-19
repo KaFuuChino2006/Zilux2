@@ -31,7 +31,7 @@ for(const mode of ['flow','overlap','wenflash'])test(mode+' hands off to the pre
   requestAnimationFrame:fn=>{const id=++nextRaf;raf.set(id,fn);return id;},cancelAnimationFrame:id=>raf.delete(id),
   require:specifier=>{
    if(specifier==='./flowHandoff')return pure('flowHandoff');
-   if(specifier==='./player')return {playerState:()=>state,onPlayer:fn=>{listeners.add(fn);fn();return()=>listeners.delete(fn);},peekUpcoming:()=>nextTrack?{track:nextTrack}:null,getTransitionTarget:()=>null};
+   if(specifier==='./player')return {playerState:()=>state,lyricClockPositionMs:()=>state.positionMs,lyricClockRate:()=>state.rate??1,onPlayer:fn=>{listeners.add(fn);fn();return()=>listeners.delete(fn);},peekUpcoming:()=>nextTrack?{track:nextTrack}:null,getTransitionTarget:()=>null};
    if(specifier==='./pageLifecycle')return {pageVisible:()=>true,registerPage(){}};
    if(specifier==='./perfProbe')return {perfOn:()=>false,perfEvent(){},perfMark(){},perfMarkSlow(){},perfTime:(n,run)=>run(),perfTimeAsync:(n,run)=>run(),startPerfMonitor(){}};
    if(specifier==='./lyricStage')return {lumiereThemeForCover:()=>({backgroundColor:'#000000',primaryColor:'#ffffff',accentColor:'#ffffff',secondaryColor:'#ffffff',fontStyle:'sans',animationIntensity:1})};

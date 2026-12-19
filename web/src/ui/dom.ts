@@ -51,8 +51,11 @@ export function fmtTime(ms: number): string {
 
 const ICONS: Record<string, string> = {
   play: '<path d="M8 5.2v13.6L19.2 12z" fill="currentColor" stroke="none"/>',
+  playMain: '<path d="M7.8 6.3v11.4l9.6-5.7z" fill="currentColor" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>',
   pause:
     '<rect x="7" y="5" width="3.4" height="14" rx="1.1" fill="currentColor" stroke="none"/><rect x="13.6" y="5" width="3.4" height="14" rx="1.1" fill="currentColor" stroke="none"/>',
+  pauseMain:
+    '<rect x="6.6" y="5" width="4" height="14" rx="1.5" fill="currentColor" stroke="none"/><rect x="13.4" y="5" width="4" height="14" rx="1.5" fill="currentColor" stroke="none"/>',
   prev: '<path d="M18 5.6v12.8L9.4 12z" fill="currentColor" stroke="none"/><rect x="5" y="5.4" width="2.6" height="13.2" rx="1.2" fill="currentColor" stroke="none"/>',
   next: '<path d="M6 5.6v12.8L14.6 12z" fill="currentColor" stroke="none"/><rect x="16.4" y="5.4" width="2.6" height="13.2" rx="1.2" fill="currentColor" stroke="none"/>',
   volumeMuted:

@@ -36,7 +36,7 @@ import {
 import { MotionValue } from './lumiere-folia/shims/framer-motion';
 import { playbackAnalyser } from '../core/audioTap';
 import { getSettings } from '../core/settings';
-import { onPlayer, playerState } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState } from './player';
 import { lyricTextSettings, textSettingsToTuning, type LyricTextSettings } from './lumiereSettings';
 import { DEFAULT_LYRIC_THEME as LUMIERE_THEME, type LumiereMode, type LumiereSongInput } from './lyricStage';
 
@@ -195,6 +195,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
   let anchorMs = 0;
   let anchorAt = performance.now();
   let playing = false;
+  let playbackRate = 1;
   let durationMs = 0;
   let metadata = { title: '', artist: '', album: '' };
 
@@ -218,20 +219,15 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
       runtime?.setPaused(!playing);return;
     }
     const state = playerState();
-    anchorMs = state.positionMs;
+    anchorMs = lyricClockPositionMs();
     anchorAt = performance.now();
     playing = state.playing;
+    playbackRate = lyricClockRate();
     durationMs = state.durationMs || 0;
     if (runtime) runtime.setPaused(!playing);
   };
 
-  const unsubscribe = options.preview?()=>{}:onPlayer((state) => {
-    anchorMs = state.positionMs;
-    anchorAt = performance.now();
-    playing = state.playing;
-    durationMs = state.durationMs || 0;
-    if (runtime) runtime.setPaused(!state.playing);
-  });
+  const unsubscribe = options.preview?()=>{}:onPlayer(() => syncPlayer());
 
   /** 「视觉随音乐」是否开启：关闭时清一次能量值并停止读频谱。 */
   let audioReactive = true;
@@ -324,7 +320,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
     if (!active) return;
     const now = performance.now();
     if(options.preview && playing!==options.preview.playing)syncPlayer();
-    const seconds = options.preview?options.preview.position/1000:playing ? (anchorMs + (now - anchorAt)) / 1000 : anchorMs / 1000;
+    const seconds = options.preview?options.preview.position/1000:playing ? (anchorMs + (now - anchorAt) * playbackRate) / 1000 : anchorMs / 1000;
     currentTime.set(seconds);
     if (runtime && !playing && (!Number.isFinite(renderedSeconds) || Math.abs(seconds - renderedSeconds) > 0.04)) {
       renderedSeconds = seconds;
@@ -447,7 +443,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
         probeFrame = 0;
         renderedSeconds = Number.NaN;
         if (!active) return;
-        const seconds = playing ? (anchorMs + (performance.now() - anchorAt)) / 1000 : anchorMs / 1000;
+        const seconds = playing ? (anchorMs + (performance.now() - anchorAt) * playbackRate) / 1000 : anchorMs / 1000;
         currentTime.set(seconds);
       })
       .catch((err: unknown) => {

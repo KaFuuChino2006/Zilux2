@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Threading;
@@ -42,6 +43,12 @@ internal sealed class StemModelSnapshot
     public string Message { get; set; } = string.Empty;
 
     public string DownloadUrl { get; set; } = string.Empty;
+
+    /// <summary>用户为这个模型配置的镜像地址（已补全文件名）。</summary>
+    public string[] Mirrors { get; set; } = Array.Empty<string>();
+
+    /// <summary>内置默认下载地址（环境变量覆盖不包含在这里）。</summary>
+    public string[] DefaultMirrors { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>推理后端快照（设置面板「模型」一节的后端一行，GET/POST /api/stems/models 序列化它）。</summary>
@@ -184,6 +191,43 @@ internal sealed class StemModelManager : IDisposable
         var slot = Resolve(id);
         slot?.Cancel();
         return slot is not null;
+    }
+
+    /// <summary>更改模型存放目录；下载/校验进行中时拒绝，避免文件落到切换前的目录。</summary>
+    internal bool TrySetDirectory(string? directory, out string error)
+    {
+        if (!CanChangeDirectory(out error))
+        {
+            return false;
+        }
+
+        return StemModelSettings.TrySetDirectory(directory, out error);
+    }
+
+    internal bool CanChangeDirectory(out string error)
+    {
+        error = string.Empty;
+        if (_slots.Values.Any(slot => slot.IsBusy) || StemModelSettings.IsDownloadInProgress)
+        {
+            error = "模型正在下载或校验，请等待完成或取消后再更改模型存放目录";
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>保存自定义镜像；下载中也可以更新，下次重试/下载生效。</summary>
+    internal bool TrySetMirrors(string? id, string? raw, out string error)
+    {
+        error = string.Empty;
+        var descriptor = StemModelCatalog.Find(id);
+        if (descriptor is null)
+        {
+            error = "未知模型";
+            return false;
+        }
+
+        return StemModelSettings.TrySetMirrors(descriptor.Id, descriptor.DownloadFileName, raw, out error);
     }
 
     /// <summary>会话创建时传给 <see cref="HtdemucsSession.Open"/> 的设备号：-1 表示强制 CPU。</summary>
@@ -433,12 +477,22 @@ internal sealed class StemModelManager : IDisposable
                 total = _total;
             }
 
-            // 文件已经在盘上、又没有进行中的动作，就报告 ready：用户手动放进 models 也能立刻生效。
+            // 目录切换后旧路径可能已没有文件：不要把上一次的 ready 带过来。
+            if (!exists && state == Ready)
+            {
+                state = Idle;
+                message = string.Empty;
+                done = 0;
+                total = 0;
+            }
+
+            // 文件已经在盘上、又没有进行中的动作，就报告 ready：用户手动放进模型目录也能立刻生效。
             if (exists && state is Idle or Failed && message.Length == 0)
             {
                 state = Ready;
             }
 
+            var urls = _descriptor.Urls();
             return new StemModelSnapshot
             {
                 Id = _descriptor.Id,
@@ -454,8 +508,21 @@ internal sealed class StemModelManager : IDisposable
                 ProgressBytes = done,
                 TotalBytes = total,
                 Message = message,
-                DownloadUrl = _descriptor.Urls().Count > 0 ? _descriptor.Urls()[0] : string.Empty,
+                DownloadUrl = urls.Count > 0 ? urls[0] : string.Empty,
+                Mirrors = _descriptor.CustomMirrors().ToArray(),
+                DefaultMirrors = _descriptor.DefaultUrls().ToArray(),
             };
+        }
+
+        internal bool IsBusy
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _state is Downloading or Verifying;
+                }
+            }
         }
 
         internal void Cancel()
@@ -527,7 +594,7 @@ internal sealed class StemModelManager : IDisposable
 
         private async Task DownloadAsync(HttpClient client, CancellationToken cancellationToken)
         {
-            var target = _descriptor.HostPath;
+            var target = _descriptor.SelectedPath;
             var partPath = target + ".part";
             var failure = string.Empty;
             try
@@ -639,9 +706,10 @@ internal sealed class StemModelManager : IDisposable
                         $"模型校验失败（期望 {_descriptor.Sha256[..12]}…，实际 {actual[..12]}…）"));
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(_descriptor.HostPath)!);
-            File.Move(partPath, _descriptor.HostPath, overwrite: true);
-            var length = new FileInfo(_descriptor.HostPath).Length;
+            var target = _descriptor.SelectedPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Move(partPath, target, overwrite: true);
+            var length = new FileInfo(target).Length;
             Interlocked.Exchange(ref _done, length);
             Interlocked.Exchange(ref _total, length);
             lock (_gate)
@@ -650,7 +718,7 @@ internal sealed class StemModelManager : IDisposable
                 _message = "下载完成，校验通过";
             }
 
-            HostLog.Info($"stems.models ready id={_descriptor.Id} path={_descriptor.HostPath} bytes={length}");
+            HostLog.Info($"stems.models ready id={_descriptor.Id} path={target} bytes={length}");
         }
 
         private async Task VerifyAsync(CancellationToken cancellationToken)

@@ -421,15 +421,18 @@ let startAt = 0;
 let cueSeconds = 0;
 
 /**
- * 「过渡一开始就显示下一首」的预览状态。
- * 淡化开始瞬间把界面（播放条 / 迷你播放器 / 平面世界 NOW / 歌词页 / 系统媒体卡片）切到 B，
- * 但 deck 交换仍等淡化结束（commitSeamless）；过渡被取消时按这里记录的 A 回退显示。
+ * 无缝过渡的预览状态。
+ * 手动切歌需要即时反馈，淡化开始就把界面切到 B；自动过渡和单曲循环则把页面、歌词、
+ * 封面/配色等留在 A，等淡化完成（commitSeamless）才整体切到 B。无论是否提前切页，
+ * 宿主/SMTC 的过渡提示仍按这里的 B 上报进度；过渡被取消时按这里记录的 A 回退显示。
  */
 interface SeamlessPreview {
   /** 正在淡入的 deck（B） */
   deck: HTMLAudioElement;
   track: OnlineTrack;
   index: number;
+  /** 是否已把页面展示（state.track/index/进度）切到 B；自动过渡为 false，直到淡化完成 */
+  uiSwitched: boolean;
   /** 正在淡出的那一轨（A）与它的下标，取消时用来回退 */
   fromTrack: OnlineTrack | null;
   fromIndex: number;
@@ -481,6 +484,8 @@ export interface TrackEndedDetail {
  * 只有真的被外部设置过（非 null）才让它说话，主窗口里恒为 null，行为不变。
  */
 let externalTransitioning: boolean | null = null;
+/** 桌面背景歌词等辅助窗口没有真实解码器，播放位置只能由宿主快照提供。 */
+let externalPlaybackClock = false;
 
 function snapshot(): PlayerState {
   return {
@@ -543,6 +548,7 @@ export function setExternalPlaybackCommandSink(
  * 只用于没有播放引擎的辅助窗口：不碰解码器、不持久化、不回报宿主。
  */
 export function applyExternalPlayback(patch: Partial<PlayerState>): void {
+  externalPlaybackClock = true;
   if (Object.prototype.hasOwnProperty.call(patch, 'transitioning')) {
     externalTransitioning = patch.transitioning === true;
   }
@@ -1063,11 +1069,12 @@ function tick(): void {
     playbackHealthWatchdog();
     // 兜底：引擎若在淡化中途自行取消（例如计划过期），界面不能停在已经切过去的 B 上。
     if (preview && !crossfadeIsFading()) restorePreview('engine-stopped');
-    // 引擎永远看「正在淡出的 A」的进度；界面在过渡中看正在淡入的 B（preview）。
+    // 引擎永远看「正在淡出的 A」的进度；界面只在预览已切页（手动切歌）时看 B，
+    // 自动过渡在淡化完成前仍展示 A 的进度/时长。
     const deckPos = positionMs();
     const deckDur = durationMs();
-    const nextPos = preview ? previewPositionMs() : deckPos;
-    const nextDur = preview ? preview.durationMs : deckDur;
+    const nextPos = preview && preview.uiSwitched ? previewPositionMs() : deckPos;
+    const nextDur = preview && preview.uiSwitched ? preview.durationMs : deckDur;
     enforceBarLoop(deckPos);
     if (
       Math.abs(nextPos - state.positionMs) > 40 ||
@@ -1120,9 +1127,14 @@ function maybeReport(force = false): void {
   if (!track) return;
   window.clearTimeout(reportTimer);
   reportTimer = window.setTimeout(() => {
-    const current = state.track;
+    // 手动切歌在淡化开始时已把界面切到 B，继续按旧语义上报 B + 过渡进度（宿主显示「过渡中」）。
+    // 自动过渡/单曲循环的展示层仍留在 A：宿主胶囊、SMTC、背景歌词时钟也一起留在 A，
+    // 等 commitSeamless 后再统一上报 B，避免背景歌词拿 B 的时钟去驱动 A 的歌词。
+    const livePreview = preview && preview.uiSwitched ? preview : null;
+    const current = livePreview ? livePreview.track : state.track;
     if (!current) return;
-    const queueSig = `${state.index}|${state.queue.map((item) => `${item.source}:${item.id}`).join(',')}`;
+    const reportIndex = livePreview ? livePreview.index : state.index;
+    const queueSig = `${reportIndex}|${state.queue.map((item) => `${item.source}:${item.id}`).join(',')}`;
     const queueChanged = queueSig !== lastReportedQueue;
     const queueNow = performance.now();
     // 背景歌词窗口可能晚于最后一次队列变化才打开；只带变化会把「话语」左侧待播永久留空。
@@ -1139,17 +1151,17 @@ function maybeReport(force = false): void {
       // 和播放条封面用同一个构造器：它会把 /api/cover 补成带 token 的回环地址，
       // 宿主（SMTC 缩略图 / 后台切歌胶囊）才取得到图；没有封面就不传，让胶囊退回首字。
       coverUrl: current.cover ? onlineArtwork(current, 300) : undefined,
-      durationMs: state.durationMs,
-      positionMs: state.positionMs,
-      playing: state.playing,
+      durationMs: livePreview ? livePreview.durationMs : state.durationMs,
+      positionMs: livePreview ? previewPositionMs() : state.positionMs,
+      playing: livePreview ? true : state.playing,
       // 无缝过渡进行中：宿主那边会把它显示成「过渡中」，而不是「正在播放」。
       transitionProgress: crossfadeProgress(),
       transitionRemainingMs: crossfadeRemainingMs(),
-      transitioning: state.playing && preview !== null && crossfadeIsFading(),
+      transitioning: state.playing && livePreview !== null && crossfadeIsFading(),
       // 话语的待播栏与 AM 音频光都靠这份快照在背景歌词窗口里复现；
       // 队列变化时立即带，另外每 1.5 秒补一次，覆盖「窗口晚打开、缓存里只有半份快照」。
       queue: includeQueue ? state.queue : undefined,
-      queueIndex: includeQueue ? state.index : undefined,
+      queueIndex: includeQueue ? reportIndex : undefined,
       spectrum,
     });
   }, 20);
@@ -2575,7 +2587,7 @@ function clearStandbyDeck(): void {
   }
 }
 
-/** 过渡中界面显示的进度：从正在淡入的 B 读。 */
+/** 过渡中宿主过渡提示/上报用的 B 进度：从正在淡入的 B 读（不等于页面展示进度）。 */
 export function previewPositionMs(): number {
   if (!preview) return positionMs();
   const raw = Number.isFinite(preview.deck.currentTime) ? preview.deck.currentTime : preview.startAt;
@@ -2583,8 +2595,45 @@ export function previewPositionMs(): number {
 }
 
 /**
- * 过渡开始（B 已起播、第一帧淡化之前）：把界面切到下一首。
- * 只改展示状态，不动 deck —— 音频交换仍由 commitSeamless 在淡化结束时完成。
+ * 页面展示用进度：手动切歌已提前切页时读 B，自动过渡延后切页时仍读正在发声的 A。
+ * 供封面歌词等直接读进度的展示层使用，避免用 B 的进度驱动 A 的歌词。
+ */
+export function displayPositionMs(): number {
+  return preview && preview.uiSwitched ? previewPositionMs() : positionMs();
+}
+
+/**
+ * 歌词舞台用的实时时钟。
+ * 主窗口直接读正在发声的 deck，切歌淡入时跟随界面已切到的 B；不再使用每 40ms
+ * 才刷新一次、还可能被无关状态更新重新写回的 state.positionMs 作为锚点。
+ * 背景歌词窗口没有真实 deck，沿用宿主/直播帧同步过来的位置快照。
+ */
+export function lyricClockPositionMs(): number {
+  if (externalPlaybackClock) {
+    return Number.isFinite(state.positionMs) ? Math.max(0, state.positionMs) : 0;
+  }
+  if (!state.track) return 0;
+  // 启动恢复/跳转时媒体尚未就绪，currentTime 还停留在 0，此时以 state 里的目标位置为准。
+  if (audio.readyState === 0) {
+    return Number.isFinite(state.positionMs) ? Math.max(0, state.positionMs) : 0;
+  }
+  return displayPositionMs();
+}
+
+/** 与歌词时钟同一来源的倍速：连播淡入时读界面已切到的 B 的速率。 */
+export function lyricClockRate(): number {
+  if (externalPlaybackClock) {
+    return Number.isFinite(state.rate) && state.rate > 0 ? state.rate : 1;
+  }
+  const deck = preview && preview.uiSwitched ? preview.deck : audio;
+  const rate = deck?.playbackRate;
+  return Number.isFinite(rate) && (rate as number) > 0 ? (rate as number) : 1;
+}
+
+/**
+ * 过渡开始（B 已起播、第一帧淡化之前）。
+ * 手动切歌默认立刻把界面切到下一首；自动过渡/单曲循环传 deferUiSwitch=true，页面展示留到
+ * commitSeamless 时才切到 B。两种模式都只改展示（或不改），音频交换始终由 commitSeamless 完成。
  */
 function beginSeamlessPreview(
   deck: HTMLAudioElement,
@@ -2593,17 +2642,21 @@ function beginSeamlessPreview(
   fromTrack: OnlineTrack | null,
   fromIndex: number,
   nextStartAt: number,
+  deferUiSwitch = false,
 ): void {
   const rawDuration = Number.isFinite(deck.duration) && deck.duration > nextStartAt ? deck.duration - nextStartAt : 0;
   preview = {
     deck,
     track,
     index,
+    uiSwitched: !deferUiSwitch,
     fromTrack,
     fromIndex,
     startAt: nextStartAt,
     durationMs: rawDuration > 0 ? rawDuration * 1000 : (track.durationMs ?? 0),
   };
+  // 自动过渡：暂不改 state.track/index/进度，主页面、歌词、背景和配色全部留在当前曲。
+  if (deferUiSwitch) return;
   setState({
     track,
     index,
@@ -2624,6 +2677,11 @@ function restorePreview(reason: string): void {
   // 还拿着旧 preview 调进来。此时再把界面回退到 A，会出现「声音已经是 B、
   // 标题/进度却退回 A」的错位，下一次点下一首也会看起来没反应。
   if (audio === back.deck) return;
+  // 自动过渡尚未切页：state 本来就是 A，不需要再发一次状态，避免无谓的 UI/收藏刷新。
+  if (!back.uiSwitched) {
+    console.debug(`[player] seamless preview 取消（${reason}）`);
+    return;
+  }
   setState({
     track: back.fromTrack,
     index: back.fromIndex,
@@ -2694,7 +2752,8 @@ function planSingleLoop(current: OnlineTrack, token: number): void {
       outgoingTrack() === current &&
       state.mode === 'single' &&
       readCrossfadeSettings().enabled,
-    onStart: () => beginSeamlessPreview(activeStandby, current, loopIndex, current, loopIndex, Math.max(0, startAt)),
+    // 单曲循环虽然曲目相同，仍等淡化完成再让页面状态/歌词循环归零，避免换句提前跳回开头。
+    onStart: () => beginSeamlessPreview(activeStandby, current, loopIndex, current, loopIndex, Math.max(0, startAt), true),
     onFinish: () => commitSeamless(activeDeck, activeStandby, current, loopIndex),
     onFail: (reason) => {
       if (token !== seamlessToken) return;
@@ -2827,6 +2886,7 @@ function prepareSeamlessNext(): void {
             current,
             currentIndex,
             Number(nextTrack.startAt ?? 0),
+            true,
           ),
         onFinish: () => commitSeamless(activeDeck, standbyDeck, nextTrack, nextIndex),
       });
@@ -2859,7 +2919,7 @@ function commitSeamless(
   }
   cancelFade();
   seamlessToken += 1;
-  // 界面可能已经在过渡开始时切到了这首：收尾时清掉预览，后面的 setState 直接以新 deck 为准。
+  // 手动切歌时界面已在开始时切到这首；自动过渡现在才切页：清掉预览后统一用新 deck 为准。
   preview = null;
   audio = nextDeck;
   standby = previousDeck;

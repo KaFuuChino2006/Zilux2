@@ -581,3 +581,16 @@ html[data-theme="dark"] .quick-page-note {
     animation-duration: 0.001ms;
   }
 }
+
+/* ── 深色模式的页面背景压暗 ──
+ * 随歌曲封面、自定义图片与软件内动态壁纸在深色主题下统一压暗一档，
+ * 观感相当于在原图上再叠约 20% 的暗层；浅色主题亮度不变。
+ * 歌词页仍只跟随「歌词背景亮度」滑块；桌面壁纸场景和背景歌词窗口不在此列。
+ */
+html[data-theme="dark"] .app.is-app-bg .app-bg-fade .app-bg-layer:not(.is-under-lyrics) {
+  filter: blur(var(--app-bg-blur, 34px)) saturate(1.4) brightness(.72);
+}
+
+html[data-theme="dark"]:not(.is-wallpaper-scene):not(.is-bg-lyrics-scene) #wallpaper-root::after {
+  background: rgba(6, 7, 10, .44);
+}

@@ -10,8 +10,12 @@ import type { PixelOptions } from './pixelSettings';
 import type { SignalOptions } from './signalSettings';
 
 import type { GalaxySettings } from './zhaixingSettings';
+import type { Settings as SandglintSettings } from './sandglint/settings';
+import type { MoonfallSettings } from './moonfallSettings';
 
 type Effect =
+  | { id: 'sandglint'; draft: SandglintSettings; sample: LumiereSongInput; cameraChanged: () => void }
+  | { id: 'moonfall'; draft: MoonfallSettings; sample: LumiereSongInput }
   | { id: 'zhaixing'; draft: GalaxySettings; sample: LumiereSongInput }
   | { id: 'pixel'; draft: PixelOptions }
   | { id: 'signal'; draft: SignalOptions }
@@ -60,6 +64,36 @@ async function loadScene(
           }
           world.draw(score(ms, pulse, cover));
         },
+      };
+    };
+  }
+  if (effect.id === 'sandglint') {
+    const { createSandglintStage } = await import('./sandglintStage');
+    return (canvas) => {
+      const sand = createSandglintStage(effect.draft, effect.cameraChanged);
+      canvas.replaceWith(sand.root);
+      sand.activate();
+      return {
+        needsFrame: sand.needsFrame,
+        draw(song, ms, _dt, colors, _quiet, pulse, freeze) {
+          sand.update(ms, !freeze, song.lines, 0, song.title, colors, pulse);
+        },
+        dispose: sand.dispose,
+      };
+    };
+  }
+  if (effect.id === 'moonfall') {
+    const { createMoonfallStage } = await import('./moonfallStage');
+    return (canvas) => {
+      const moon = createMoonfallStage(effect.draft);
+      canvas.replaceWith(moon.root);
+      moon.activate();
+      return {
+        needsFrame: moon.needsFrame,
+        draw(song, ms, _dt, colors, _quiet, pulse, freeze) {
+          moon.update(ms, !freeze, song.lines, 0, song.title, colors, pulse);
+        },
+        dispose: moon.dispose,
       };
     };
   }
@@ -168,7 +202,7 @@ export function worldPreview(effect: Effect) {
   });
   const sameTrack = () => live.track?.id === state.track?.id && live.track?.source === state.track?.source;
   const demo =
-    effect.id === 'zhaixing'
+    'sample' in effect
       ? { ...effect.sample, coverUrl: state.track?.cover || current?.coverUrl }
       : sample(effect.id);
   let song = current ?? demo;
@@ -183,6 +217,7 @@ export function worldPreview(effect: Effect) {
   const original = h('button', { type: 'button', class: 'ts-seg-btn', text: '当前歌曲' });
   const example = h('button', { type: 'button', class: 'ts-seg-btn', text: '示例歌词' });
   source.append(original, example);
+  const cameraHint = h('div', { class: 'ts-preview-hint' });
   const column = h(
     'div',
     { class: 'ts-preview-col' },
@@ -194,10 +229,10 @@ export function worldPreview(effect: Effect) {
     ),
     stage,
     h('div', { class: 'world-transport' }, pause, restart, seek, time),
-    h('div', {
+    effect.id === 'sandglint' ? cameraHint : h('div', {
       class: 'ts-preview-hint',
       text:
-        effect.id === 'zhaixing'
+        'sample' in effect
           ? '左键环视，中键或右键平移，滚轮缩放，双击复位。'
           : effect.id === 'signal'
             ? '拖动画面环视：左键旋转，中键或右键平移，滚轮缩放，双击复位。拖动预览不会改变歌曲进度。'
@@ -220,11 +255,20 @@ export function worldPreview(effect: Effect) {
   const quiet = matchMedia('(prefers-reduced-motion: reduce)');
   function update() {
     dirty = true;
+    if (effect.id === 'sandglint') {
+      const hint = effect.draft.cameraMode
+        ? '跟随运镜：歌词落在沙面上，随 3D 镜头一起平移、推拉、环绕、轻摆；拖拽 / 滚轮可临时接管镜头，松手约 2.6 秒后回到跟随，双击立即恢复。切回「原有视角」即原来的 2D 屏幕歌词，可拖拽 / 滚轮控制，双击复位。'
+        : effect.draft.free
+          ? '左键环视，中键或右键平移，滚轮缩放，双击恢复初始视角。'
+          : '视角已锁定，可在「镜头」中调整角度或开启自由视角。';
+      if (cameraHint.textContent !== hint) cameraHint.textContent = hint;
+    }
     const needsCover = (effect.id === 'candy' && usesCover(effect.draft)) ||
-      (effect.id === 'signal' && effect.draft.followCover);
+      ((effect.id === 'signal' || effect.id === 'moonfall' || effect.id === 'sandglint') && effect.draft.followCover);
     if (!requested && needsCover) {
       requested = true;
-      const load = state.track?.cover ? coverColorsOf(state.track) : coverColorsOfUrl(current?.coverUrl);
+      const load = state.track?.cover || ((effect.id === 'moonfall' || effect.id === 'sandglint') && state.track)
+        ? coverColorsOf(state.track) : coverColorsOfUrl(current?.coverUrl);
       void load
         .then((colors) => {
           if (!closed) {
@@ -313,7 +357,8 @@ export function worldPreview(effect: Effect) {
       return;
     }
     const elapsed = last ? now - last : 0;
-    if (!dirty && !world.needsFrame?.() && ((!playing && now > settleUntil) || (last && elapsed < (quiet.matches ? 40 : 15)))) return;
+    const minInterval = quiet.matches ? 40 : effect.id === 'moonfall' ? 0 : 15;
+    if (!dirty && !world.needsFrame?.() && ((!playing && now > settleUntil) || (last && elapsed < minInterval))) return;
     last = now;
     if (linked && (!live.playing || !sameTrack())) linked = false;
     if (linked) position = live.positionMs + (live.loading ? 0 : live.rate * Math.max(0, Math.min(260, now - anchor)));

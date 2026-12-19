@@ -97,7 +97,7 @@ internal sealed class StemSeparationService : IDisposable
 
     /// <summary>
     /// 优先级：ZILUX2_STEMS_MODEL → 随包 models/htdemucs_6s_fp32.onnx（与 exe 同级）→
-    /// 用户目录 %LOCALAPPDATA%\Zilux2\models\htdemucs_6s_fp32.onnx。
+    /// 设置里选择的模型存放目录（默认 %LOCALAPPDATA%\Zilux2\models\）。
     /// 2/4 轨请求也优先用 6s（同一会话可降级出 4 轨）；只有 6s 完全不存在时才回退旧的 4 轨模型。
     /// 发布版把 6s 模型一起打进安装包，不再依赖首次下载。
     /// </summary>
@@ -111,10 +111,27 @@ internal sealed class StemSeparationService : IDisposable
 
         var bundledSix = Path.Combine(AppContext.BaseDirectory, "models", ModelFileName);
         var bundledAlias = Path.Combine(AppContext.BaseDirectory, "models", ModelAliasFileName);
-        var hostSix = Path.Combine(HostFolders.Root, "models", ModelFileName);
-        var hostAlias = Path.Combine(HostFolders.Root, "models", ModelAliasFileName);
+        // 每次解析都读取当前模型目录，目录改动后下一次加载会话即生效。
+        var selectedDirectory = StemModelSettings.Directory;
+        var hostSix = Path.Combine(selectedDirectory, ModelFileName);
+        var hostAlias = Path.Combine(selectedDirectory, ModelAliasFileName);
+        // 用户明确选择的自定义目录优先（目录里确实有模型时）；默认目录下仍保持随包优先的旧行为。
+        var preferSelected = StemModelSettings.IsCustom;
         if (sixStem)
         {
+            if (preferSelected)
+            {
+                if (File.Exists(hostSix))
+                {
+                    return hostSix;
+                }
+
+                if (File.Exists(hostAlias))
+                {
+                    return hostAlias;
+                }
+            }
+
             if (File.Exists(bundledSix))
             {
                 return bundledSix;
@@ -138,12 +155,21 @@ internal sealed class StemSeparationService : IDisposable
             return hostSix;
         }
 
-        foreach (var candidate in new[] { bundledSix, bundledAlias, hostSix, hostAlias })
+        var candidates = preferSelected
+            ? new[] { hostSix, hostAlias, bundledSix, bundledAlias }
+            : new[] { bundledSix, bundledAlias, hostSix, hostAlias };
+        foreach (var candidate in candidates)
         {
             if (File.Exists(candidate))
             {
                 return candidate;
             }
+        }
+
+        var hostLegacy = Path.Combine(selectedDirectory, LegacyModelFileName);
+        if (preferSelected && File.Exists(hostLegacy))
+        {
+            return hostLegacy;
         }
 
         var bundledLegacy = Path.Combine(AppContext.BaseDirectory, "models", LegacyModelFileName);
@@ -152,7 +178,7 @@ internal sealed class StemSeparationService : IDisposable
             return bundledLegacy;
         }
 
-        return Path.Combine(HostFolders.Root, "models", LegacyModelFileName);
+        return hostLegacy;
     }
 
     /// <summary>
@@ -1420,4 +1446,3 @@ internal sealed class StemSeparationService : IDisposable
         }
     }
 }
-

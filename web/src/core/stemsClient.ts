@@ -154,6 +154,18 @@ export interface StemModelEntry {
   totalBytes: number;
   message: string;
   downloadUrl: string;
+  /** 用户自定义的镜像地址（已补全模型文件名）。 */
+  mirrors: string[];
+  /** 内置默认下载地址。 */
+  defaultMirrors: string[];
+}
+
+export interface StemModelSettingsInfo {
+  /** 当前生效的模型存放目录。 */
+  directory: string;
+  defaultDirectory: string;
+  /** 是否使用了自定义目录。 */
+  custom: boolean;
 }
 
 /** GPU 组件（CUDA 运行库 + GPU 版 onnxruntime）的下载状态。 */
@@ -181,6 +193,7 @@ export interface StemBackendInfo {
 export interface StemModelsPayload {
   models: StemModelEntry[];
   backend: StemBackendInfo;
+  settings?: StemModelSettingsInfo;
 }
 
 /** GET /api/stems/models：两个模型的下载/校验状态 + 推理后端。 */
@@ -194,8 +207,9 @@ export async function fetchStemModels(): Promise<StemModelsPayload> {
  */
 export async function stemModelsAction(
   params: Record<string, string>,
+  timeoutMs = 20_000,
 ): Promise<StemModelsPayload> {
-  return api<StemModelsPayload>('/api/stems/models', params, 20_000, 'POST');
+  return api<StemModelsPayload>('/api/stems/models', params, timeoutMs, 'POST');
 }
 
 /** 切换推理后端（auto / cpu / cuda），返回新的整包快照。 */

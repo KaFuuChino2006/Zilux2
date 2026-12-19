@@ -14,6 +14,7 @@ import '../styles/responsive-layout.css';
 import '../styles/nav-guide.css';
 import '../styles/dev-tools.css';
 import '../styles/gpu-guard.css';
+import '../styles/recommend.css';
 import QRCode from 'qrcode';
 
 /** 迷你播放器状态记忆键：刷新/崩溃恢复后用来向宿主复核窗口态。 */
@@ -84,6 +85,7 @@ import {
   EQ_PRESET_IDS,
   EQ_PRESET_LABELS,
   EQ_PRESETS,
+  DEFAULT_SETTINGS,
   FADE_CURVES,
   FADE_IN_MS,
   FADE_OUT_MS,
@@ -108,6 +110,7 @@ import {
   type EqPreset,
   type FadeCurve,
   type SettingsChangeMeta,
+  type SettingsPatch,
   type ShortcutAction,
   type SleepTimerAction,
 } from '../core/settings';
@@ -148,6 +151,7 @@ import { coverAtWidth, onlineArtwork } from '../online/artwork';
 import { analysisKey, analyzeTrack, cachedAnalysis, ensureEnhancedAnalysis } from '../online/analysis';
 import type { AnalysisResult } from '../online/analysis';
 import { resolveMixSources, saveMixSources, type MixKind } from './mixSources';
+import { fetchRecommendSections, RECOMMEND_PREVIEW_COUNT, RECOMMEND_SECTION_SPECS, type RecommendSection } from './recommend';
 import { buildAnalysisSection } from './analysisSection';
 import { buildStemsModelsSection } from './stemsModelsSection';
 import { autoPlaySettings, listAutoPlayPlaylists, onAutoPlayChange, saveAutoPlaySettings, type AutoPlayPlaylistGroup, type AutoPlaySource } from './autoPlay';
@@ -203,7 +207,8 @@ import { createMicMixPanel } from './micMixPanel';
 import { buildLiveLyricsSettingsSection } from './liveLyricsOutputSettings';
 import { createShortcutRows } from './shortcutRow';
 import { airplay, disposeAirplaySubscription } from '../airplay';
-import { disposeAudioTap, setTapCastSilence, startAudioTap, stopAudioTap } from '../core/audioTap';
+import { audioTapState, disposeAudioTap, nativeOutputHealth, setTapCastSilence, startAudioTap, stopAudioTap } from '../core/audioTap';
+import { exportPlaylistJson, exportPlaylistM3u, mergePlaylist, parsePlaylist, playlistQuery, type ParsedPlaylist } from './playlistIO';
 import { disposeMetronome } from '../core/metronome';
 import { createAirplayPanel, type AirplayPanelHandle } from './airplayPanel';
 import {
@@ -306,16 +311,7 @@ import { orderUpcomingByMix } from './automix';
 import { installStagePulse } from './stagePulse';
 import { setVisiblePages } from './pageLifecycle';
 import { LYRIC_STYLES, lyricStyle, setLyricStyle } from './lyricStyle';
-import {
-  LYRIC_VIS_LIMITS,
-  LYRIC_VIS_STYLES,
-  lyricVisualPrefs,
-  lyricVisualStyle,
-  setLyricVisualPrefs,
-  setLyricVisualStyle,
-  type LyricVisualPrefs,
-  type LyricVisualStyle,
-} from './lyricsVisualizer';
+import { mountVisualizerPanel } from './lyricsVisualizer';
 import { LYRIC_FONT_LANGS, lyricFontFamily, lyricFontOverrides, lyricFontStackOf, modeFont, modeFontFamily, onLyricFont, setLyricFontFamily, setModeFontFamily, type LyricFontLang } from './lyricFont';
 import {
   analysisForTrack,
@@ -1049,6 +1045,12 @@ async function openEffectSettingsPanel(mode: string): Promise<void> {
     case 'signal':
       (await import('./worldSettingsPanel')).openSignalSettings();
       break;
+    case 'sandglint':
+      (await import('./sandglintSettingsPanel')).openSandglintSettingsSheet();
+      break;
+    case 'moonfall':
+      (await import('./moonfallSettingsPanel')).openMoonfallSettingsSheet();
+      break;
     case 'zhaixing':
       (await import('./zhaixingSettingsPanel')).openZhaixingSettingsSheet();
       break;
@@ -1211,6 +1213,9 @@ export class App {
   /** 当前打开的本地艺术家名；null 表示本地曲库总览。 */
   private localArtistFilter: string | null = null;
   private lyrics: LyricsView | null = null;
+  /** 歌词页打开时拦住键盘焦点进入后台舞台（替代对整个 .stage 切换 inert：
+   *  后者会让舞台里 5 万+ 卡片逐个重算样式，开/关各卡 200ms+）。 */
+  private lyricsFocusGuard: ((event: FocusEvent) => void) | null = null;
   /** 桌面背景歌词开着时，歌词条第一次点击的时间（连续第二次才切回软件内歌词）。 */
   private backgroundLyricsClickAt = 0;
   private sheet: SheetHandle | null = null;
@@ -1253,8 +1258,11 @@ export class App {
   private intervalIds: number[] = [];
   /** 分段控件增强的清理函数（控件从 DOM 移除时断开观察者）。 */
   private segCleanups = new Map<HTMLElement, () => void>();
-  /** 「推荐」整页的热门歌单缓存（重渲染时同步使用）。 */
-  private recommendItems: LibraryPlaylist[] = [];
+  /** 「推荐」整页的四平台分区缓存（重渲染时同步使用）。 */
+  private recommendSections: RecommendSection[] = [];
+  private recommendLoading = false;
+  /** 递增请求号：离开页面或重新加载后，旧的异步结果不能再覆写页面。 */
+  private recommendRequest = 0;
   /** 「我的歌单」整页里本地歌单的订阅（离开页面时清理）。 */
   private playlistsScope: Disposers | null = null;
   private loginOverlay: HTMLDivElement | null = null;
@@ -2266,6 +2274,19 @@ export class App {
     this.homeHost.append(this.classicHome.root);
     const homePage = this.classicHome.root;
     let lastHomeTop = homePage.scrollTop;
+    // `.app:has(.home-host…)` 这类祖先级 :has() 会让 .app 成为任意子树变动时的
+    // 整树失效边界：喜欢墙 5 万节点在场时，光是把歌词页 append 到 .app 就要重算
+    // 200~300ms。这里把首页状态镜像成 .app 上的普通 class，CSS 只做低成本选择。
+    const syncHomeLayerFlags = (): void => {
+      const show = !this.homeHost.classList.contains('is-hidden');
+      this.root.classList.toggle('is-home-layer', show);
+      this.root.classList.toggle('is-home-scrolled', show && homePage.classList.contains('home-scrolled'));
+      this.root.classList.toggle('is-home-search-away', show && homePage.classList.contains('home-search-away'));
+    };
+    const homeFlagsObserver = new MutationObserver(syncHomeLayerFlags);
+    homeFlagsObserver.observe(this.homeHost, { attributes: true, attributeFilter: ['class'] });
+    homeFlagsObserver.observe(homePage, { attributes: true, attributeFilter: ['class'] });
+    syncHomeLayerFlags();
     homePage.addEventListener('scroll', () => {
       const top = Math.max(0, homePage.scrollTop);
       if (top === lastHomeTop) return;
@@ -3249,6 +3270,10 @@ export class App {
         items: WALL_ITEMS,
         heads: WALL_HEADS,
         titles: WALL_TITLES,
+        // 海报墙会连续追加几千张卡：逐张入场结束后必须撤掉合成层。
+        // 若像普通卡片一样留 `.is-block-settled`（will-change: transform），
+        // 每张海报都会常驻一个合成层，滚动时整个 WebView（含歌词）一起掉帧。
+        retainLayer: (el) => !el.matches('.wall-grid .poster'),
       });
     }
     return this.wallEntrance;
@@ -4329,28 +4354,31 @@ export class App {
     await this.showRadarView();
   }
 
-  /** 「推荐」整页：QQ 音乐音乐馆热门歌单，卡片网格，点开进歌单详情。 */
+  /** 「推荐」整页：QQ 音乐、网易云、酷狗的热门歌单与汽水推荐歌单，分区展示。 */
   private async openRecommendPage(): Promise<void> {
     this.navBefore();
     this.wallPager = null;
     this.setRailActive('recommend');
-    this.recommendItems = [];
-    this.wall = { kind: 'recommend', title: '推荐歌单', subtitle: 'QQ 音乐 · 音乐馆热门歌单 · 加载中…', tracks: [] };
+    const request = ++this.recommendRequest;
+    this.recommendSections = RECOMMEND_SECTION_SPECS.map((spec) => ({ ...spec, items: [], failed: false }));
+    this.recommendLoading = true;
+    this.wall = { kind: 'recommend', title: '推荐歌单', subtitle: 'QQ、网易云、酷狗、汽水 · 加载中…', tracks: [] };
     // 换层交给 renderWall：它先铺内容再切层，不会出现「旧一屏先亮出来又被抹掉」的双段。
     this.renderWall();
-    try {
-      this.recommendItems = await fetchHotPlaylists('qq', 40);
-    } catch (err) {
-      console.warn('[app] recommend failed', err);
-      toast('热门歌单读取失败，稍后重试', 'error');
-    }
+    const sections = await fetchRecommendSections();
+    if (request !== this.recommendRequest || this.wall.kind !== 'recommend') return;
+    this.recommendSections = sections;
+    this.recommendLoading = false;
+    const failedCount = sections.filter((section) => section.failed).length;
+    const total = sections.reduce((sum, section) => sum + (section.failed ? 0 : section.items.length), 0);
+    const summary = ['QQ、网易云、酷狗、汽水'];
+    if (total > 0) summary.push(`${total} 个歌单`);
+    else if (failedCount === 0) summary.push('暂时没有可显示的歌单');
+    if (failedCount > 0) summary.push(`${failedCount} 个平台读取失败`);
     this.wall = {
       kind: 'recommend',
       title: '推荐歌单',
-      subtitle:
-        this.recommendItems.length > 0
-          ? `QQ 音乐 · 音乐馆热门歌单 · ${this.recommendItems.length} 个`
-          : 'QQ 音乐 · 音乐馆热门歌单',
+      subtitle: summary.join(' · '),
       tracks: [],
     };
     this.renderWall(true);
@@ -4359,25 +4387,163 @@ export class App {
   }
 
   private buildRecommendGrid(): HTMLElement {
-    if (this.recommendItems.length === 0) {
-      return h('div', { class: 'wall-empty', text: '暂时拿不到热门歌单，稍后重试' });
+    const page = h('div', { class: 'recommend-page' });
+    this.recommendSections.forEach((section, index) => {
+      page.append(this.buildRecommendSection(section, index));
+    });
+    return page;
+  }
+
+  private buildRecommendState(
+    kind: 'error' | 'login' | 'empty',
+    text: string,
+    action: { label: string; iconName: string; onClick: () => void },
+  ): HTMLElement {
+    const button = h(
+      'button',
+      { class: 'pill recommend-state-action', type: 'button' },
+      icon(action.iconName, 14),
+      h('span', { text: action.label }),
+    );
+    button.addEventListener('click', action.onClick);
+    return h(
+      'div',
+      { class: `recommend-state is-${kind}`, role: kind === 'error' ? 'status' : undefined },
+      h('span', { class: 'recommend-state-copy', text }),
+      button,
+    );
+  }
+
+  private buildRecommendSection(section: RecommendSection, index: number): HTMLElement {
+    const loading = this.recommendLoading;
+    const countText = loading
+      ? '读取中…'
+      : section.failed
+        ? '读取失败'
+        : `${section.items.length} 个歌单`;
+    const aside = h(
+      'div',
+      { class: 'recommend-section-aside' },
+      h('span', { class: `recommend-section-count${section.failed ? ' is-error' : ''}`, text: countText }),
+    );
+    const root = h(
+      'section',
+      {
+        class: 'recommend-section',
+        'data-source': section.source,
+        'aria-label': `${section.label} · ${section.hint}`,
+        style: `--recommend-index:${index}`,
+      },
+      h(
+        'div',
+        { class: 'recommend-section-head' },
+        h(
+          'div',
+          { class: 'recommend-section-title' },
+          h('span', { class: `source-dot ${section.source}`, 'aria-hidden': 'true', text: sourceMeta(section.source).short }),
+          h(
+            'div',
+            { class: 'recommend-section-copy' },
+            h('h2', { class: 'recommend-section-name', text: section.label }),
+            h('span', { class: 'recommend-section-hint', text: section.hint }),
+          ),
+        ),
+        aside,
+      ),
+    );
+    if (loading) {
+      root.append(
+        h(
+          'div',
+          { class: 'recommend-state is-loading', role: 'status' },
+          h('span', { class: 'recommend-spinner', 'aria-hidden': 'true' }),
+          h('span', { class: 'recommend-state-copy', text: '正在读取推荐歌单…' }),
+        ),
+      );
+      return root;
     }
-    const grid = h('div', { class: 'disc-grid' });
-    this.recommendItems.forEach((item) => {
-      const cover = item.cover
-        ? coverAtWidth(item.cover, 300)
-        : onlineArtwork({ id: item.id, title: item.title, artist: item.creator ?? '', album: '', cover: '' }, 300);
+    if (section.failed) {
+      root.append(
+        this.buildRecommendState('error', '暂时没能读取这个平台的歌单，请稍后重试。', {
+          label: '重试',
+          iconName: 'refresh',
+          onClick: () => void this.openRecommendPage(),
+        }),
+      );
+      return root;
+    }
+    if (section.items.length === 0) {
+      const needsKugouLogin =
+        section.source === 'kugou' && !getAccounts().some((account) => account.loggedIn && account.source === 'kugou');
+      if (needsKugouLogin) {
+        root.append(
+          this.buildRecommendState('login', '酷狗热门歌单需要登录后查看。', {
+            label: '登录酷狗',
+            iconName: 'user',
+            onClick: () => this.openLogin('kugou' as AccountSource),
+          }),
+        );
+      } else {
+        root.append(
+          this.buildRecommendState(
+            'empty',
+            section.source === 'soda' ? '汽水暂时没有返回推荐歌单，请稍后再试。' : '这个平台暂时没有返回歌单，请稍后再试。',
+            { label: '重新加载', iconName: 'refresh', onClick: () => void this.openRecommendPage() },
+          ),
+        );
+      }
+      return root;
+    }
+    const grid = h('div', { class: 'recommend-grid' });
+    section.items.forEach((item, cardIndex) => {
+      const fallbackCover = onlineArtwork(
+        { id: item.id, title: item.title, artist: item.creator ?? '', album: '', cover: '' },
+        300,
+      );
+      const cover = item.cover ? coverAtWidth(item.cover, 300) : fallbackCover;
+      const img = h('img', { src: cover, loading: 'lazy', alt: '' });
+      if (item.cover) img.addEventListener('error', () => { img.src = fallbackCover; }, { once: true });
+      const metaParts = [SOURCE_LABEL[item.source] ?? section.label];
+      if (item.count > 0) metaParts.push(formatPlays(item.count));
+      else if (item.creator) metaParts.push(item.creator);
       const tile = h(
         'button',
-        { class: ui.tile(), title: item.title },
-        h('span', { class: ui.tileCover() }, h('img', { src: cover, loading: 'lazy', alt: '' })),
+        {
+          class: `${ui.tile()} recommend-tile${cardIndex >= RECOMMEND_PREVIEW_COUNT ? ' is-extra' : ''}`,
+          type: 'button',
+          title: item.title,
+        },
+        h('span', { class: ui.tileCover() }, img),
         h('span', { class: ui.tileName(), text: item.title }),
-        h('span', { class: ui.tileMeta(), text: `${SOURCE_LABEL[item.source] ?? ''} · ${formatPlays(item.count)}` }),
+        h('span', { class: ui.tileMeta(), text: metaParts.join(' · ') }),
       );
       tile.addEventListener('click', () => void this.showPlaylist(item));
       grid.append(tile);
     });
-    return grid;
+    root.append(grid);
+    if (section.items.length > RECOMMEND_PREVIEW_COUNT) {
+      const toggle = h(
+        'button',
+        {
+          class: 'recommend-toggle',
+          type: 'button',
+          'aria-expanded': 'false',
+          title: `展开全部 ${section.items.length} 个歌单`,
+        },
+        h('span', { text: `展开全部 ${section.items.length} 个` }),
+        icon('chevronDown', 14),
+      );
+      toggle.addEventListener('click', () => {
+        const expanded = !root.classList.contains('is-expanded');
+        root.classList.toggle('is-expanded', expanded);
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.title = expanded ? '收起' : `展开全部 ${section.items.length} 个歌单`;
+        const label = toggle.querySelector('span');
+        if (label) label.textContent = expanded ? '收起' : `展开全部 ${section.items.length} 个`;
+      });
+      aside.append(toggle);
+    }
+    return root;
   }
 
   /* ------------------------------------------------------------------ */
@@ -7377,9 +7543,10 @@ export class App {
     }
   }
 
-  private exportDiagnostics(): void {
+  private diagnosticsPayload(): Record<string, unknown> {
     const usage = measureLocalCache();
-    const payload = {
+    const playback = playerState();
+    return {
       app: 'Zilux2',
       kind: 'zilux2-diagnostics',
       version: 1,
@@ -7402,8 +7569,54 @@ export class App {
         available: usage.available,
         entries: usage.entries,
       },
+      player: {
+        playing: playback.playing,
+        loading: playback.loading,
+        positionMs: Math.round(playback.positionMs),
+        loadedMs: Math.round(playback.loadedMs),
+        durationMs: Math.round(playback.durationMs),
+        rate: playback.rate,
+        mode: playback.mode,
+        transitioning: playback.transitioning,
+        transitionProgress: Number(playback.transitionProgress.toFixed(3)),
+        queueLength: playback.queue.length,
+        index: playback.index,
+        streamQuality: playback.streamQuality,
+        track: playback.track ? `${playback.track.source}/${playback.track.id}` : '',
+      },
+      audio: {
+        tap: audioTapState(),
+        native: nativeOutputHealth(),
+      },
+      perf: (window as unknown as { __zilux2Perf?: unknown }).__zilux2Perf ?? null,
       developer: { fps: this.devFpsOn, layoutOutline: this.devLayoutOn },
     };
+  }
+
+  private diagnosticsSummary(): string {
+    const data = this.diagnosticsPayload() as {
+      build: { version: string; mode: string };
+      window: { width: number; height: number; dpr: number };
+      hostAvailable: boolean;
+      miniMode: boolean;
+      player: Record<string, unknown>;
+      audio: { tap: Record<string, unknown>; native: Record<string, unknown> };
+      cache: { bytes: number; entries: number; limitMb: number };
+      perf: unknown;
+    };
+    return [
+      `Zilux2 ${data.build.version} (${data.build.mode})`,
+      `window ${data.window.width}x${data.window.height} @${data.window.dpr}x | host=${data.hostAvailable} mini=${data.miniMode}`,
+      `player ${JSON.stringify(data.player)}`,
+      `audioTap ${JSON.stringify(data.audio.tap)}`,
+      `native ${JSON.stringify(data.audio.native)}`,
+      `cache ${data.cache.bytes}B / ${data.cache.limitMb}MB entries=${data.cache.entries}`,
+      `perf ${JSON.stringify(data.perf)}`,
+    ].join('\n');
+  }
+
+  private exportDiagnostics(): void {
+    const payload = this.diagnosticsPayload();
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -7585,6 +7798,8 @@ export class App {
       }
       void clipboard.writeText(text).then(done).catch(fallback);
     };
+    const copyDiagBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '复制诊断摘要' });
+    copyDiagBtn.addEventListener('click', () => copyContact(this.diagnosticsSummary(), '诊断摘要'));
     const contactRow = (label: string, value: string, copyLabel: string): HTMLElement => {
       const copyBtn = h('button', { class: 'btn btn-sm', type: 'button', text: '复制' });
       copyBtn.addEventListener('click', () => copyContact(value, copyLabel));
@@ -7651,7 +7866,7 @@ export class App {
           h('div', { class: 'field-label set-row-label', text: '调试操作' }),
           h('div', { class: 'field-hint set-row-hint', text: '诊断信息导出为本地 JSON，可随问题反馈一起提供。' }),
         ),
-        h('div', { class: 'set-row-control set-actions' }, reloadBtn, exportBtn, logBtn),
+      h('div', { class: 'set-row-control set-actions' }, reloadBtn, exportBtn, copyDiagBtn, logBtn),
       ),
       contact,
       note,
@@ -8678,6 +8893,52 @@ export class App {
             toast(value ? '已开启桌面胶囊' : '已关闭桌面胶囊');
           },
         ),
+        (() => {
+          const presets: {
+            label: string;
+            detail: string;
+            patch: { showLyrics: boolean; showSpectrum: boolean; hoverControls?: boolean };
+            matches: (osd: typeof now) => boolean;
+          }[] = [
+            {
+              label: '纯歌词',
+              detail: '只保留歌词与歌手信息，不自动展开播放控制或频谱',
+              patch: { showLyrics: true, showSpectrum: false, hoverControls: false },
+              matches: (osd) => osd.showLyrics && !osd.showSpectrum && !osd.hoverControls,
+            },
+            {
+              label: '歌词 + 播放控制',
+              detail: '显示歌词，鼠标悬停时展开上一首、播放/暂停、下一首与进度条',
+              patch: { showLyrics: true, showSpectrum: false, hoverControls: true },
+              matches: (osd) => osd.showLyrics && !osd.showSpectrum && osd.hoverControls,
+            },
+            {
+              label: '歌词 + 频谱',
+              detail: '同时显示当前歌词与系统真实音频频谱律动条（保留悬停播放控制设置）',
+              patch: { showLyrics: true, showSpectrum: true },
+              matches: (osd) => osd.showLyrics && osd.showSpectrum,
+            },
+          ];
+          const now = getSettings().osd;
+          const buttons = presets.map((preset) => {
+            const btn = h('button', { class: 'btn btn-sm', type: 'button', title: preset.detail, text: preset.label });
+            btn.classList.toggle('is-on', preset.matches(now));
+            btn.addEventListener('click', () => {
+              patchSettings({ osd: preset.patch });
+              buttons.forEach((item) => item.classList.remove('is-on'));
+              btn.classList.add('is-on');
+              toast(`桌面胶囊已切换为「${preset.label}」`);
+            });
+            return btn;
+          });
+          return h(
+            'div',
+            { class: 'field is-stacked' },
+            h('div', { class: 'field-label', text: '胶囊内容预设' }),
+            h('div', { class: 'playlist-io-actions' }, ...buttons),
+            h('div', { class: 'field-hint', text: '一键切换歌词、播放控制与频谱的组合，仍可在下方逐项微调。' }),
+          );
+        })(),
         toggleField(
           '在截图和录屏中显示',
           '默认不出现在截图、录屏与直播画面中。开启后会撤掉窗口的捕获屏蔽，改用常驻玻璃底色（不再实时取景桌面）；关闭后恢复磨砂取景与截图隐藏',
@@ -9297,6 +9558,128 @@ export class App {
             presets.element,
           );
         })(),
+        (() => {
+          const fileInput = h('input', {
+            class: 'playlist-io-file',
+            type: 'file',
+            accept: '.json,.m3u,.m3u8,application/json,audio/x-mpegurl,audio/mpegurl',
+          });
+          const downloadText = (fileName: string, content: string, mime: string): void => {
+            const url = URL.createObjectURL(new Blob([content], { type: mime }));
+            const link = h('a', { href: url, download: fileName });
+            document.body.append(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+          };
+          const exportJsonBtn = h('button', { class: 'btn', type: 'button' }, icon('download', 16), h('span', { text: '导出队列 JSON' }));
+          exportJsonBtn.addEventListener('click', () => {
+            const state = playerState();
+            if (state.queue.length === 0) {
+              toast('当前播放队列为空', 'info');
+              return;
+            }
+            const name = state.track?.title ? `${state.track.title} 队列` : 'Zilux2 播放队列';
+            const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim();
+            downloadText(`${safe}.zilux2-playlist.json`, exportPlaylistJson(name, state.queue), 'application/json');
+            toast(`已导出 ${state.queue.length} 首歌的队列`);
+          });
+          const exportM3uBtn = h('button', { class: 'btn', type: 'button' }, icon('download', 16), h('span', { text: '导出 M3U' }));
+          exportM3uBtn.addEventListener('click', () => {
+            const state = playerState();
+            if (state.queue.length === 0) {
+              toast('当前播放队列为空', 'info');
+              return;
+            }
+            const name = state.track?.title ? `${state.track.title} 队列` : 'Zilux2 播放队列';
+            const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim();
+            downloadText(`${safe}.m3u8`, exportPlaylistM3u(name, state.queue), 'audio/x-mpegurl');
+            toast(`已导出 ${state.queue.length} 首歌的 M3U 歌单`);
+          });
+          const importBtn = h('button', { class: 'btn', type: 'button' }, icon('folder', 16), h('span', { text: '导入歌单' }));
+          importBtn.addEventListener('click', () => {
+            fileInput.value = '';
+            fileInput.click();
+          });
+          fileInput.addEventListener('change', () => {
+            const file = fileInput.files && fileInput.files.length > 0 ? fileInput.files[0] : null;
+            if (!file) return;
+            void (async () => {
+              importBtn.disabled = true;
+              try {
+                const parsed: ParsedPlaylist = parsePlaylist(await file.text(), file.name);
+                const resolved: OnlineTrack[] = [];
+                let unresolved = 0;
+                for (const entry of parsed.entries) {
+                  if ('track' in entry) {
+                    resolved.push(entry.track);
+                    continue;
+                  }
+                  const query = playlistQuery(entry);
+                  if (!query) {
+                    unresolved += 1;
+                    continue;
+                  }
+                  const key = (value: string): string => value.toLowerCase().replace(/[\s\-_·・'’()（）[\]【】]/g, '');
+                  const wantTitle = key(entry.query.title);
+                  const wantArtist = key(entry.query.artist);
+                  const sources = sourceIds().filter((source) => source !== 'local');
+                  if (sources.length === 0) sources.push('netease', 'qq', 'kugou');
+                  let found: OnlineTrack | null = null;
+                  for (const source of sources) {
+                    try {
+                      const result = await searchOnline(source as OnlineSource, query, 5);
+                      found =
+                        result.tracks.find((track) => {
+                          const title = key(track.title);
+                          const artist = key(track.artist);
+                          const titleOk = title === wantTitle || title.includes(wantTitle) || wantTitle.includes(title);
+                          const artistOk = !wantArtist || artist.includes(wantArtist) || wantArtist.includes(artist);
+                          return titleOk && artistOk;
+                        }) ?? null;
+                    } catch {
+                      /* 单个平台搜索失败时继续尝试下一个平台 */
+                    }
+                    if (found) break;
+                  }
+                  if (found) resolved.push(found);
+                  else unresolved += 1;
+                }
+                const state = playerState();
+                const merged = mergePlaylist(state.queue, resolved);
+                if (merged.added === 0) {
+                  toast(
+                    `没有新增歌曲：${merged.duplicates} 首已在队列中${unresolved > 0 ? `，${unresolved} 首未找到匹配` : ''}`,
+                    'info',
+                  );
+                  return;
+                }
+                if (state.queue.length === 0 || !state.track) {
+                  replaceQueue(merged.tracks);
+                } else {
+                  for (const track of merged.tracks.slice(state.queue.length)) queueAppend(track);
+                }
+                const missingNote = unresolved > 0 ? `，${unresolved} 首未找到匹配` : '';
+                toast(`已导入「${parsed.name}」：新增 ${merged.added} 首，跳过 ${merged.duplicates} 首重复${missingNote}`);
+              } catch (error) {
+                toast(error instanceof Error ? error.message : '歌单导入失败', 'error');
+              } finally {
+                importBtn.disabled = false;
+                fileInput.value = '';
+              }
+            })();
+          });
+          return h(
+            'div',
+            { class: 'field is-stacked' },
+            h('div', { class: 'field-label', text: '歌单导入导出' }),
+            h('div', {
+              class: 'field-hint',
+              text: '导出当前播放队列为 Zilux2 JSON 或通用 M3U；导入时按平台 ID 与歌名歌手跨平台去重，普通 M3U 会自动搜索匹配并追加到当前队列。',
+            }),
+            h('div', { class: 'playlist-io-actions' }, exportJsonBtn, exportM3uBtn, importBtn, fileInput),
+          );
+        })(),
       );
 
       // 缓存三项（占用 / 上限 / 位置）跟在「数据」字段后面，实验功能再往后。
@@ -9678,22 +10061,51 @@ export class App {
         'aria-label': '设置分类',
         'aria-orientation': 'vertical',
       });
+      const navShell = h('div', { class: 'settings-nav-shell' });
       const navThumb = h('div', { class: 'settings-nav-thumb' });
       nav.append(navThumb);
+      navShell.append(nav);
       const content = h('div', { class: 'settings-content' });
       const panes = new Map<string, HTMLElement>();
       const navBtns = new Map<string, HTMLButtonElement>();
       const subnavs = new Map<string, SettingsSubnav>();
+      let refreshResetBtn: () => void = () => {};
       const moveNavThumb = (btn: HTMLButtonElement, animate: boolean): void => {
+        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
         navThumb.style.transition = animate ? '' : 'none';
+        navThumb.style.left = `${btn.offsetLeft}px`;
+        navThumb.style.width = `${btn.offsetWidth}px`;
         navThumb.style.height = `${btn.offsetHeight}px`;
         navThumb.style.transform = `translateY(${btn.offsetTop}px)`;
+        // 导航比可视区高时只滚动这一列，并给上下各留一点呼吸位。
+        const top = btn.offsetTop;
+        const bottom = top + btn.offsetHeight;
+        const inset = 10;
+        let target = nav.scrollTop;
+        if (top - inset < target) target = top - inset;
+        else if (bottom + inset > target + nav.clientHeight) target = bottom + inset - nav.clientHeight;
+        target = Math.max(0, target);
+        if (Math.abs(target - nav.scrollTop) > 1) {
+          nav.scrollTo({ top: target, behavior: animate && !reduceMotion ? 'smooth' : 'auto' });
+        }
         if (!animate) {
           window.requestAnimationFrame(() => {
             navThumb.style.transition = '';
           });
         }
       };
+      const syncNavScroll = (): void => {
+        const maxScroll = Math.max(0, nav.scrollHeight - nav.clientHeight);
+        navShell.classList.toggle('is-scrollable-up', nav.scrollTop > 1);
+        navShell.classList.toggle('is-scrollable-down', nav.scrollTop < maxScroll - 1);
+      };
+      nav.addEventListener('scroll', syncNavScroll, { passive: true });
+      const navResizeObserver = new ResizeObserver(() => {
+        const active = navBtns.get(this.settingsPaneKey);
+        if (active) moveNavThumb(active, false);
+        syncNavScroll();
+      });
+      navResizeObserver.observe(nav);
       const activate = (key: string, animate = true): void => {
         navBtns.forEach((btn, name) => {
           const on = name === key;
@@ -9702,6 +10114,7 @@ export class App {
           btn.tabIndex = on ? 0 : -1;
         });
         this.settingsPaneKey = key;
+        refreshResetBtn();
         panes.forEach((pane, name) => {
           pane.hidden = name !== key;
         });
@@ -9760,6 +10173,175 @@ export class App {
         navBtns.set(entry.key, btn);
         nav.append(btn);
       });
+
+      // 设置搜索：按分类、子选项、字段标签和页面说明匹配；点击命中项后直接切页并滚到字段。
+      type SettingsSearchHit = {
+        key: string;
+        sub: string;
+        label: string;
+        place: string;
+        el: HTMLElement | null;
+      };
+      const searchIndex: SettingsSearchHit[] = [];
+      for (const entry of entries) {
+        if (entry.heading) continue;
+        const specs = SETTINGS_SUBNAV[entry.key] ?? [];
+        searchIndex.push({ key: entry.key, sub: '', label: entry.label, place: entry.label, el: null });
+        for (const spec of specs) {
+          searchIndex.push({
+            key: entry.key,
+            sub: spec.key,
+            label: spec.label,
+            place: `${entry.label} · ${spec.label}`,
+            el: null,
+          });
+        }
+        const seenLabels = new Set<string>();
+        entry.node.querySelectorAll<HTMLElement>('.field-label, .settings-pane-note').forEach((el) => {
+          const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+          if (!label || label.length > 64) return;
+          const sub = el.closest<HTMLElement>('.settings-subpane')?.dataset.subnav ?? '';
+          const dedupe = `${entry.key}\u0000${sub}\u0000${label}`;
+          if (seenLabels.has(dedupe)) return;
+          seenLabels.add(dedupe);
+          const subLabel = specs.find((spec) => spec.key === sub)?.label ?? sub;
+          const place = subLabel ? `${entry.label} · ${subLabel}` : entry.label;
+          searchIndex.push({ key: entry.key, sub, label, place, el });
+        });
+      }
+      const searchInput = h('input', {
+        class: 'settings-search-input',
+        type: 'search',
+        placeholder: '搜索设置项…',
+        'aria-label': '搜索设置项',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        role: 'combobox',
+        'aria-expanded': 'false',
+        'aria-controls': 'settings-search-results',
+      });
+      const searchResults = h('div', {
+        class: 'settings-search-results',
+        id: 'settings-search-results',
+        role: 'listbox',
+        hidden: true,
+      });
+      const searchEmpty = h('div', {
+        class: 'settings-search-empty',
+        hidden: true,
+        text: '没有匹配的设置项，试试“音频”“歌词”或“桌面胶囊”。',
+      });
+      const searchWrap = h(
+        'div',
+        { class: 'settings-search' },
+        h('span', { class: 'settings-search-icon', 'aria-hidden': 'true' }, icon('search', 15)),
+        searchInput,
+        searchResults,
+        searchEmpty,
+      );
+      let searchMatches: SettingsSearchHit[] = [];
+      let searchCursor = -1;
+      const closeSearchResults = (): void => {
+        searchResults.hidden = true;
+        searchInput.setAttribute('aria-expanded', 'false');
+      };
+      const jumpToSearchHit = (hit: SettingsSearchHit): void => {
+        closeSearchResults();
+        searchCursor = -1;
+        activate(hit.key, false);
+        if (hit.sub) subnavs.get(hit.key)?.activate(hit.sub, false);
+        window.requestAnimationFrame(() => {
+          const el = hit.el;
+          if (!el?.isConnected) return;
+          const contentTop = content.getBoundingClientRect().top;
+          const offset = el.getBoundingClientRect().top - contentTop + content.scrollTop;
+          content.scrollTo({ top: Math.max(0, offset - Math.max(80, content.clientHeight * 0.32)), behavior: 'smooth' });
+          el.classList.remove('settings-search-hit');
+          void el.offsetWidth;
+          el.classList.add('settings-search-hit');
+          window.setTimeout(() => el.classList.remove('settings-search-hit'), 1800);
+        });
+      };
+      const renderSearchResults = (): void => {
+        const raw = searchInput.value.trim().toLowerCase();
+        searchCursor = -1;
+        if (!raw) {
+          searchMatches = [];
+          searchResults.replaceChildren();
+          searchResults.hidden = true;
+          searchEmpty.hidden = true;
+          searchInput.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        const terms = raw.split(/\s+/).filter(Boolean);
+        searchMatches = searchIndex
+          .filter((hit) => {
+            const hay = `${hit.label} ${hit.place} ${SETTINGS_PANE_NOTES[hit.key] ?? ''}`.toLowerCase();
+            return terms.every((term) => hay.includes(term));
+          })
+          .sort((a, b) => {
+            const rank = (hit: SettingsSearchHit): number =>
+              hit.label.toLowerCase() === raw ? 0 : hit.label.toLowerCase().startsWith(raw) ? 1 : 2;
+            return rank(a) - rank(b) || a.label.length - b.label.length;
+          })
+          .slice(0, 14);
+        searchResults.replaceChildren();
+        searchEmpty.hidden = searchMatches.length > 0;
+        searchResults.hidden = searchMatches.length === 0;
+        searchInput.setAttribute('aria-expanded', String(searchMatches.length > 0));
+        searchMatches.forEach((hit) => {
+          const item = h(
+            'button',
+            {
+              class: 'settings-search-item',
+              type: 'button',
+              role: 'option',
+              title: `${hit.place} · ${hit.label}`,
+            },
+            h('span', { class: 'settings-search-label', text: hit.label }),
+            h('span', { class: 'settings-search-place', text: hit.place }),
+          );
+          item.addEventListener('mousedown', (event) => event.preventDefault());
+          item.addEventListener('click', () => jumpToSearchHit(hit));
+          searchResults.append(item);
+        });
+      };
+      searchInput.addEventListener('input', renderSearchResults);
+      searchInput.addEventListener('focus', () => {
+        if (searchInput.value.trim()) renderSearchResults();
+      });
+      searchWrap.addEventListener('focusout', () => {
+        window.setTimeout(() => {
+          if (!searchWrap.matches(':focus-within')) closeSearchResults();
+        }, 90);
+      });
+      searchInput.addEventListener('keydown', (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+          searchInput.value = '';
+          renderSearchResults();
+          searchInput.blur();
+          return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (searchMatches.length === 0) return;
+          event.preventDefault();
+          const step = event.key === 'ArrowDown' ? 1 : -1;
+          searchCursor = (searchCursor + step + searchMatches.length) % searchMatches.length;
+          Array.from(searchResults.children).forEach((child, index) => {
+            child.classList.toggle('is-active', index === searchCursor);
+          });
+          (searchResults.children[searchCursor] as HTMLElement | undefined)?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        if (event.key === 'Enter') {
+          const hit = searchMatches[searchCursor >= 0 ? searchCursor : 0];
+          if (!hit) return;
+          event.preventDefault();
+          jumpToSearchHit(hit);
+        }
+      });
+      const settingsSide = h('div', { class: 'settings-side' }, searchWrap, navShell);
+
       // 主选项方向键：与子选项同一套 roving tabindex 语言。
       nav.addEventListener('keydown', (event: KeyboardEvent) => {
         const order = entries.map((entry) => entry.key);
@@ -9777,8 +10359,68 @@ export class App {
       this.sheetScope?.add(() => {
         subnavs.forEach((subnav) => subnav.dispose());
         subnavs.clear();
+        nav.removeEventListener('scroll', syncNavScroll);
+        navResizeObserver.disconnect();
       });
-      body.append(h('div', { class: 'settings-layout' }, nav, content));
+      body.append(h('div', { class: 'settings-layout' }, settingsSide, content));
+      const dp = DEFAULT_SETTINGS.playback;
+      const pageResetSpecs: Record<string, { label: string; patch: () => SettingsPatch }> = {
+        general: { label: '通用', patch: () => ({ general: { ...DEFAULT_SETTINGS.general } }) },
+        appearance: { label: '外观', patch: () => ({ appearance: { ...DEFAULT_SETTINGS.appearance } }) },
+        playback: { label: '播放', patch: () => ({ playback: { ...DEFAULT_SETTINGS.playback, eqGains: [...dp.eqGains] } }) },
+        osd: { label: '桌面胶囊', patch: () => ({ osd: { ...DEFAULT_SETTINGS.osd } }) },
+        shortcuts: { label: '快捷键', patch: () => ({ shortcuts: { ...DEFAULT_SETTINGS.shortcuts } }) },
+        downloads: { label: '下载', patch: () => ({ downloads: { ...DEFAULT_SETTINGS.downloads } }) },
+        updates: { label: '更新', patch: () => ({ updates: { ...DEFAULT_SETTINGS.updates } }) },
+        liveOutput: { label: 'OBS 直播', patch: () => ({ liveLyrics: { ...DEFAULT_SETTINGS.liveLyrics } }) },
+        systemAudio: {
+          label: '系统音频',
+          patch: () => ({
+            playback: { appOutputMode: dp.appOutputMode, appOutputDeviceId: dp.appOutputDeviceId },
+          }),
+        },
+        sound: {
+          label: '音效',
+          patch: () => ({
+            playback: {
+              eqEnabled: dp.eqEnabled,
+              eqPreset: dp.eqPreset,
+              eqGains: [...dp.eqGains],
+              fadeEnabled: dp.fadeEnabled,
+              fadeMs: dp.fadeMs,
+              fadeOutMs: dp.fadeOutMs,
+              fadeInMs: dp.fadeInMs,
+              fadeCurve: dp.fadeCurve,
+              fadeVocal: dp.fadeVocal,
+              fadeVocalTailMs: dp.fadeVocalTailMs,
+              audioReactive: dp.audioReactive,
+            },
+          }),
+        },
+      };
+      const resetPage = h('button', { class: 'btn', type: 'button', text: '恢复本页默认' });
+      refreshResetBtn = (): void => {
+        const spec = pageResetSpecs[this.settingsPaneKey];
+        resetPage.hidden = !spec;
+        if (spec) resetPage.title = `只把「${spec.label}」页的设置恢复为默认值`;
+      };
+      resetPage.addEventListener('click', () => {
+        const spec = pageResetSpecs[this.settingsPaneKey];
+        if (!spec) return;
+        void confirmDialog({
+          title: '恢复本页默认设置？',
+          message: `「${spec.label}」页的设置会回到默认值。`,
+          detail: '只重置这一页的设置；收藏、歌单、账号、下载文件、缓存和其它页面不受影响。',
+          confirmText: '恢复本页',
+          tone: 'default',
+          iconName: 'refresh',
+        }).then((ok) => {
+          if (!ok) return;
+          patchSettings(spec.patch());
+          toast(`已恢复「${spec.label}」页默认设置`);
+        });
+      });
+      refreshResetBtn();
       const resetAll = h('button', { class: 'btn is-danger', type: 'button', text: '恢复全部默认设置' });
       resetAll.addEventListener('click', () => {
         void confirmDialog({
@@ -9794,10 +10436,11 @@ export class App {
           // 重开面板由 resetSettings 的 'reset' 广播统一处理（保留当前页签）。
         });
       });
-      body.append(h('div', { class: 'settings-footer' }, resetAll));
+      body.append(h('div', { class: 'settings-footer' }, resetPage, resetAll));
       window.requestAnimationFrame(() => {
         const first = navBtns.get(initialKey);
         if (first) moveNavThumb(first, false);
+        syncNavScroll();
         subnavs.get(initialKey)?.remeasure();
       });
       guideSettingsPaneEntered(initialKey);
@@ -11236,7 +11879,7 @@ export class App {
       this.muteTransitionCard();
       prev();
     });
-    this.pbPlayBtn = h('button', { class: 'pb-btn is-main', title: '播放/暂停', 'data-guide': 'pb-play' }, icon('play', 20));
+    this.pbPlayBtn = h('button', { class: 'pb-btn is-main', title: '播放/暂停', 'data-guide': 'pb-play' }, icon('playMain', 20));
     this.pbPlayBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -12870,126 +13513,9 @@ export class App {
       return;
     }
     if (this.quickTab === 'visualizer') {
-      // 可视化独立成页：不再和歌词颜色/字体/样式挤在同一个页签里。
-      const cell = (title: string, wide: boolean, ...children: HTMLElement[]): HTMLElement =>
-        h(
-          'div',
-          { class: `quick-cell${wide ? ' is-wide' : ''}` },
-          h('div', { class: 'quick-cell-title', text: title }),
-          ...children,
-        );
-      const section = (title: string): HTMLElement =>
-        h('div', { class: 'quick-section' }, h('span', { class: 'quick-section-title', text: title }));
-      const visPrefs = lyricVisualPrefs();
-      const visThumb = h('div', { class: 'quick-seg-thumb' });
-      const visBtns: HTMLButtonElement[] = LYRIC_VIS_STYLES.map((item) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${item.id === lyricVisualStyle() ? ' is-on' : ''}`,
-          type: 'button',
-          text: item.label,
-          title: item.hint,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricVisualStyle(item.id as LyricVisualStyle);
-          paintVisStyle();
-        });
-        return btn;
-      });
-      const paintVisStyle = (): void => {
-        const index = Math.max(0, LYRIC_VIS_STYLES.findIndex((item) => item.id === lyricVisualStyle()));
-        visBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = visBtns[index];
-        if (!active) return;
-        visThumb.style.width = `${active.offsetWidth}px`;
-        visThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      const visControl = h('div', { class: 'quick-seg-slider' }, visThumb, ...visBtns);
-      paintVisStyle();
-      window.requestAnimationFrame(() => paintVisStyle());
-      const visSlider = (
-        label: string,
-        key: 'height' | 'opacity',
-        unit: string,
-        hint: string,
-      ): HTMLElement => {
-        const limit = LYRIC_VIS_LIMITS[key];
-        const value = h('span', { class: 'quick-value', text: `${visPrefs[key]}${unit}` });
-        const input = h('input', {
-          class: 'slider quick-slider',
-          type: 'range',
-          min: String(limit.min),
-          max: String(limit.max),
-          step: '1',
-          value: String(visPrefs[key]),
-        });
-        input.addEventListener('input', () => {
-          const next = Number(input.value);
-          value.textContent = `${next}${unit}`;
-          setLyricVisualPrefs({ [key]: next } as Partial<LyricVisualPrefs>);
-        });
-        return cell(
-          label,
-          true,
-          h('div', { class: 'quick-slider-row' }, input, value),
-          h('div', { class: 'quick-hint', text: hint }),
-        );
-      };
-      const visBarsOptions = [32, 48, 64, 96, 128];
-      const visBarsThumb = h('div', { class: 'quick-seg-thumb' });
-      const visBarsBtns = visBarsOptions.map((count) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${count === visPrefs.bars ? ' is-on' : ''}`,
-          type: 'button',
-          text: String(count),
-          title: `频谱柱数 ${count}`,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricVisualPrefs({ bars: count });
-          paintVisBars(count);
-        });
-        return btn;
-      });
-      const paintVisBars = (count: number): void => {
-        const index = Math.max(0, visBarsOptions.indexOf(count));
-        visBarsBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = visBarsBtns[index];
-        if (!active) return;
-        visBarsThumb.style.width = `${active.offsetWidth}px`;
-        visBarsThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      paintVisBars(visPrefs.bars);
-      window.requestAnimationFrame(() => paintVisBars(lyricVisualPrefs().bars));
-      const visBarsCell = cell(
-        '频谱柱数',
-        true,
-        h('div', { class: 'quick-seg-slider' }, visBarsThumb, ...visBarsBtns),
-        h('div', { class: 'quick-hint', text: '只影响「频谱」；柱数越多，整条越细密' }),
-      );
-      body.append(
-        h(
-          'div',
-          { class: 'quick-grid' },
-          section('音频可视化'),
-          cell(
-            '可视化样式',
-            true,
-            visControl,
-            h('div', { class: 'quick-hint', text: '贴住软件最底部，横向铺满整个窗口；播放条会盖在它上面。' }),
-          ),
-          section('可视化细节'),
-          visSlider('可视化高度', 'height', '%', '底部光带占窗口高度的比例；太高会盖住页面内容'),
-          visSlider('可视化不透明度', 'opacity', '%', '整体透明度；低了更像背景光，不会抢正文'),
-          visBarsCell,
-        ),
-      );
+      // 可视化独立成页：导演台（实时预览 + 场景 + 色彩情绪 + 声场调校）。
+      // 具体 DOM 由声景模块负责；app.ts 只交出本次重建的 body 容器。
+      mountVisualizerPanel(body);
       return;
     }
     if (this.quickTab === 'lyrics') {
@@ -13489,6 +14015,8 @@ export class App {
         pixel: {action:'像素旅途设置…',hint:'选择旅途风景、踩字冒险、像素爆破和世界漫游，调整歌词与画质'},
         candy: {action:'糖果飞行设置…',hint:'设置封面配色、镜头路线、文字弹性、唱词互动与自动拆句'},
         signal: {action:'失真频道设置…',hint:'设置封面取色、随机环绕、电视故障、文字出入场、聚光灯和辉光'},
+        sandglint: {action:'流麻闪粉设置…',hint:'调整歌词聚散、字形排版、配色、闪粉、跟随运镜和原有视角。'},
+        moonfall: {action:'月落星阶设置…',hint:'固定或调节镜头，设置弧形歌词、阶梯光浪、月亮和星空。'},
         zhaixing: {action:'摘星设置…',hint:'调整银河色彩、倾角、转速、亮度和星尘聚字节奏，预览歌词与译文'},
         shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
         sakura: {action:'运镜设置…',hint:'运镜缓动曲线（拖控制点）、缓动时长；版位、景别、时光、帧率与微晃在上面的快捷面板里'},
@@ -15739,7 +16267,7 @@ export class App {
       this.pbArtist.textContent = '点一首歌开始播放';
       this.pbSource.textContent = '';
       this.pbPlayBtn.textContent = '';
-      this.pbPlayBtn.append(icon('play', 20));
+      this.pbPlayBtn.append(icon('playMain', 20));
       this.pbFill.style.transform = 'scaleX(0)';
       this.pbLoaded.style.transform = 'scaleX(0)';
       this.pbLoadedRatio = 0;
@@ -15815,7 +16343,7 @@ export class App {
     if (trackChanged) this.refreshWallShortcuts();
     if (trackChanged || this.pbPlayBtn.dataset.playing !== String(state.playing)) {
       this.pbPlayBtn.dataset.playing = String(state.playing);
-      this.pbPlayBtn.replaceChildren(icon(state.playing ? 'pause' : 'play', 20));
+      this.pbPlayBtn.replaceChildren(icon(state.playing ? 'pauseMain' : 'playMain', 20));
     }
     this.syncPlaybackProgress(state);
     // 加载底色：已缓冲到的位置；比播放进度短就说明网络/读取跟不上。
@@ -16710,7 +17238,23 @@ export class App {
     view.root.classList.remove('is-leaving');
     view.root.style.removeProperty('pointer-events');
     void enterMotion(view.root, { duration: MOTION.slow, rise: MOTION.riseIn + 6 });
-    this.stage.inert = true;
+    // 不给整个 .stage 设 inert（会重算舞台整棵 5 万节点）。aria-hidden 只改一个属性，
+    // 键盘 Tab 由轻量 focusin 守卫挡回歌词页；鼠标命中则由覆盖层 z-index 保证。
+    this.stage.setAttribute('aria-hidden', 'true');
+    if (!this.lyricsFocusGuard) {
+      this.lyricsFocusGuard = (event: FocusEvent): void => {
+        const target = event.target;
+        if (!(target instanceof Element) || !this.root.classList.contains('is-lyrics-open')) return;
+        if (!this.stage.contains(target) || target.closest('.lyrics-view')) return;
+        const first = this.lyrics?.root.querySelector<HTMLElement>('button:not([disabled])');
+        first?.focus({ preventScroll: true });
+      };
+      document.addEventListener('focusin', this.lyricsFocusGuard, true);
+    }
+    // 只给需要变样/隐退的直属层挂标记，不给整个 .app 祖先挂带后代选择器的状态类：
+    // 5 万节点的喜欢墙在首次开歌词时会整棵重算样式（约 400ms）。这里逐个目标切换
+    // 无后代组合器的类，每次只重算目标元素自身；.app 上的 is-lyrics-open 仅保留给 JS 查询。
+    this.setLyricsSurfaceState(true);
     this.root.classList.add('is-lyrics-open');
     // 歌词页是整窗不透明覆盖层：底下的舞台层此刻起真的看不见了（app.css 给它们加了
     // visibility:hidden），注册表里就只留歌词页。
@@ -16732,6 +17276,7 @@ export class App {
     this.navBefore();
     this.lyrics = null;
     this.root.classList.remove('is-lyrics-open');
+    this.setLyricsSurfaceState(false);
     // 歌词页退场后底下的舞台层重新上台：把「当前舞台层」还给注册表。
     setVisiblePages([this.pageNameOf(this.stageLayer)]);
     this.syncPlayerbarAutoHide();
@@ -16744,12 +17289,24 @@ export class App {
       if (this.lyrics === view) return;
       view.dispose();
       if (!this.lyrics && !this.root.querySelector('.lyrics-view')) {
-        this.stage.inert = false;
+        this.stage.removeAttribute('aria-hidden');
+        if (this.lyricsFocusGuard) {
+          document.removeEventListener('focusin', this.lyricsFocusGuard, true);
+          this.lyricsFocusGuard = null;
+        }
         // 出歌词页：导航条按当时所在页面重新落位（首页恢复常驻，其它页面回到「靠近才出来」）。
         this.dockSuspend?.(false);
       }
       this.refreshWallShortcuts();
     });
+  }
+
+  /** 切换歌词页覆盖时各直接图层的标记，避免祖先类失效重算喜欢墙的 5 万节点。 */
+  private setLyricsSurfaceState(open: boolean): void {
+    const targets = this.root.querySelectorAll(
+      '.home-host,.daily-view,.wallpaper-host,.wall,.playerbar-wrap,.rail,.top-peek,.main,.search-wrap,.search-pop,.app-bg-layer',
+    );
+    for (const el of targets) el.classList.toggle('is-under-lyrics', open);
   }
 
   /**

@@ -1,0 +1,321 @@
+import { glyphCamera, type Camera } from './camera';
+import type { colors, Settings } from './settings';
+import common from './common.glsl?raw';
+import fluid from './fluid.glsl?raw';
+import flakes from './flakes.glsl?raw';
+import lens from './lens.glsl?raw';
+import refine from './refine.glsl?raw';
+import image from './image.glsl?raw';
+import ink from './ink.glsl?raw';
+import arrival from './arrival.glsl?raw';
+import arrivalVertex from './arrival.vert.glsl?raw';
+import type { Lettering } from './score';
+
+const vertex = `#version 300 es
+void main(){gl_Position=vec4(float((gl_VertexID&1)<<2)-1.,float((gl_VertexID&2)<<1)-1.,0.,1.);}`;
+const header = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform sampler2D iChannel0,iChannel1,iChannel2;
+uniform vec3 iResolution;
+uniform float iTime,iTimeDelta;
+uniform int iFrame;
+out vec4 resultColor;
+`;
+const main = '\nvoid main(){mainImage(resultColor,gl_FragCoord.xy);}';
+
+function compileProgram(gl: WebGL2RenderingContext, body: string, vert = vertex) {
+  const p = gl.createProgram()!;
+  for (const [kind, src] of [
+    [gl.VERTEX_SHADER, vert],
+    [gl.FRAGMENT_SHADER, header + common + '\n' + body + main],
+  ] as const) {
+    const shader = gl.createShader(kind)!;
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    gl.attachShader(p, shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(p);
+  return p;
+}
+
+function finishProgram(gl: WebGL2RenderingContext, p: WebGLProgram) {
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    const error =
+      gl
+        .getAttachedShaders(p)
+        ?.map((s) => gl.getShaderInfoLog(s))
+        .join('\n') || gl.getProgramInfoLog(p);
+    gl.deleteProgram(p);
+    throw Error('Diamond Dust: ' + error);
+  }
+  const uniforms = [
+    'iChannel0',
+    'iChannel1',
+    'iChannel2',
+    'iResolution',
+    'iTime',
+    'iTimeDelta',
+    'iFrame',
+    'lyricDelta',
+    'wordCount',
+    'words',
+    'wordTimes',
+    'vortices',
+    'vortexCount',
+    'basis',
+    'EYE',
+    'prevBasis',
+    'prevEye',
+    'FLOW_SPEED',
+    'COLOR_FADE',
+    'RELEASE',
+    'swirlAmount',
+    'flowMode',
+    'WORD_COLORS',
+    'WELL_INK',
+    'SPARKLE',
+    'FRESH_SHINE',
+    'FOCUS',
+    'APERTURE',
+    'flakeSize',
+    'WORD_SHADOW',
+    'bevel',
+    'letterTint',
+    'flyingMask',
+    'bloomAmount',
+    'filmGrain',
+    'brightness',
+    'sceneTint',
+    'glyph3D',
+    'glyphBasis',
+    'glyphEye',
+  ];
+  const u = Object.fromEntries(uniforms.map((k) => [k, gl.getUniformLocation(p, k)]));
+  gl.useProgram(p);
+  for (let i = 0; i < 3; i++) gl.uniform1i(u['iChannel' + i], i);
+  return { p, u };
+}
+
+/**
+ * Linking six large programs synchronously blocks the main thread for about a
+ * second in ANGLE/WebView2. Queue all links, then wait for
+ * KHR_parallel_shader_compile so opening the lyrics page keeps painting its
+ * transition instead of freezing on the first shader.
+ */
+async function linkPrograms(gl: WebGL2RenderingContext) {
+  const bodies = [fluid, flakes, lens, refine, ink + image, ink + arrival];
+  const compiled = bodies.map((body, i) => compileProgram(gl, body, i === 5 ? arrivalVertex : vertex));
+  const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null;
+  if (parallel) {
+    while (compiled.some((p) => !gl.getProgramParameter(p, parallel.COMPLETION_STATUS_KHR))) {
+      if (gl.isContextLost()) throw Error('流麻闪粉 WebGL 上下文已丢失');
+      await new Promise<void>((resolve) => setTimeout(resolve, 4));
+    }
+  }
+  return compiled.map((p) => finishProgram(gl, p));
+}
+function texture(gl: WebGL2RenderingContext, mips = false) {
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return tex;
+}
+
+export async function createRenderer(canvas: HTMLCanvasElement) {
+  const context = canvas.getContext('webgl2', {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    powerPreference: 'high-performance',
+  });
+  if (
+    !context ||
+    !(context.getExtension('EXT_color_buffer_float') || context.getExtension('EXT_color_buffer_half_float'))
+  )
+    throw Error('流麻闪粉需要 WebGL2 浮点渲染');
+  const gl = context;
+  const programs = await linkPrograms(gl);
+  if (gl.isContextLost()) throw Error('流麻闪粉 WebGL 上下文已丢失');
+  const quads = gl.createVertexArray();
+  const instances = gl.createBuffer();
+  gl.bindVertexArray(quads);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+  for (let i = 0; i < 3; i++) {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, i * 16);
+    gl.vertexAttribDivisor(i, 1);
+  }
+  gl.bindVertexArray(null);
+  const atlas = texture(gl);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, 1280, 256 * 24);
+  let frame = 0,
+    lastTime = -1,
+    w = 0,
+    h = 0;
+  function target(mips: boolean) {
+    const tex = texture(gl, mips);
+    const fbo = gl.createFramebuffer()!;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('浮点帧缓冲不可用');
+    return { tex, fbo, mips };
+  }
+  type Target = ReturnType<typeof target>;
+  let layers: Target[] = [];
+  function clear() {
+    for (const layer of layers) {
+      gl.deleteTexture(layer.tex);
+      gl.deleteFramebuffer(layer.fbo);
+    }
+    layers = [];
+  }
+  let previous: Camera | undefined;
+  function draw(
+    time: number,
+    dt: number,
+    text: Lettering,
+    reset: boolean,
+    settings: Settings,
+    view: Camera,
+    palette: ReturnType<typeof colors>,
+    glyphView?: Camera,
+  ) {
+    const s = settings;
+    const ratio = Math.min(
+      1,
+      Math.sqrt([520000, 1040000, 2070000][s.quality] / (canvas.width * canvas.height)),
+    );
+    const width = Math.max(2, 2 * Math.round((canvas.width * ratio) / 2)),
+      height = Math.max(2, 2 * Math.round((canvas.height * ratio) / 2));
+    if (width !== w || height !== h) {
+      clear();
+      w = width;
+      h = height;
+      layers = [target(false), target(false), target(true), target(false), target(true)];
+      reset = true;
+    }
+    if (reset) frame = 0;
+    const old = !previous || reset ? view : previous;
+    previous = view;
+    const matrix = [...view.right, ...view.up, ...view.forward];
+    // Follow-camera mode paints lyrics on the sheet in 3D: layout coordinates go
+    // through the fixed reference camera, then the live camera projects the sheet.
+    const glyph3D = glyphView || s.cameraMode === 1 ? 1 : 0;
+    const glyphLive = glyphView ?? (s.cameraMode === 1 ? glyphCamera(s) : view);
+    const glyphMatrix = [...glyphLive.right, ...glyphLive.up, ...glyphLive.forward];
+    const delta = frame === 0 ? 0 : Math.max(0, time - lastTime);
+    lastTime = time;
+    if (text.uploads.length) {
+      gl.bindTexture(gl.TEXTURE_2D, atlas);
+      for (const { row, width, data } of text.uploads)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row * 256, width, 256, gl.RED, gl.UNSIGNED_BYTE, data);
+    }
+    const a = layers[frame % 2],
+      prev = layers[1 - (frame % 2)],
+      b = layers[2],
+      c = layers[3],
+      d = layers[4];
+    function pass(index: number, out: Target | null, channels: WebGLTexture[]) {
+      const ctx = gl;
+      const { p, u } = programs[index];
+      ctx.bindFramebuffer(ctx.FRAMEBUFFER, out?.fbo ?? null);
+      const x = out ? w : canvas.width,
+        y = out ? h : canvas.height;
+      ctx.viewport(0, 0, x, y);
+      ctx.useProgram(p);
+      ctx.uniform3f(u.iResolution, x, y, 1);
+      ctx.uniform1f(u.iTime, time);
+      ctx.uniform1f(u.iTimeDelta, dt);
+      ctx.uniform1i(u.iFrame, frame);
+      ctx.uniformMatrix3fv(u.basis, false, matrix);
+      ctx.uniform3fv(u.EYE, view.eye);
+      if (u.glyph3D) ctx.uniform1i(u.glyph3D, glyph3D);
+      if (u.glyphBasis) ctx.uniformMatrix3fv(u.glyphBasis, false, glyphMatrix);
+      if (u.glyphEye) ctx.uniform3fv(u.glyphEye, glyphLive.eye);
+      if (index === 0 || index === 1) {
+        ctx.uniform1f(u.FLOW_SPEED, s.speed * 0.01);
+        ctx.uniform1f(u.swirlAmount, s.swirl * 0.01);
+        ctx.uniform1i(u.flowMode, s.flow);
+      }
+      if (index === 0) {
+        ctx.uniformMatrix3fv(u.prevBasis, false, [...old.right, ...old.up, ...old.forward]);
+        ctx.uniform3fv(u.prevEye, old.eye);
+        ctx.uniform1f(u.WELL_INK, s.ink * 0.01);
+        ctx.uniform1f(u.COLOR_FADE, s.persistence);
+      }
+      if (index === 1) {
+        ctx.uniform1f(u.flakeSize, s.flakes * 0.01);
+        ctx.uniform1f(u.SPARKLE, s.sparkle * 0.01);
+        ctx.uniform1f(u.FRESH_SHINE, s.fresh * 0.01);
+        ctx.uniform1f(u.FOCUS, 1 + view.distance * (1.2 + s.focus * 0.006));
+        ctx.uniform1f(u.APERTURE, (0.00059 * s.aperture * view.distance) / 2.129);
+      }
+      if (index >= 4) {
+        ctx.uniform1f(u.WORD_SHADOW, s.shadow * 0.01);
+        ctx.uniform1f(u.bevel, s.bevel * 0.25);
+        ctx.uniform1f(u.letterTint, s.tint * 0.01);
+        ctx.uniform1i(u.flyingMask, text.flights.mask);
+        ctx.uniform1f(u.bloomAmount, s.bloom * 0.01);
+        ctx.uniform1f(u.filmGrain, s.grain * 0.01);
+        ctx.uniform1f(u.brightness, s.light * 0.01);
+        ctx.uniform1f(u.sceneTint, palette.tint);
+      }
+      if (u.lyricDelta) ctx.uniform1f(u.lyricDelta, delta);
+      if (u.vortices) {
+        ctx.uniform1i(u.vortexCount, text.vortexCount);
+        if (text.vortexCount) ctx.uniform4fv(u.vortices, text.vortices, 0, text.vortexCount * 4);
+      }
+      if (u.wordCount || index === 5) {
+        ctx.uniform1i(u.wordCount, text.count);
+        ctx.uniform1f(u.RELEASE, s.dissolve * 0.001);
+        ctx.uniform3fv(u.WORD_COLORS, palette.rgb);
+        ctx.uniform4fv(u.words, text.words);
+        ctx.uniform4fv(u.wordTimes, text.times);
+      }
+      channels.forEach((texture, i) => {
+        ctx.activeTexture(ctx.TEXTURE0 + i);
+        ctx.bindTexture(ctx.TEXTURE_2D, texture);
+      });
+      if (index === 5) {
+        const { values, count } = text.flights;
+        ctx.bindVertexArray(quads);
+        ctx.bindBuffer(ctx.ARRAY_BUFFER, instances);
+        ctx.bufferData(ctx.ARRAY_BUFFER, values, ctx.STREAM_DRAW, 0, count * 12);
+        ctx.enable(ctx.BLEND);
+        ctx.blendFunc(ctx.ONE, ctx.ONE_MINUS_SRC_ALPHA);
+        ctx.drawArraysInstanced(ctx.TRIANGLE_STRIP, 0, 4, count);
+        ctx.disable(ctx.BLEND);
+        ctx.bindVertexArray(null);
+      } else ctx.drawArrays(ctx.TRIANGLES, 0, 3);
+      if (out?.mips) {
+        ctx.bindTexture(ctx.TEXTURE_2D, out.tex);
+        ctx.generateMipmap(ctx.TEXTURE_2D);
+      }
+    }
+    pass(0, a, [prev.tex, atlas]);
+    pass(1, b, [a.tex]);
+    pass(2, c, [b.tex, a.tex]);
+    pass(3, d, [c.tex, b.tex, a.tex]);
+    pass(4, null, [d.tex, atlas, a.tex]);
+    if (text.flights.count) pass(5, null, [d.tex, atlas]);
+    frame++;
+  }
+  return {
+    draw,
+    dispose() {
+      clear();
+      gl.deleteBuffer(instances);
+      gl.deleteVertexArray(quads);
+      gl.deleteTexture(atlas);
+      for (const { p } of programs) gl.deleteProgram(p);
+    },
+  };
+}

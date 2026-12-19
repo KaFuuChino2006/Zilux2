@@ -58,7 +58,8 @@ function stageHarness() {
     exports, console, document: { createElement: root, hidden: false }, performance: { now: () => now },
     requestAnimationFrame: fn => { const id = ++frameId; frames.set(id, fn); return id; }, cancelAnimationFrame: id => frames.delete(id),
     require: name => name === './player' ? {
-      playerState: () => state, onPlayer: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+      playerState: () => state, lyricClockPositionMs: () => state.positionMs, lyricClockRate: () => state.rate ?? 1,
+      onPlayer: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     } : { createPoemScene() {
       const scene = { root: root(), updates: [], songs: [], disposed: false, update(...args) { this.updates.push(args); }, setSong(s) { this.songs.push(s); }, setPalette() {}, dispose() { this.disposed = true; } };
       scenes.push(scene); return scene;

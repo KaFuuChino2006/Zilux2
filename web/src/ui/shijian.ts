@@ -1,4 +1,4 @@
-import { onPlayer, playerState } from './player';
+import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState } from './player';
 import type { LumiereSongInput, LumiereStage } from './lyricStage';
 import type { StageTheme as Theme } from './lyricStage';
 import { SHIJIAN_SETTINGS_EVENT, shijianSettings, type ShijianSettings } from './shijianSettings';
@@ -283,23 +283,26 @@ export function createShijianStage(options: ShijianStageOptions = {}): LumiereSt
   let anchorMs = 0;
   let anchorAt = 0;
   let playing = false;
+  let playbackRate = 1;
   const syncPlayer = (): void => {
     if (preview) {
       anchorMs = 0;
       anchorAt = 0;
       playing = true;
+      playbackRate = 1;
       return;
     }
     const state = playerState();
-    anchorMs = Number.isFinite(state.positionMs) ? Math.max(0, state.positionMs) : 0;
+    anchorMs = lyricClockPositionMs();
     anchorAt = performance.now();
     playing = state.playing;
+    playbackRate = lyricClockRate();
   };
   const unsubscribe = preview ? () => {} : onPlayer(syncPlayer);
 
   const clockAt = (now: number): number => (preview
     ? preview.clock(now)
-    : (playing ? anchorMs + (now - anchorAt) : anchorMs));
+    : (playing ? anchorMs + (now - anchorAt) * playbackRate : anchorMs));
 
   const indexAt = (ms: number): number => {
     const lines = song?.lines ?? [];
@@ -702,4 +705,3 @@ export function createShijianStage(options: ShijianStageOptions = {}): LumiereSt
     },
   };
 }
-

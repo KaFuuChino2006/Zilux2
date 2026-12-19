@@ -69,7 +69,7 @@ function harness() {
     exports, console: { error() {} }, performance: { now: () => now }, document: { hidden: false, createElement: element },
     requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id),
     require: name => {
-      if (name === './player') return { playerState: () => state, onPlayer: fn => { listeners.add(fn); return () => listeners.delete(fn); } };
+      if (name === './player') return { playerState: () => state, lyricClockPositionMs: () => state.positionMs, lyricClockRate: () => state.rate ?? 1, onPlayer: fn => { listeners.add(fn); return () => listeners.delete(fn); } };
       if (name === '../core/settings') return { getSettings: () => ({ playback: { audioReactive: false } }) };
       if (name === '../core/audioTap') return { playbackAnalyser: () => { audioReads++; return null; } };
       return { createPressureScene() { const scene = { root: element(), updates: [], song: null, disposed: false, fail: false,

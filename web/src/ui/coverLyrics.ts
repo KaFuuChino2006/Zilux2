@@ -14,7 +14,7 @@
 
 import type { OnlineTrack } from '../online/types';
 import { currentLyricDoc, lyricOffsetOf, onLyricMatch, primeLyrics, type LyricLine } from './lyrics';
-import { previewPositionMs } from './player';
+import { displayPositionMs } from './player';
 import { prefersReducedMotion } from './motion';
 
 /** 换句的缓动：比 MOTION.ease 更「软」——起步不急、收尾慢慢贴住，滚轮看起来像被推着走。 */
@@ -176,7 +176,8 @@ export class CoverLyrics {
       this.frame = requestAnimationFrame(this.tick);
       return;
     }
-    const position = previewPositionMs() + lyricOffsetOf(this.trackKey);
+    // 自动过渡未完成时页面仍是当前曲 A，封面歌词必须继续跟 A 的进度；手动切歌才跟 B。
+    const position = displayPositionMs() + lyricOffsetOf(this.trackKey);
     if (this.lines.length > 0) {
       // 暂停也留住这一句：Apple Music 暂停时歌词不会消失。
       const index = this.lines.length > 0 ? this.lineAt(position) : -1;

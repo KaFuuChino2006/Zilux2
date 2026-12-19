@@ -35,28 +35,90 @@ internal sealed class StemModelDescriptor
 
     public string HostPath => Path.Combine(HostFolders.Root, "models", FileName);
 
+    /// <summary>按「设置 → 模型」里的模型存放目录得到的落盘路径。</summary>
+    public string SelectedPath => Path.Combine(StemModelSettings.Directory, FileName);
+
     public string BundledPath => Path.Combine(AppContext.BaseDirectory, "models", FileName);
 
-    /// <summary>实际生效的路径：随包优先，其次用户目录（可能还不存在）。</summary>
-    public string EffectivePath => File.Exists(BundledPath) ? BundledPath : HostPath;
+    /// <summary>
+    /// 实际生效的路径。用户明确选择了自定义目录且目录里已有该模型时，自定义目录优先；
+    /// 否则退回随包模型，最后是当前选择目录（可能还不存在，用于展示待下载位置）。
+    /// </summary>
+    public string EffectivePath =>
+        StemModelSettings.IsCustom && File.Exists(SelectedPath)
+            ? SelectedPath
+            : File.Exists(BundledPath) ? BundledPath : SelectedPath;
 
-    public bool Exists() => File.Exists(BundledPath) || File.Exists(HostPath);
+    public bool Exists() =>
+        (StemModelSettings.IsCustom && File.Exists(SelectedPath)) ||
+        File.Exists(BundledPath) ||
+        File.Exists(SelectedPath);
 
     public IReadOnlyList<string> Urls()
     {
-        var list = new List<string>(MirrorPrefixes.Length + 1);
+        var list = new List<string>(MirrorPrefixes.Length + 2);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string value)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && seen.Add(value))
+            {
+                list.Add(value);
+            }
+        }
+
         if (EnvOverride.Length > 0)
         {
             var custom = Environment.GetEnvironmentVariable(EnvOverride);
             if (!string.IsNullOrWhiteSpace(custom))
             {
-                list.Add(custom.Trim());
+                Add(custom.Trim());
+            }
+        }
+
+        foreach (var mirror in StemModelSettings.Mirrors(Id))
+        {
+            try
+            {
+                Add(StemModelSettings.NormalizeMirror(mirror, DownloadFileName));
+            }
+            catch
+            {
+                // 忽略配置文件中无法解析的旧地址。
             }
         }
 
         foreach (var prefix in MirrorPrefixes)
         {
+            Add(prefix.TrimEnd('/') + "/" + DownloadFileName);
+        }
+
+        return list;
+    }
+
+    public IReadOnlyList<string> DefaultUrls()
+    {
+        var list = new List<string>(MirrorPrefixes.Length);
+        foreach (var prefix in MirrorPrefixes)
+        {
             list.Add(prefix.TrimEnd('/') + "/" + DownloadFileName);
+        }
+
+        return list;
+    }
+
+    public IReadOnlyList<string> CustomMirrors()
+    {
+        var list = new List<string>();
+        foreach (var mirror in StemModelSettings.Mirrors(Id))
+        {
+            try
+            {
+                list.Add(StemModelSettings.NormalizeMirror(mirror, DownloadFileName));
+            }
+            catch
+            {
+                // 忽略配置文件中无法解析的旧地址。
+            }
         }
 
         return list;

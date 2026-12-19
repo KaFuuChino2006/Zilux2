@@ -488,17 +488,17 @@
   pointer-events: none;
 }
 
-.app:not(.is-mg-mode):has(.home-host:not(.is-hidden)) > .topbar:not(.is-peek) {
+.app:not(.is-mg-mode).is-home-layer > .topbar:not(.is-peek) {
   z-index: 30;
 }
-.app:not(.is-mg-mode,.is-search-open):has(.home-host:not(.is-hidden) .home-search-away) > .topbar .topbar-center {
+.app:not(.is-mg-mode,.is-search-open).is-home-layer.is-home-search-away > .topbar .topbar-center {
   opacity: 0;
   transform: translateY(-14px);
   pointer-events: none;
   visibility: hidden;
   transition: opacity var(--motion-quick) var(--ease), transform var(--motion-fast) var(--ease), visibility 0s var(--motion-fast);
 }
-.app:not(.is-mg-mode):has(.home-host:not(.is-hidden) .home-scrolled) > .topbar .topbar-left {
+.app:not(.is-mg-mode).is-home-layer.is-home-scrolled > .topbar .topbar-left {
   opacity: 0;
   pointer-events: none;
 }

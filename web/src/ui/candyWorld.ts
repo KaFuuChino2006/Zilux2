@@ -43,6 +43,9 @@ const { sin, cos } = Math;
 
 export function candyWorld(canvas: HTMLCanvasElement) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
+  // Opening lyrics compiles the candy scene's shader programs synchronously on its first frames.
+  // Three's optional diagnostic log fetch blocks that frame even when every shader is healthy.
+  renderer.debug.checkShaderErrors = false;
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(46, 1, 10, 34000);
   scene.add(camera);
