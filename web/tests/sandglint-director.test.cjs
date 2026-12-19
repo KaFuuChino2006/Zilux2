@@ -18,7 +18,7 @@ function load(file) {
 }
 const moduleDir = path.join(__dirname, '../src/ui/sandglint');
 const { createDirector } = load(path.join(moduleDir, 'director'));
-const { defaults, choices } = load(path.join(moduleDir, 'settings'));
+const { defaults, choices, read } = load(path.join(moduleDir, 'settings'));
 const { camera, glyphCamera, sheet, sheetLayout } = load(path.join(moduleDir, 'camera'));
 
 const cues = [
@@ -56,6 +56,41 @@ function assertCamera(view) {
 test('sandglint 运镜方式：默认跟随运镜，原有视角仍可切换', () => {
   assert.equal(defaults.cameraMode, 1);
   assert.deepEqual([...choices.cameraMode[2]], ['原有视角', '跟随运镜']);
+});
+
+test('sandglint 默认配方采用当前设置，旧版本未改动的默认值自动迁移', () => {
+  assert.equal(defaults.swirl, 0);
+  assert.equal(defaults.yaw, -1);
+  assert.equal(defaults.tilt, 88);
+  assert.equal(defaults.camFollow, 150);
+  assert.equal(defaults.aperture, 80);
+  const store = { value: '' };
+  globalThis.localStorage = { getItem: () => store.value, setItem: (_k, v) => { store.value = v; } };
+  try {
+    // v4 存下来的旧默认值：升级后应迁移到新默认值，显式改过的项保留。
+    store.value = JSON.stringify({
+      ...defaults, version: 4, swirl: 100, yaw: 0, tilt: 36, camFollow: 80, aperture: 100, size: 120,
+    });
+    const migrated = read();
+    assert.equal(migrated.swirl, 0);
+    assert.equal(migrated.yaw, -1);
+    assert.equal(migrated.tilt, 88);
+    assert.equal(migrated.camFollow, 150);
+    assert.equal(migrated.aperture, 80);
+    assert.equal(migrated.size, 120);
+    // 用户自己的非默认数值不被迁移覆盖。
+    store.value = JSON.stringify({
+      ...defaults, version: 4, swirl: 40, yaw: 12, tilt: 50, camFollow: 60, aperture: 30,
+    });
+    const custom = read();
+    assert.equal(custom.swirl, 40);
+    assert.equal(custom.yaw, 12);
+    assert.equal(custom.tilt, 50);
+    assert.equal(custom.camFollow, 60);
+    assert.equal(custom.aperture, 30);
+  } finally {
+    delete globalThis.localStorage;
+  }
 });
 
 test('sandglint director moves the 3D camera smoothly through cues', () => {
@@ -167,7 +202,8 @@ test('3D lyrics: a manual gesture can hand the camera over and get it back smoot
   const held = director.pose();
   assert.ok(held && Number.isFinite(held.yaw), 'director exposes the pose actually on screen');
   // The user dragged the camera away and let go; the director picks up from there.
-  const manual = { ...held, yaw: held.yaw + 16, tilt: held.tilt + 5, zoom: held.zoom + 14, panX: held.panX + 30, panY: held.panY - 20, roll: held.roll + 3 };
+  // 默认俯视角度已是最高的 88°，拖动只能把俯角往小调，不能越过滑块上限。
+  const manual = { ...held, yaw: held.yaw + 16, tilt: held.tilt - 5, zoom: held.zoom + 14, panX: held.panX + 30, panY: held.panY - 20, roll: held.roll + 3 };
   director.adopt(manual, now);
   let last = director.view(now, clock, defaults, focus, false);
   assertCamera(last);

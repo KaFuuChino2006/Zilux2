@@ -1,7 +1,7 @@
 import type { CoverColors } from '../coverColors';
 
 export const storageKey = 'zilux2.sandglint.settings';
-const settingsVersion = 4;
+const settingsVersion = 5;
 export const palettes = [
   ['原彩', '#ff7511', '#1c40ff', '#ff2113', '#0eff8e', '#7513ff'],
   ['琥珀', '#ff9b35', '#ffd983', '#ff6740', '#fff3b0', '#ffb441'],
@@ -39,7 +39,7 @@ export const sliders = {
   hold: ['最短停留', 1550, 0, 3200, 50, ' ms'],
   dissolve: ['融化时长', 1600, 400, 3500, 50, ' ms'],
   fresh: ['融化亮度', 100, 0, 180, 5, '%'],
-  swirl: ['词尾涡流', 100, 0, 200, 5, '%'],
+  swirl: ['词尾涡流', 0, 0, 200, 5, '%'],
   size: ['字号', 94, 45, 155, 1, '%'],
   weight: ['字重', 700, 300, 900, 100, ''],
   tracking: ['字间距', 4, 0, 14, 1, '%'],
@@ -59,13 +59,13 @@ export const sliders = {
   sparkle: ['闪烁强度', 35, -150, 150, 5, '%'],
   bloom: ['辉光', 90, 0, 180, 5, '%'],
   grain: ['胶片颗粒', 55, 0, 150, 5, '%'],
-  yaw: ['水平旋转', 0, -180, 180, 1, '°'],
-  tilt: ['俯视角度', 36, 27, 88, 1, '°'],
+  yaw: ['水平旋转', -1, -180, 180, 1, '°'],
+  tilt: ['俯视角度', 88, 27, 88, 1, '°'],
   zoom: ['缩放', 100, 50, 260, 1, '%'],
   panX: ['横向平移', 0, -300, 300, 1, '%'],
   panY: ['纵向平移', 0, -300, 300, 1, '%'],
   sensitivity: ['操作灵敏度', 100, 20, 200, 5, '%'],
-  camFollow: ['跟随镜头', 80, 0, 150, 5, '%'],
+  camFollow: ['跟随镜头', 150, 0, 150, 5, '%'],
   camSwing: ['环绕摆动', 8, 0, 25, 0.5, '°'],
   camNod: ['俯仰呼吸', 4, 0, 18, 0.5, '°'],
   camRoll: ['镜头倾斜', 2.5, 0, 10, 0.5, '°'],
@@ -76,7 +76,7 @@ export const sliders = {
   camSoft: ['运镜柔和', 56, 10, 150, 2, '%'],
   camHandheld: ['手持呼吸', 50, 0, 150, 5, '%'],
   focus: ['对焦偏移', 0, -100, 100, 1, '%'],
-  aperture: ['景深虚化', 100, 0, 180, 5, '%'],
+  aperture: ['景深虚化', 80, 0, 180, 5, '%'],
 } as const;
 export type Settings = Record<keyof typeof sliders | keyof typeof choices, number>;
 const fields = { ...sliders, ...choices };
@@ -113,6 +113,15 @@ export function read() {
       if (data?.bevel === 0) s.bevel = defaults.bevel;
       if (data?.flakes === 100) s.flakes = defaults.flakes;
       if (data?.sparkle === 50) s.sparkle = defaults.sparkle;
+    }
+    // v4 的旧默认值迁到当前默认配方（零涡流、俯视 88°、跟随 150%、景深 80% 等）；
+    // 只替换仍是旧默认值的项，显式改过的其他数值保持不变。
+    if (version < 5) {
+      if (data?.swirl === 100) s.swirl = defaults.swirl;
+      if (data?.yaw === 0) s.yaw = defaults.yaw;
+      if (data?.tilt === 36) s.tilt = defaults.tilt;
+      if (data?.camFollow === 80) s.camFollow = defaults.camFollow;
+      if (data?.aperture === 100) s.aperture = defaults.aperture;
     }
   } catch {}
   return s;
