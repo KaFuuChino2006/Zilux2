@@ -2162,6 +2162,7 @@ internal sealed class AirPlayService : IDisposable
             Host = device.Host,
             Port = device.Port,
             RequiresPassword = device.RequiresPassword,
+            HardwareAddress = device.HardwareAddress,
         };
         var options = new RaopOptions
         {
@@ -2373,6 +2374,7 @@ internal sealed class AirPlayService : IDisposable
                 Host = device.Host,
                 Port = device.Port,
                 RequiresPassword = device.RequiresPassword,
+                HardwareAddress = device.HardwareAddress,
             };
             var options = new RaopOptions
             {

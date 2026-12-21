@@ -14,6 +14,9 @@ internal sealed class AirPlayDeviceInfo
 
     public required string Host { get; init; }
 
+    /// <summary>mDNS 公布的硬件地址（AP2 SETUP 的 deviceID）；未知时为空，由传输层回退。</summary>
+    public string? HardwareAddress { get; init; }
+
     /// <summary>RAOP/AirPlay RTSP port; 7000 for AirPlay, 5000 for classic RAOP devices.</summary>
     public int Port { get; init; } = 7000;
 

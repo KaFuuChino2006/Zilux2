@@ -1,0 +1,330 @@
+/* 设置 → 开发者选项 → API 响应检测
+   逐平台展示 /api/search 的只读诊断结果；颜色全部走语义令牌，兼容浅色/深色与玻璃墨色。 */
+
+.source-probe.field.is-stacked {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+  --probe-ok: color-mix(in srgb, #0d8a62 62%, var(--text-soft));
+  --probe-warn: color-mix(in srgb, #b7791f 64%, var(--text-soft));
+  --probe-bad: color-mix(in srgb, var(--danger) 60%, var(--text-soft));
+  --probe-idle: var(--muted);
+}
+
+.source-probe-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.source-probe-head .set-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 外层 .source-probe 也带 .is-stacked；它的 `.set-row.is-stacked .set-row-control`
+   规则会把任意后代按钮组拉成 100% 宽。这里标题行是并排布局，选择器需带同级
+   上下文才能在层叠中胜出，让按钮组保持自身宽度，否则左侧说明会被挤成竖排。 */
+.source-probe.field.is-stacked .source-probe-head > .set-row-control {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.source-probe-refresh {
+  flex: none;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.source-probe-refresh svg {
+  flex: none;
+}
+
+.source-probe-refresh svg.is-spinning {
+  animation: source-probe-spin 0.9s linear infinite;
+}
+
+@keyframes source-probe-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.source-probe-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgb(var(--overlay-rgb) / 0.03);
+}
+
+.source-probe-summary-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.source-probe-summary-title.is-ok {
+  color: var(--probe-ok);
+}
+
+.source-probe-summary-title.is-warn {
+  color: var(--probe-warn);
+}
+
+.source-probe-summary-title.is-bad {
+  color: var(--probe-bad);
+}
+
+.source-probe-summary-meta {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.source-probe-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.source-probe-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'mark main result'
+    '. message message';
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgb(var(--overlay-rgb) / 0.022);
+  transition:
+    background var(--motion-quick) var(--ease),
+    border-color var(--motion-quick) var(--ease);
+}
+
+.source-probe-row:hover {
+  background: rgb(var(--overlay-rgb) / 0.045);
+}
+
+.source-probe-row.is-timeout,
+.source-probe-row.is-error {
+  border-color: color-mix(in srgb, var(--probe-bad) 24%, var(--line));
+}
+
+.source-probe-mark {
+  grid-area: mark;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--source-accent, var(--accent));
+  color: var(--source-accent-ink, #ffffff);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.14),
+    0 2px 8px color-mix(in srgb, var(--source-accent, var(--accent)) 24%, transparent);
+  user-select: none;
+}
+
+.source-probe-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.source-probe-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-soft);
+}
+
+.source-probe-name-text {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-probe-id {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(var(--overlay-rgb) / 0.06);
+  color: var(--muted);
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.source-probe-api {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.source-probe-result {
+  grid-area: result;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  flex: none;
+}
+
+.source-probe-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill, 999px);
+  background: rgb(var(--overlay-rgb) / 0.055);
+  color: var(--probe-idle);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.source-probe-badge.is-ok {
+  color: var(--probe-ok);
+  border-color: color-mix(in srgb, var(--probe-ok) 28%, transparent);
+  background: color-mix(in srgb, var(--probe-ok) 12%, transparent);
+}
+
+.source-probe-badge.is-empty {
+  color: var(--probe-warn);
+  border-color: color-mix(in srgb, var(--probe-warn) 28%, transparent);
+  background: color-mix(in srgb, var(--probe-warn) 12%, transparent);
+}
+
+.source-probe-badge.is-timeout,
+.source-probe-badge.is-error {
+  color: var(--probe-bad);
+  border-color: color-mix(in srgb, var(--probe-bad) 28%, transparent);
+  background: color-mix(in srgb, var(--probe-bad) 12%, transparent);
+}
+
+.source-probe-latency {
+  min-width: 48px;
+  text-align: right;
+  color: var(--muted);
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.source-probe-message {
+  grid-area: message;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.source-probe-row.is-timeout .source-probe-message,
+.source-probe-row.is-error .source-probe-message {
+  color: color-mix(in srgb, var(--probe-bad) 72%, var(--muted));
+}
+
+.source-probe-empty {
+  padding: 14px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 11px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+@media (max-width: 520px) {
+  .source-probe-head {
+    align-items: center;
+  }
+
+  .source-probe-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    column-gap: 8px;
+    padding: 8px 9px;
+  }
+
+  .source-probe-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+
+  .source-probe-latency {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 400px) {
+  .source-probe-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+    grid-template-areas:
+      'mark main'
+      '. result'
+      '. message';
+  }
+
+  .source-probe-result {
+    justify-content: flex-start;
+  }
+
+  .source-probe-latency {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source-probe-refresh svg.is-spinning {
+    animation: none;
+  }
+
+  .source-probe-row {
+    transition: none;
+  }
+}

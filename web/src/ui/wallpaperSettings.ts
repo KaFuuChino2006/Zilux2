@@ -26,6 +26,7 @@ import {
   type WallpaperStorage,
 } from '../wallpaper/client';
 import { h, icon, toast } from './dom';
+import { createSwitch } from './switchControl';
 import { createSelectControl } from './selectControl';
 
 type OptionKey = keyof WallpaperOptions;
@@ -428,6 +429,7 @@ export class WallpaperSettingsPanel {
   /** 全局设置把每一组挂到自己那个 pane 里时用：groupId → 容器。 */
   private readonly groupSlots = new Map<string, HTMLElement>();
   private activeGroup = GROUPS[0].id;
+  private readonly lifetime = new AbortController();
 
   /**
    * @param embedded 嵌进全局设置时为 true：不再自带 .wp-settings 外壳与标题栏，
@@ -471,6 +473,7 @@ export class WallpaperSettingsPanel {
         if (!this.root.isConnected) return;
         void fetchOptions()
           .then((response) => {
+            if (this.lifetime.signal.aborted) return;
             this.options = response.options ?? null;
             const options = (response.options ?? {}) as unknown as Record<string, unknown>;
             for (const [key, apply] of this.updaters) {
@@ -479,11 +482,18 @@ export class WallpaperSettingsPanel {
           })
           .catch(() => {});
       }, 260);
-    });
+    }, { signal: this.lifetime.signal });
   }
 
   /** 外部入口改设置后，回填控件的防抖计时器。 */
   private optionsReloadTimer = 0;
+
+  dispose(): void {
+    this.lifetime.abort();
+    window.clearTimeout(this.optionsReloadTimer);
+    this.updaters.clear();
+    this.groupSlots.clear();
+  }
 
   /**
    * 把某一组挂进外部容器（全局设置里一个子分类 = 一个容器）。
@@ -553,8 +563,10 @@ export class WallpaperSettingsPanel {
   private async reload(): Promise<void> {
     try {
       const response = await fetchOptions();
+      if (this.lifetime.signal.aborted) return;
       this.applyOptions(response.options ?? null);
     } catch (error) {
+      if (this.lifetime.signal.aborted) return;
       toast(`设置读取失败：${error instanceof Error ? error.message : String(error)}`, 'error');
       this.options = null;
     }
@@ -607,35 +619,10 @@ export class WallpaperSettingsPanel {
     disabled: boolean,
     onChange: (next: boolean) => void,
   ): { root: HTMLDivElement; setValue: (next: boolean) => void } {
-    const root = h('div', { class: `pill-switch set-switch${value ? ' is-on' : ''}` }) as HTMLDivElement;
-    const thumb = h('div', { class: 'pill-switch-thumb' });
-    const off = h('button', {
-      class: `pill-switch-btn${value ? '' : ' is-on'}`,
-      type: 'button',
-      text: '关',
-    }) as HTMLButtonElement;
-    const on = h('button', {
-      class: `pill-switch-btn${value ? ' is-on' : ''}`,
-      type: 'button',
-      text: '开',
-    }) as HTMLButtonElement;
-    off.disabled = disabled;
-    on.disabled = disabled;
-    const paint = (next: boolean): void => {
-      root.classList.toggle('is-on', next);
-      off.classList.toggle('is-on', !next);
-      on.classList.toggle('is-on', next);
-    };
-    off.addEventListener('click', () => {
-      paint(false);
-      onChange(false);
-    });
-    on.addEventListener('click', () => {
-      paint(true);
-      onChange(true);
-    });
-    root.append(thumb, off, on);
-    return { root, setValue: paint };
+    // 统一开关内核（switchControl.ts）：结构与 .pill-switch 一致，滑块/aria/禁用交给共享实现。
+    const control = createSwitch({ value, disabled, onChange, className: 'set-switch' });
+    // 旧签名里的 setValue 只做程序化回显，不触发 onChange。
+    return { root: control.root, setValue: (next: boolean) => control.setValue(next, { silent: true }) };
   }
 
   private buildField(field: Field): HTMLElement {

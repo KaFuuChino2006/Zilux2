@@ -43,33 +43,10 @@ vec3 gradeCurve(vec3 color){
     return clamp(value*color+vec3(-.00198259751,.00569606752,.0057168624),0.,1.);
 }
 vec3 toSrgb(vec3 color){return mix(1.055*pow(color,vec3(1./2.4))-.055,color*12.92,lessThanEqual(color,vec3(.0031308)));}
-vec4 random4(vec2 coordinate){
-    float value=sin(dot(coordinate,vec2(12.9898,78.233)))*43758.5453;
-    return fract(value*vec4(1.,1.2154,1.3453,1.3647))*2.-1.;
-}
-float noise3(vec3 coordinate){
-    vec3 grid=floor(coordinate)/256.+.5/256.,local=fract(coordinate),u=vec3(quintic(local.x),quintic(local.y),quintic(local.z));
-    float total=0.;
-    for(int k=NO_UNROLL;k<8;k++){
-        vec3 corner=vec3(k>>2,(k>>1)&1,k&1),weight=mix(1.-u,u,corner);
-        vec3 gradient=random4(vec2(random4(grid.xy+corner.xy/256.).w,grid.z+corner.z/256.)).xyz*4.-1.;
-        total+=dot(gradient,local-corner)*weight.x*weight.y*weight.z;
-    }
-    return total;
-}
-vec2 rotateUv(vec2 coordinate,float angle){
-    float aspect=iResolution.x/iResolution.y,c=cos(angle),s=sin(angle);
-    coordinate.x*=aspect;
-    coordinate=vec2(c*coordinate.x-s*coordinate.y,s*coordinate.x+c*coordinate.y);
-    coordinate.x/=aspect;
-    return coordinate;
-}
-// film grain: still gradient noise under two pixels across, one rotated layer per channel, strongest in the mid tones
-vec3 grain(vec3 color,vec2 uv){
-    vec2 frequency=iResolution.xy/1.79019609,nativeUv=vec2(uv.x,1.-uv.y);
-    vec3 noise;
-    for(int c=NO_UNROLL;c<3;c++)noise[c]=noise3(vec3(rotateUv(nativeUv,c==0?1.425:(c==1?3.892:5.835))*frequency,float(c)));
-    noise=mix(vec3(noise.r),noise,.501960813999176);
+uniform highp sampler2D grainMap;
+vec3 grain(vec3 color){
+    if(filmGrain<=0.)return color;
+    vec3 noise=(texelFetch(grainMap,ivec2(gl_FragCoord.xy),0).rgb-.5)*5.;
     float luminance=dot(color,vec3(.3,.587,.114))*.556862771511078,reverse=clamp((luminance-.2)/-.2,0.,1.);
     reverse=reverse*reverse*(3.-2.*reverse);
     return color+noise*(1.-pow(reverse+luminance,4.))*.0372549027204514*filmGrain;
@@ -77,7 +54,7 @@ vec3 grain(vec3 color,vec2 uv){
 // the readable word layer: plain letters from our side of the surface that cast a soft shadow on the glitter, then dissolve into the fluid with a few glints as they go
 vec4 lettering(vec2 s,float t){
     vec4 layer=vec4(0.);
-    if(wordCount<=0)return layer;
+    if(wordCount<=0 || flyingMask==((1<<wordCount)-1))return layer;
     // The sheet point this fragment sees, converted back to layout coordinates
     // through the reference camera (so the letters live on the sheet in 3D mode).
     vec2 plane=glyph3D!=0?layoutPoint(sheetPoint(s)):s;
@@ -90,7 +67,7 @@ vec4 lettering(vec2 s,float t){
         // Glyph units per screen pixel, so anti-aliasing stays right under perspective.
         float pixel=max(length(dFdx(local)),length(dFdy(local)));
         if(local.x<-.58||local.x>words[i].w+.58||local.y<-.78||local.y>1.5)continue;
-        vec4 ink=paintInk(w,local,release,pixel,-100.,100.,0.);
+        vec4 ink=paintInk(w,local,release,pixel,-100.,100.,vec3(1.,0.,0.));
         layer=layer*(1.-ink.a)+ink;
     }
     return layer;
@@ -98,14 +75,15 @@ vec4 lettering(vec2 s,float t){
 void mainImage(out vec4 fragColor,in vec2 fragCoord){
     vec2 uv=fragCoord/iResolution.xy;
     vec4 view=viewOf(iChannel2,iResolution.xy);
-    vec3 hdr=chromatic(uv,view).rgb+bloomAmount*bloom(uv,view);
+    vec3 hdr=chromatic(uv,view).rgb;
+    if(bloomAmount>0.)hdr+=bloomAmount*bloom(uv,view);
     if(sceneTint>0.){
         float v=clamp(dot(hdr,vec3(.21,.72,.07)),0.,1.);
         vec3 tint=mix(WORD_COLORS[0],WORD_COLORS[1],smoothstep(.0,.3,v));
         tint=mix(tint,WORD_COLORS[2],smoothstep(.3,.95,v));
         hdr=mix(hdr,(.16+tint)*max(hdr.r,max(hdr.g,hdr.b)),sceneTint);
     }
-    vec3 color=toSrgb(gradeCurve(grain(aces(hdr*brightness),uv)));
+    vec3 color=toSrgb(gradeCurve(grain(aces(hdr*brightness))));
     vec4 words=lettering(screenPos(fragCoord,iResolution.xy),iTime);
     fragColor=vec4(color*(1.-words.a)+words.rgb,1.);
 }

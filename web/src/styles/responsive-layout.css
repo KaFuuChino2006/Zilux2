@@ -488,7 +488,7 @@
   pointer-events: none;
 }
 
-.app:not(.is-mg-mode).is-home-layer > .topbar:not(.is-peek) {
+.app:not(.is-mg-mode,.is-search-open).is-home-layer > .topbar:not(.is-peek) {
   z-index: 30;
 }
 .app:not(.is-mg-mode,.is-search-open).is-home-layer.is-home-search-away > .topbar .topbar-center {
@@ -558,6 +558,9 @@
 }
 /* pinned 是首页常驻（`.rail.nav-dock.is-pinned` 用 !important 强留），这里要盖过它，
    所以把选择器写到同等以上强度——搜索一开，常驻也得让位。 */
+/* 顶栏搜索速览打开（is-search-open）时只让导航条淡出让位：
+ * 导航条 z-index 高于顶栏，若留在场上会反过来盖住搜索历史浮层；
+ * 主内容保持可见（主内容的让位只属于全屏搜索层 is-search-layer-open）。 */
 .app.is-search-open > .rail.nav-dock,
 .app.is-search-open > .rail.nav-dock.is-pinned {
   opacity: 0 !important;

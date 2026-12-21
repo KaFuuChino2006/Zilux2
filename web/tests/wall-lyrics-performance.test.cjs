@@ -136,3 +136,95 @@ test('融合收藏按来源续页，失败重试不跳过曲目', async () => {
   assert.equal(app.wall.tracks.length,2);
   assert.equal(app.wallPager.entries.length,0);
 });
+
+test('分类搜索提交：空关键词只提示，非空去空白后记录历史并打开歌曲分类页', async () => {
+  const events = [];
+  const app = harness('app.ts', 'App', ['commitSearch'], {
+    window: { clearTimeout() { events.push('clear-timer'); } },
+    recordSearch(keyword) { events.push(`record:${keyword}`); },
+    openSearchOverlay(keyword, tab) { events.push(`open:${keyword}:${tab}`); },
+    toast(message) { events.push(`toast:${message}`); },
+  });
+  Object.assign(app, {
+    searchInput: { value: '  林一  ' }, searchSeq: 0, searchTimer: 1,
+    closeSearchDock() { events.push('dock'); },
+  });
+  await app.commitSearch();
+  assert.deepEqual(events, ['clear-timer', 'record:林一', 'dock', 'open:林一:songs']);
+  assert.equal(app.searchSeq, 1);
+  events.length = 0;
+  app.searchInput.value = '   ';
+  await app.commitSearch();
+  assert.equal(events.length, 1);
+  assert.match(events[0], /^toast:.+/);
+});
+
+test('搜索浮层打开时 Esc 和返回先交给搜索历史，不越过它关闭下层', () => {
+  for (const key of ['escapeTopLayer', 'navigateBack']) {
+    let handled = false;
+    const events = [];
+    const app = harness('app.ts', 'App', ['escapeTopLayer', 'navigateBack'], {
+      isDownloadPanelOpen: () => false,
+      backFromArtist() { events.push('detail'); return true; },
+      searchController: {
+        navigateBack() {
+          events.push('search-page');
+          if (handled) return false;
+          handled = true;
+          return true;
+        },
+      },
+    });
+    app.closeSearchDock = () => { app.searchDockOpen = false; events.push('search-dock'); };
+    app.closeLyrics = () => { app.lyrics = null; events.push('lyrics'); };
+    app.searchDockOpen = true;
+    app.lyrics = {};
+    app[key]();
+    assert.deepEqual(events, ['search-page'], `${key} 应先让搜索历史消费返回`);
+    assert.equal(app.searchDockOpen, true);
+    assert.ok(app.lyrics);
+  }
+});
+
+test('Esc 按搜索速览、歌词、详情的顺序逐层退出', () => {
+  const events = [];
+  const app = harness('app.ts', 'App', ['escapeTopLayer'], {
+    isDownloadPanelOpen: () => false,
+    backFromArtist() { events.push('detail'); return true; },
+    searchController: { navigateBack: () => false },
+  });
+  app.closeSearchDock = () => { app.searchDockOpen = false; events.push('search'); };
+  app.closeLyrics = () => { app.lyrics = null; events.push('lyrics'); };
+  app.searchDockOpen = true;
+  app.lyrics = {};
+  app.escapeTopLayer();
+  app.escapeTopLayer();
+  app.escapeTopLayer();
+  assert.deepEqual(events, ['search', 'lyrics', 'detail']);
+});
+
+test('鼠标返回：速览浮层优先关闭，之后按页面历史逐层回退歌词与详情', () => {
+  const events = [];
+  const app = harness('app.ts', 'App', ['navigateBack'], {
+    isArtistPageOpen: () => false,
+    isDownloadPanelOpen: () => false,
+    searchController: { navigateBack: () => false },
+  });
+  app.stage = { querySelector: () => null };
+  app.loginOverlay = null;
+  app.sheet = null;
+  app.settingsSheetRoot = null;
+  app.closeSearchDock = () => { app.searchDockOpen = false; events.push('search'); };
+  app.captureNavSnapshot = () => ({ tag: 'current' });
+  app.navSignature = (snapshot) => snapshot.tag;
+  // 历史栈顶是「打开歌词前」的快照：应用它等于退出歌词；再下一条是「打开详情前」，等于退出详情。
+  app.applyNavSnapshot = (snapshot) => { events.push(snapshot.closes); };
+  app.navForwardStack = [];
+  app.navBackStack = [{ tag: 'before-detail', closes: 'detail' }, { tag: 'before-lyrics', closes: 'lyrics' }];
+  app.searchDockOpen = true;
+  app.navigateBack();
+  app.navigateBack();
+  app.navigateBack();
+  assert.deepEqual(events, ['search', 'lyrics', 'detail']);
+  assert.equal(app.navBackStack.length, 0);
+});

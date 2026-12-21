@@ -48,7 +48,9 @@ async function copyText(text: string, ok: string): Promise<void> {
 }
 
 /**
- * “设置 → OBS录制/直播设置”。界面统一使用设置页的 set-row / seg / 胶囊控件；
+ * “设置 → OBS录制/直播设置”。只沿用设置页的原生设置行（.field.set-row /
+ * .set-row-* / .seg / .pill-switch / .set-note），不另做宣传卡片：
+ * 输出状态是总开关行里的 .set-value 文本，其余每一项都是一行标准设置。
  * 输出内容由真实的歌词舞台负责，这里只管理开关、传输、背景与效果选择。
  */
 export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispose: () => void } {
@@ -59,13 +61,6 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
   const requestInfo = (): void => {
     if (hostAvailable()) postMessage({ v: 1, type: 'liveLyricsInfo' });
   };
-
-  const sectionHead = (title: string, hint = ''): HTMLElement => h(
-    'div',
-    { class: 'obs-live-section-head' },
-    h('h3', { class: 'section-title', text: title }),
-    hint ? h('p', { text: hint }) : null,
-  );
 
   const segButton = (label: string, active: boolean, onClick: () => void, title = ''): HTMLButtonElement => {
     const button = h('button', {
@@ -83,17 +78,14 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
     const live = getSettings().liveLyrics;
     const available = hostAvailable();
     const running = live.enabled && available && !info.error && info.enabled === true && Boolean(info.url);
-    const badgeText = !live.enabled ? '已关闭' : !available ? '仅限桌面程序' : running ? '正在输出' : '正在准备';
-    const badge = h('span', { class: `obs-live-badge${running ? ' is-running' : ''}` },
-      h('i', { 'aria-hidden': 'true' }), h('span', { text: badgeText }));
-
-    const hero = h('div', { class: 'obs-live-hero' },
-      h('div', { class: 'obs-live-hero-copy' },
-        h('strong', { text: '把真实的歌词画面交给直播' }),
-        h('p', { text: '直接输出主界面正在使用的歌词效果、动画、字体与配色，不带导航栏、播放条和软件外壳。' }),
-      ),
-      badge,
-    );
+    // 状态用原生 .set-value 文本贴在总开关左侧：运行中跟随强调色，其余保持次要文字。
+    const statusText = !live.enabled ? '已关闭' : !available ? '仅限桌面程序' : running ? '正在输出' : '正在准备';
+    const status = h('span', {
+      class: `set-value obs-live-status${running ? ' is-running' : !live.enabled || !available ? ' is-muted' : ''}`,
+      role: 'status',
+      'aria-live': 'polite',
+      text: statusText,
+    });
 
     const setEnabled = (enabled: boolean): void => {
       if (getSettings().liveLyrics.enabled === enabled) return;
@@ -121,20 +113,22 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
       role: 'group',
       'aria-label': '直播歌词输出开关',
     }, h('div', { class: 'pill-switch-thumb' }), offButton, onButton);
-    const outputSection = h('section', { class: 'section' },
-      sectionHead('直播歌词输出', '总开关。可以只开着主界面正常听歌，也可在 OBS、直播姬或其他采集工具里单独显示歌词画面。'),
-      h('div', { class: 'field set-row' },
-        h('div', { class: 'set-row-main' },
-          h('span', { class: 'set-row-label', text: '启用输出' }),
-          h('span', { class: 'set-row-hint', text: live.enabled ? '已开启；在 OBS 中添加浏览器源并粘贴下方地址即可。' : '默认关闭；开启后立即启动本机浏览器源。' }),
-        ),
-        h('div', { class: 'set-row-control' }, enableSwitch),
+    const masterHint = live.enabled
+      ? '已开启；在 OBS 中添加浏览器源并粘贴下方地址即可。可以只开着主界面正常听歌，也可在 OBS、直播姬或其他采集工具里单独显示歌词画面。'
+      : '默认关闭；开启后立即启动本机浏览器源。可以只开着主界面正常听歌，也可在 OBS、直播姬或其他采集工具里单独显示歌词画面。';
+    const masterRow = h('div', { class: 'field set-row' },
+      h('div', { class: 'set-row-main' },
+        h('div', { class: 'field-label set-row-label', text: '启用输出' }),
+        h('div', { class: 'field-hint set-row-hint', text: masterHint }),
       ),
+      h('div', { class: 'set-row-control' }, status, enableSwitch),
     );
 
     const sourceHint = '本地浏览器源：在 OBS 添加「浏览器源」，粘贴下方地址，画面会跟随来源尺寸自动铺满。地址只在本机可访问，主程序退出后停止响应。';
-    const sourceSection = h('section', { class: 'section' },
-      sectionHead('浏览器源', sourceHint),
+    const sourceField = h('div', { class: 'field set-row is-stacked obs-live-source' },
+      h('div', { class: 'set-row-main' },
+        h('div', { class: 'field-label set-row-label', text: '浏览器源' }),
+      ),
     );
 
     {
@@ -163,11 +157,15 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
           : available
             ? '开启后宿主会在本机回环地址启动只读歌词画面，默认端口 48620；不开放局域网访问，也不提供远程控制。'
             : '当前是浏览器预览，可先保存输出偏好；固定地址由桌面程序生成。';
-      sourceSection.append(
-        h('div', { class: 'obs-live-url-row' }, input, copy),
+      const sourceHintBlock = h('div', { class: 'field-hint set-row-hint obs-live-source-hint' },
+        h('p', { text: sourceHint }),
         h('p', { class: `obs-live-source-note${sourceError ? ' is-error' : ''}`, role: sourceError ? 'alert' : 'status', text: sourceNote }),
       );
-      if (url && !sourceError) sourceSection.append(h('p', { class: 'obs-live-url-ok' }, h('i', { 'aria-hidden': 'true' }), h('span', { text: '固定地址已就绪，重启 Zilux2 后仍可继续使用。' })));
+      sourceField.append(
+        h('div', { class: 'set-row-control' }, h('div', { class: 'obs-live-url-row' }, input, copy)),
+        sourceHintBlock,
+      );
+      if (url && !sourceError) sourceHintBlock.append(h('p', { class: 'obs-live-url-ok' }, h('i', { 'aria-hidden': 'true' }), h('span', { text: '固定地址已就绪，重启 Zilux2 后仍可继续使用。' })));
     }
 
     // 背景：透明 / 纯色 / 绿幕。
@@ -176,13 +174,7 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
       segButton('纯色', live.background === 'solid', () => { patchSettings({ liveLyrics: { background: 'solid' } }); requestInfo(); }),
       segButton('绿幕 #00FF00', live.background === 'green', () => { patchSettings({ liveLyrics: { background: 'green' } }); requestInfo(); }),
     );
-    const backgroundField = h('div', { class: 'field set-row is-stacked' },
-      h('div', { class: 'set-row-main' },
-        h('span', { class: 'set-row-label', text: '背景' }),
-        h('span', { class: 'set-row-hint', text: '透明输出只含歌词舞台与光效；支持色度键的采集工具也可用绿幕，纯色可避免与歌词配色冲突。' }),
-      ),
-      h('div', { class: 'set-row-control' }, bgSeg),
-    );
+    const bgControl = h('div', { class: 'obs-live-bg-control' }, bgSeg);
     if (live.background === 'solid') {
       const color = h('input', {
         class: 'obs-live-color-input',
@@ -191,14 +183,16 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
         'aria-label': '直播歌词纯色背景颜色',
       }) as HTMLInputElement;
       color.addEventListener('change', () => { patchSettings({ liveLyrics: { solidColor: color.value } }); requestInfo(); });
-      backgroundField.append(h('div', { class: 'obs-live-color-row' },
+      bgControl.append(h('div', { class: 'obs-live-color-row' },
         h('span', { text: '选择纯色背景' }), color, h('code', { text: live.solidColor.toUpperCase() }),
       ));
     }
-
-    const backgroundSection = h('section', { class: 'section' },
-      sectionHead('背景', '透明、纯色、绿幕三选一；画面会随 OBS 浏览器源尺寸自动铺满。'),
-      backgroundField,
+    const backgroundField = h('div', { class: 'field set-row is-stacked obs-live-background-row' },
+      h('div', { class: 'set-row-main' },
+        h('div', { class: 'field-label set-row-label', text: '背景' }),
+      ),
+      h('div', { class: 'set-row-control' }, bgControl),
+      h('div', { class: 'field-hint set-row-hint', text: '透明、纯色、绿幕三选一；画面会随 OBS 浏览器源尺寸自动铺满。透明输出只含歌词舞台与光效；支持色度键的采集工具也可用绿幕，纯色可避免与歌词配色冲突。' }),
     );
 
     // 效果：直接读写主程序的播放效果与默认文字动画，不维护第二套样式。
@@ -216,17 +210,15 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
       button.addEventListener('click', () => { setLyricsLumiereMode(item.id); paint(); });
       effectGrid.append(button);
     }
-    const effectSection = h('section', { class: 'section' },
-      sectionHead('歌词效果', '与主界面「快捷设置 → 歌词 → 播放效果」是同一项设置；切换后主窗口与直播输出同步更新。'),
-      h('div', { class: 'field set-row is-stacked' },
-        h('div', { class: 'set-row-main' },
-          h('span', { class: 'set-row-label', text: `播放效果 · ${activeInfo.label}` }),
-          h('span', { class: 'set-row-hint', text: `${activeInfo.hint} 更细的配色、字体、镜头和动画参数，可到主界面快捷设置里对应的「效果设置」调整。` }),
-        ),
-        h('div', { class: 'set-row-control' }, effectGrid),
+    const effectField = h('div', { class: 'field set-row is-stacked obs-live-effect-row' },
+      h('div', { class: 'set-row-main' },
+        h('div', { class: 'field-label set-row-label', text: `播放效果 · ${activeInfo.label}` }),
       ),
+      h('div', { class: 'set-row-control' }, effectGrid),
+      h('div', { class: 'field-hint set-row-hint', text: `${/[。！？.!?]$/.test(activeInfo.hint) ? activeInfo.hint : `${activeInfo.hint}。`}与主界面「快捷设置 → 歌词 → 播放效果」是同一项设置；切换后主窗口与直播输出同步更新。更细的配色、字体、镜头和动画参数，可到主界面快捷设置里对应的「效果设置」调整。` }),
     );
 
+    let animationField: HTMLElement | null = null;
     if (currentMode === 'off') {
       // 只有“默认”播放效果使用文字动画；开启了画布/像素等效果时，由各自效果接管排字。
       const styleGrid = h('div', { class: 'obs-live-effect-grid obs-live-style-grid', role: 'group', 'aria-label': '默认歌词页文字动画' });
@@ -241,29 +233,37 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
         button.addEventListener('click', () => { setLyricStyle(item.id as LyricStyle); paint(); });
         styleGrid.append(button);
       }
-      effectSection.append(h('div', { class: 'field set-row is-stacked obs-live-animation' },
+      animationField = h('div', { class: 'field set-row is-stacked obs-live-animation' },
         h('div', { class: 'set-row-main' },
-          h('span', { class: 'set-row-label', text: '默认歌词页 · 文字动画' }),
-          h('span', { class: 'set-row-hint', text: '播放效果为「默认」时生效；选了其他播放效果后，由对应效果负责字形与动画。' }),
+          h('div', { class: 'field-label set-row-label', text: '默认歌词页 · 文字动画' }),
         ),
         h('div', { class: 'set-row-control' }, styleGrid),
-      ));
+        h('div', { class: 'field-hint set-row-hint', text: '播放效果为「默认」时生效；选了其他播放效果后，由对应效果负责字形与动画。' }),
+      );
     }
 
-    const help = h('section', { class: 'obs-live-help' },
-      h('h3', { text: '怎么接到 OBS？' }),
+    // 接入说明沿用设置页通用的 .set-note 提示块，不再自拟大圆角卡片。
+    const help = h('section', { class: 'set-note obs-live-help' },
+      h('h3', { class: 'obs-live-help-title', text: '怎么接到 OBS？' }),
       h('ol', null,
         h('li', null, h('b', { text: '开启并复制地址。' }), '打开上方开关，复制生成的本机固定地址。'),
         h('li', null, h('b', { text: '在 OBS 添加浏览器源：' }), '在 OBS 添加「浏览器源」并粘贴地址；画面会自动跟随来源宽高铺满。'),
         h('li', null, h('b', { text: '按需选背景：' }), '采集工具保留透明度时用「透明」；只支持色度键时用「绿幕 #00FF00」并加色度键；也可用纯色。'),
       ),
+      h('p', { text: '直接输出主界面正在使用的歌词效果、动画、字体与配色，不带导航栏、播放条和软件外壳。' }),
       h('p', { text: '输出只反映主播放器正在播放的歌词和当前外观；暂停时停在当前句，切歌、切换播放效果、颜色或动画会实时跟上。音频、音量与主界面显示不受影响。' }),
     );
 
-    root.replaceChildren(hero, outputSection, sourceSection, backgroundSection, effectSection, help);
+    // app.ts 会把本页的 settings-pane-note 放到根节点最前面；重绘时原样保留它，避免一改开关说明就消失。
+    const paneNote = root.querySelector<HTMLElement>(':scope > .settings-pane-note');
+    root.replaceChildren(...(paneNote ? [paneNote] : []), masterRow, sourceField, backgroundField, effectField);
+    if (animationField) root.append(animationField);
+    root.append(help);
   };
 
-  disposers.push(onSettingsChange(() => paint()));
+  disposers.push(onSettingsChange((next, { previous }) => {
+    if (next.liveLyrics !== previous.liveLyrics) paint();
+  }));
   disposers.push(onLyricStyle(() => paint()));
   disposers.push((() => {
     const listener = (): void => paint();

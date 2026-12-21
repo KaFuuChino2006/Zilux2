@@ -41,10 +41,12 @@ export function effectPreview(demo: LumiereSongInput, positiveOffset: 'delay' | 
   function choose(next: LumiereSongInput) {
     song = next;
     // Match each stage's interpretation of a positive lyric offset.
-    const shift = positiveOffset === 'advance' ? -song.lyricOffsetMs : song.lyricOffsetMs;
+    const rawOffset = Number.isFinite(song.lyricOffsetMs) ? song.lyricOffsetMs : 0;
+    const shift = positiveOffset === 'advance' ? -rawOffset : rawOffset;
     start = song === demo ? 0 : Math.max(0, (song.lines[0]?.timeMs ?? 0) + shift - 500);
     const final = song.lines.at(-1);
-    end = Math.max(start + 1000, song.durationMs || (final?.timeMs ?? 0) + (final?.durationMs || 3200) + shift);
+    const rawEnd = song.durationMs || (final?.timeMs ?? 0) + (final?.durationMs || 3200) + shift;
+    end = Math.max(start + 1000, Number.isFinite(rawEnd) ? rawEnd : start + 4000);
     const state = playerState();
     position = next === current && state.positionMs >= start && state.positionMs < end - 500 ? state.positionMs : start;
     last = 0;

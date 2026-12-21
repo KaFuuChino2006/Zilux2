@@ -24,6 +24,7 @@ internal static class CacheService
     {
         ("stems", "人声分离", new[] { "stems" }, true, null),
         ("analysis", "曲目分析", new[] { "analysis" }, true, null),
+        ("lyric-align", "逐词对齐", new[] { "lyric-align" }, true, null),
         ("transcode", "转码临时文件", new[] { "alac-cache", "dsf-cache" }, true, null),
         ("mvmp3", "MV 缓存", new[] { "mvmp3-cache" }, true, null),
         ("logs", "运行日志", new[] { "logs" }, true, "只保留最近一次启动后的日志"),

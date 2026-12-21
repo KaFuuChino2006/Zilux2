@@ -277,6 +277,12 @@
   color: #f0c37a;
 }
 
+.stems-models-hint {
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
 .stems-models-actions {
   display: flex;
   align-items: center;

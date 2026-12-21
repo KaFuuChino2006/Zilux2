@@ -16,6 +16,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Zilux2.Analysis;
 using Zilux2.Local;
+using Zilux2.Lyrics;
 using Zilux2.Online.Account;
 using Zilux2.Online.Discover;
 using Zilux2.Online.Library;
@@ -86,6 +87,7 @@ internal sealed partial class LocalMusicServer : IDisposable
     private readonly DownloadService? _download;
     private readonly TrackAnalysisService? _analysis;
     private readonly StemSeparationService? _stems;
+    private readonly LyricAlignService? _lyricAlign;
     private readonly byte[] _tokenBytes;
     private readonly string _token;
     private readonly CancellationTokenSource _shutdown = new();
@@ -103,7 +105,8 @@ internal sealed partial class LocalMusicServer : IDisposable
         LibraryService? library = null,
         DownloadService? download = null,
         TrackAnalysisService? analysis = null,
-        StemSeparationService? stems = null)
+        StemSeparationService? stems = null,
+        LyricAlignService? lyricAlign = null)
     {
         _providers = providers;
         _sources = sources;
@@ -114,6 +117,7 @@ internal sealed partial class LocalMusicServer : IDisposable
         _download = download;
         _analysis = analysis;
         _stems = stems;
+        _lyricAlign = lyricAlign;
         // 发现页服务只读上游；封面回环地址在请求时生成（Start() 之后 Port 才有值）。
         _discover = new DiscoverService(accounts, BuildCoverUrl);
     }
@@ -304,6 +308,7 @@ internal sealed partial class LocalMusicServer : IDisposable
             {
                 "/api/health" => isGet ? WriteHealth(context) : MethodNotAllowed(context),
                 "/api/sources" => isGet ? WriteSources(context) : MethodNotAllowed(context),
+                "/api/sources/probe" => isGet ? await HandleSourceProbeAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/search" => isGet ? await HandleSearchAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/lyric" => isGet ? await HandleLyricAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/stream" => isGet ? await HandleStreamAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
@@ -336,6 +341,11 @@ internal sealed partial class LocalMusicServer : IDisposable
                 // 离线节拍分析（契约 docs/zilux2-beat-analysis-contract.md；本地 rel / 在线 id 共用）。
                 "/api/analysis" => isGet ? await HandleAnalysisAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
                 "/api/analysis/features" => isGet ? HandleAnalysisFeatures(context) : MethodNotAllowed(context),
+                // 自动逐词歌词（tools/lyric-align 自研模型）：POST 提交歌词行，宿主本地听歌对齐。
+                "/api/lyric-align" => isPost ? await HandleLyricAlignAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
+                "/api/lyric-align/status" => isGet ? HandleLyricAlignStatus(context) : MethodNotAllowed(context),
+                "/api/lyric-align/verify" => isPost ? HandleLyricAlignVerify(context) : MethodNotAllowed(context),
+                "/api/lyric-align/reveal" => isPost ? HandleLyricAlignReveal(context) : MethodNotAllowed(context),
                 // 离线人声分离（契约 docs/zilux2-stems-contract.md）：算窗口 / 取窗口 WAV。
                 // stems=2/4 走旧缓存布局，stems=6 走 htdemucs_6s 的 six\ 缓存。
                 "/api/stems" => isGet ? await HandleStemsAsync(context).ConfigureAwait(false) : MethodNotAllowed(context),
@@ -1158,6 +1168,138 @@ internal sealed partial class LocalMusicServer : IDisposable
         {
             OnlineHttp.Error("api analysis failed", exception);
             return WriteAnalysisError(context, 500, "internal-error", "节拍分析失败：" + OnlineHttp.Describe(exception));
+        }
+    }
+
+    /// <summary>GET /api/lyric-align/status：模型资产与对齐器版本状态。</summary>
+    private int HandleLyricAlignStatus(HttpListenerContext context)
+    {
+        var service = _lyricAlign;
+        if (service is null)
+        {
+            return WriteError(context, 503, "internal-error", "逐词对齐服务不可用");
+        }
+
+        var status = service.Status();
+        WriteJson(context, 200, JsonSerializer.Serialize(status, LyricAlignJsonContext.Default.LyricAlignStatusResponse));
+        return 200;
+    }
+
+    /// <summary>POST /api/lyric-align/verify：重新读取并校验磁盘上的模型资产（设置 → 模型里的「校验」）。</summary>
+    private int HandleLyricAlignVerify(HttpListenerContext context)
+    {
+        var service = _lyricAlign;
+        if (service is null)
+        {
+            return WriteError(context, 503, "internal-error", "逐词对齐服务不可用");
+        }
+
+        var status = service.Reload();
+        WriteJson(context, 200, JsonSerializer.Serialize(status, LyricAlignJsonContext.Default.LyricAlignStatusResponse));
+        return 200;
+    }
+
+    /// <summary>POST /api/lyric-align/reveal：在资源管理器里打开逐词对齐模型所在目录。</summary>
+    private int HandleLyricAlignReveal(HttpListenerContext context)
+    {
+        var directory = _lyricAlign?.Status().Directory;
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            return WriteError(context, 404, "model-missing", "未找到逐词对齐模型目录");
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{directory}\"",
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[lyricAlign] reveal failed dir={directory}: {exception.Message}");
+            return WriteError(context, 500, "reveal-failed", exception.Message);
+        }
+
+        WriteJson(context, 200, "{\"ok\":true}");
+        return 200;
+    }
+
+    /// <summary>
+    /// POST /api/lyric-align：{source,id?,rel?,quality?,force?,lines:[{timeMs,text}]}。
+    /// 同步返回每个歌词行的逐词时间（可信行带 words，其余保持整行）。
+    /// </summary>
+    private async Task<int> HandleLyricAlignAsync(HttpListenerContext context)
+    {
+        var service = _lyricAlign;
+        if (service is null)
+        {
+            return WriteError(context, 503, "internal-error", "逐词对齐服务不可用");
+        }
+
+        var body = await ReadBodyAsync(context.Request, 512 * 1024).ConfigureAwait(false);
+        if (body is null)
+        {
+            return WriteError(context, 400, "bad-request", "缺少请求内容");
+        }
+
+        LyricAlignRequest? request;
+        try
+        {
+            request = JsonSerializer.Deserialize(body, LyricAlignJsonContext.Default.LyricAlignRequest);
+        }
+        catch (JsonException)
+        {
+            return WriteError(context, 400, "bad-request", "请求内容不是合法 JSON");
+        }
+
+        if (request is null)
+        {
+            return WriteError(context, 400, "bad-request", "请求内容为空");
+        }
+
+        var source = (request.Source ?? string.Empty).Trim().ToLowerInvariant();
+        if (source.Length > 0 && !string.Equals(source, "local", StringComparison.Ordinal) && GetProvider(source) is null)
+        {
+            return WriteError(context, 404, "not-found", "暂不支持该音乐平台");
+        }
+
+        try
+        {
+            var outcome = await service.AlignAsync(request, _shutdown.Token).ConfigureAwait(false);
+            if (outcome.Ok && outcome.Response is not null)
+            {
+                WriteJson(
+                    context,
+                    200,
+                    JsonSerializer.Serialize(outcome.Response, LyricAlignJsonContext.Default.LyricAlignResponse));
+                return 200;
+            }
+
+            var status = outcome.Code switch
+            {
+                "bad-request" => 400,
+                "not-found" => 404,
+                "not-playable" => 403,
+                "too-long" => 422,
+                "too-short" => 422,
+                "decode-failed" => 422,
+                "model-missing" => 503,
+                "timeout" => 504,
+                _ => 500,
+            };
+            return WriteError(context, status, outcome.Code, outcome.Message);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            return WriteError(context, 503, "shutting-down", "宿主正在关闭");
+        }
+        catch (Exception exception)
+        {
+            OnlineHttp.Error("api lyric-align failed", exception);
+            return WriteError(context, 500, "internal-error", "逐词对齐失败：" + OnlineHttp.Describe(exception));
         }
     }
 
@@ -5246,4 +5388,3 @@ internal sealed partial class LocalMusicServer : IDisposable
         public DateTimeOffset LastAccessUtc { get; set; }
     }
 }
-

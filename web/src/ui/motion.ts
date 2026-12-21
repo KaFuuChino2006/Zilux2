@@ -36,15 +36,29 @@ export const MOTION: MotionTokens = {
   blur: 6,
 };
 
-const KEYFRAMES_IN = (riseIn: number, blur: number): Keyframe[] => [
-  { opacity: 0, transform: `translate3d(0, ${riseIn}px, 0)`, filter: `blur(${blur}px)` },
-  { opacity: 1, transform: 'translate3d(0, 0, 0)', filter: 'blur(0px)' },
-];
+// blur <= 0：完全不带 filter 关键帧（只淡入 + 位移，交给合成线程）。大面板 / 整层视图逐帧重算
+// blur 会让主线程与 GPU 每帧整块重绘（实测一帧 80–240ms），所以大表面显式传 blur: 0。
+const KEYFRAMES_IN = (riseIn: number, blur: number): Keyframe[] =>
+  blur > 0
+    ? [
+        { opacity: 0, transform: `translate3d(0, ${riseIn}px, 0)`, filter: `blur(${blur}px)` },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)', filter: 'blur(0px)' },
+      ]
+    : [
+        { opacity: 0, transform: `translate3d(0, ${riseIn}px, 0)` },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      ];
 
-const KEYFRAMES_OUT = (riseOut: number, blur: number): Keyframe[] => [
-  { opacity: 1, transform: 'translate3d(0, 0, 0)', filter: 'blur(0px)' },
-  { opacity: 0, transform: `translate3d(0, ${-riseOut}px, 0)`, filter: `blur(${blur}px)` },
-];
+const KEYFRAMES_OUT = (riseOut: number, blur: number): Keyframe[] =>
+  blur > 0
+    ? [
+        { opacity: 1, transform: 'translate3d(0, 0, 0)', filter: 'blur(0px)' },
+        { opacity: 0, transform: `translate3d(0, ${-riseOut}px, 0)`, filter: `blur(${blur}px)` },
+      ]
+    : [
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        { opacity: 0, transform: `translate3d(0, ${-riseOut}px, 0)` },
+      ];
 
 /**
  * 落定：动画跑完那一帧不把元素立刻降回「裸元素」，但也不能一直留在合成层里。
@@ -130,6 +144,8 @@ export interface MotionOptions {
   delay?: number;
   /** 结束后是否把内联样式清掉（默认清，回到 CSS 说了算）。 */
   clear?: boolean;
+  /** 起手 / 收尾模糊半径（px），默认 MOTION.blur；传 0 则不动 filter（大面板 / 整层视图用，避免逐帧重绘）。 */
+  blur?: number;
 }
 
 /**
@@ -142,10 +158,11 @@ export function enter(el: Element, options: MotionOptions = {}): Promise<void> {
   const rise = options.rise ?? MOTION.riseIn;
   const ease = options.ease ?? MOTION.ease;
   const clear = options.clear ?? true;
+  const blur = options.blur ?? MOTION.blur;
   cancelOne(el);
   const elWithAnim = el as Element & { animate?: Element['animate'] };
   if (typeof elWithAnim.animate !== 'function') return Promise.resolve();
-  const animation = elWithAnim.animate(KEYFRAMES_IN(rise, MOTION.blur), {
+  const animation = elWithAnim.animate(KEYFRAMES_IN(rise, blur), {
     duration,
     delay,
     easing: ease,
@@ -176,10 +193,11 @@ export function leave(el: Element, options: MotionOptions = {}): Promise<void> {
   const rise = options.rise ?? MOTION.riseOut;
   const ease = options.ease ?? MOTION.ease;
   const clear = options.clear ?? true;
+  const blur = options.blur ?? MOTION.blur;
   cancelOne(el);
   const elWithAnim = el as Element & { animate?: Element['animate'] };
   if (typeof elWithAnim.animate !== 'function') return Promise.resolve();
-  const animation = elWithAnim.animate(KEYFRAMES_OUT(rise, MOTION.blur), {
+  const animation = elWithAnim.animate(KEYFRAMES_OUT(rise, blur), {
     duration,
     easing: ease,
     fill: 'both',
@@ -206,10 +224,15 @@ export function cancel(el: Element): void {
   cancelOne(el);
 }
 
-export const prefersReducedMotion = (): boolean =>
-  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    : false;
+export const prefersReducedMotion = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const systemReduced = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (systemReduced) return true;
+  // 应用设置里的「减少动效」由 settings.ts 同步到 <html class="reduce-motion">：
+  // 不仅靠 CSS 压时长，JS 发起的入场/出场也必须直接停手，避免空等定时器后才收场。
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion');
+};
 
 /**
  * 自带关键帧的动画（浮层这种带 translate(-50%) 定位的，通用 enter/leave 套不上）。

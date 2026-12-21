@@ -10,9 +10,8 @@ namespace Zilux2.Audio;
 /// </summary>
 internal sealed class NativeAudioOutput : IDisposable
 {
-    // 页面约每 21ms 推一块 PCM（1024 帧），80ms 水位约合 3.8 块：
-    // 足够吸收主线程抖动与 WASAPI 共享模式 10ms 周期，又比原来的 120ms 少约 40ms 延迟。
-    private const int TargetDelayMilliseconds = 80;
+    // 约六个 48kHz / 1024 帧的传输包，断流后由读端按需增加预充量。
+    private const int TargetDelayMilliseconds = 128;
     private readonly object _sync = new();
     private LocalMonitorRenderer? _renderer;
     private int _tapId = -1;
@@ -49,7 +48,7 @@ internal sealed class NativeAudioOutput : IDisposable
         }
 
         var rate = Math.Clamp(sourceRate, 8000, 192000);
-        var renderer = new LocalMonitorRenderer(rate, 2, TargetDelayMilliseconds, deviceName);
+        var renderer = new LocalMonitorRenderer(rate, 2, TargetDelayMilliseconds, deviceName, nativePlayback: true);
         renderer.Faulted += OnRendererFaulted;
         try
         {

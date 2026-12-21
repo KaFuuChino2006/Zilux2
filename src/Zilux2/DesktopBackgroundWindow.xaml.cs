@@ -91,8 +91,8 @@ public sealed partial class DesktopBackgroundWindow : Window
     /// <summary>WebView2 初始化失败（窗口随之关闭）；宿主据此回滚 backgroundLyrics 开关（B09）。</summary>
     internal event Action? InitFailed;
 
-    /// <summary>背景歌词控制条点击：转给主窗口执行真正的播放/暂停、切歌或 seek。</summary>
-    internal event Action<string, double?, int?>? PlaybackCommandRequested;
+    /// <summary>背景歌词控制条点击：转给主窗口执行真正的播放/暂停、切歌、seek 或音量调节。</summary>
+    internal event Action<string, double?, int?, double?>? PlaybackCommandRequested;
 
     /// <summary>背景页要主窗口做事（目前是打开快捷设置）。</summary>
     internal event Action<string>? UiCommandRequested;
@@ -565,7 +565,8 @@ public sealed partial class DesktopBackgroundWindow : Window
                 {
                     double? positionMs = TryDouble(root, "positionMs", out var ms) ? ms : null;
                     int? queueIndex = TryDouble(root, "index", out var idx) ? (int)Math.Round(idx) : null;
-                    PlaybackCommandRequested?.Invoke(action, positionMs, queueIndex);
+                    double? volume = TryDouble(root, "volume", out var vol) ? vol : null;
+                    PlaybackCommandRequested?.Invoke(action, positionMs, queueIndex, volume);
                 }
                 return;
             }

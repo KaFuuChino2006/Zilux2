@@ -68,7 +68,7 @@ function readRow(el: HTMLElement, labelSel: string, hintSel: string): GuideText 
 // 文案表：按界面分组，顺序 = 优先级（越具体的越靠前）
 // ───────────────────────────────────────────────────────────────────────────
 
-/** 左侧 dock 的 13 个入口。 */
+/** 左侧 dock 的 12 个入口。 */
 const RAIL_GUIDES: Array<[string, string, string]> = [
   ['nav-home', '首页', '回到推荐首页；正在播放的歌不会被打断。'],
   ['nav-liked', '我喜欢的音乐', '打开喜欢的歌墙，点封面才开始播放；这里不会自动放歌。'],
@@ -79,14 +79,13 @@ const RAIL_GUIDES: Array<[string, string, string]> = [
   ['nav-playlists', '我的歌单', '本地歌单和平台收藏都在这；卡片上的按钮可改名、删除、播放。'],
   ['nav-local', '本地曲库', '扫描本机文件夹并播放本地文件；可以同时挂多个文件夹。'],
   ['nav-wallpapers', '动态壁纸', '打开壁纸库：扫描本地视频，铺到桌面或主窗口最底层。'],
-  ['nav-stats', '收听统计', '本机播放次数与时长统计；不含别的设备。'],
   ['nav-airplay', '投送', '把当前播放投到局域网设备；设备和电脑要在同一网络。'],
   ['nav-guide', '操作说明', '快捷键表和页面导览都在这；忘了入口就来这里找。'],
   ['nav-settings', '设置', '打开设置弹层（18 个分类）；改动即时生效，不需要保存。'],
 ];
 
 /** 设置左栏 18 个分类的补充说明（标签本身从 DOM 读）。 */
-/** AM 样式的 20 个滑杆：每项写清「调大 / 调小分别怎样」「什么时候归零或关掉」。 */
+/** AM 样式的 21 个滑杆：每项写清「调大 / 调小分别怎样」「什么时候归零或关掉」。 */
 const AM_SLIDER_HINTS: Record<string, string> = {
   抬升延后: '下一句比当前句晚多久开始抬起，范围 0~800ms，默认 100ms。调小更连贯（快歌适用），调大台阶感强；歌词闪得慌就加大，觉得卡着不跟就减小。',
   抬升时长: '整块歌词挪一次用多久，范围 200~1400ms，默认 660ms。调大更柔、慢歌有余韵；调小更利落，但太短会一格一格跳。',
@@ -100,6 +99,7 @@ const AM_SLIDER_HINTS: Record<string, string> = {
   滚轮跟随: '手动滚轮 / 拖拽的跟手程度。调小跟手（数字小=更紧），调大黏手；觉得拖不动就往小调。',
   背景模糊: '封面铺底的模糊半径，范围 40~140px，默认 72px。调大更干净但吃 GPU；掉帧时先降这一项，40 最省。',
   背景饱和: '背景颜色浓度。调低接近灰、调高更艳；封面本身很花时降到 1.2 以下，纯色封面可加。',
+  背景亮度: '封面虚化背景的明暗，范围 0.30~1.50 倍，默认 0.90。觉得背景刺眼就往下调，暗色封面或想要氛围更沉可到 0.6 左右；调高更通透，但会压住歌词对比。只改背景，不改歌词、封面和界面。',
   背景暗角: '四周压暗程度。调高歌词更突出，0 = 不压暗；暗色封面保持 0.2 左右就够。',
   背景旋转: '背景转一圈的秒数。0 = 停止旋转（省电、画面最稳），数字越小转得越快；看静态封面时归零。',
   上一句亮度: '刚唱完那句留多亮。调低更聚焦当前句，调高方便回看；想只留一句就把「退场时长」也调短。',
@@ -806,9 +806,7 @@ let installed = false;
 let observer: MutationObserver | null = null;
 let scanTimer = 0;
 /** 待扫的新增子树，攒到下一次 flush 一起处理。 */
-let pendingRoots: Element[] = [];
-/** 有待做全量重扫（data-guide 属性变动 = 导航/整页被重建）。 */
-let pendingWhole = false;
+let pendingRoots = new Set<Element>();
 /** 上一次真正执行扫描的时刻，用来算下一次最早何时可扫。 */
 let lastFlush = 0;
 let tip: TipElements | null = null;
@@ -820,7 +818,6 @@ const seen = new Set<string>();
 /** 同一元素被多条规则命中时记下落选的选择器，供清单核对（不参与运行逻辑）。 */
 const conflicts = new Map<string, string[]>();
 let enabled = true;
-let switchObserver: MutationObserver | null = null;
 
 function readEnabled(): boolean {
   try {
@@ -876,8 +873,8 @@ function mark(el: HTMLElement): boolean {
   if (el.dataset.guideOwn === 'true') return false;
   const matches: GuideMatch[] = [];
   RULES.forEach((candidate, index) => {
-    if (candidate.within && !el.closest(candidate.within)) return;
     if (!el.matches(candidate.selector)) return;
+    if (candidate.within && !el.closest(candidate.within)) return;
     // 已经被更外层（如设置行）接管时，不再用 title 兜底插一条更短的提示。
     if (candidate.key === 'title-fallback' && el.closest('[data-guide-key]')) return;
     let text: GuideText | null = null;
@@ -915,15 +912,13 @@ function mark(el: HTMLElement): boolean {
   return true;
 }
 
-/** 首次全量 + 每次 DOM 变动只扫新增子树，避免整棵树反复 querySelectorAll。 */
+const guideSelector = [...new Set(RULES.map(rule => rule.selector))].join(',');
+
+/** One traversal in document order. mark resolves all matching rules and their priority. */
 function scan(root: ParentNode = document): number {
   let count = 0;
-  for (const rule of RULES) {
-    const nodes = root.querySelectorAll<HTMLElement>(rule.selector);
-    nodes.forEach((node) => {
-      if (rule.within && !node.closest(rule.within)) return;
-      if (mark(node)) count += 1;
-    });
+  for (const node of root.querySelectorAll<HTMLElement>(guideSelector)) {
+    if (mark(node)) count += 1;
   }
   return count;
 }
@@ -1094,25 +1089,25 @@ function onKeydown(event: KeyboardEvent): void {
 /** 两次自动扫描之间的最小间隔（ms）。再密就是白烧 CPU，再疏就会出现「点了没提示」。 */
 const SCAN_INTERVAL = 160;
 
-/** 执行攒下来的扫描：全量优先，否则只扫新增子树。 */
+/** A sheet is attached before its content. Skip descendants already covered by an ancestor. */
 function flushScan(): void {
   scanTimer = 0;
   lastFlush = performance.now();
-  const whole = pendingWhole;
   const roots = pendingRoots;
-  pendingWhole = false;
-  pendingRoots = [];
-  if (whole) {
-    scan();
-    mountToggle();
-    return;
-  }
+  pendingRoots = new Set();
   roots.forEach((root) => {
     if (!root.isConnected) return;
-    if (root instanceof HTMLElement) mark(root);
-    scan(root);
+    for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+      if (roots.has(parent)) return;
+    }
+    if (root instanceof HTMLElement && root.matches(guideSelector)) mark(root);
+    if (root.childElementCount) scan(root);
   });
   mountToggle();
+}
+
+function onPointerDown(): void {
+  if (tipTarget) hideTip(true);
 }
 
 function bind(): void {
@@ -1120,26 +1115,23 @@ function bind(): void {
   document.addEventListener('pointerout', onPointerOut, true);
   document.addEventListener('focusin', onFocusIn, true);
   document.addEventListener('focusout', onFocusOut, true);
-  document.addEventListener('pointerdown', () => { if (tipTarget) hideTip(true); }, true);
+  document.addEventListener('pointerdown', onPointerDown, true);
   window.addEventListener('scroll', onScroll, true);
   window.addEventListener('resize', onScroll, true);
   document.addEventListener('keydown', onKeydown);
   observer = new MutationObserver((records) => {
+    if (pointerTarget && !pointerTarget.isConnected) pointerTarget = null;
+    if (tipTarget && !tipTarget.isConnected) hideTip(true);
     for (const record of records) {
       if (record.type === 'attributes') {
-        pendingWhole = true;
+        if (record.target instanceof Element) pendingRoots.add(record.target);
         continue;
       }
       record.addedNodes.forEach((node) => {
-        if (node.nodeType === Node.ELEMENT_NODE) pendingRoots.push(node as Element);
+        if (node.nodeType === Node.ELEMENT_NODE) pendingRoots.add(node as Element);
       });
     }
-    if (pendingRoots.length > 400) {
-      // 一次性插入上千个节点（整页重建）时，逐个扫子树不如整树扫一遍。
-      pendingWhole = true;
-      pendingRoots.length = 0;
-    }
-    if (!pendingWhole && pendingRoots.length === 0) return;
+    if (!pendingRoots.size) return;
     // 固定 120ms 的 debounce 会被高频局部刷新（歌词滚动、进度条、海报轮播每秒几十次
     // childList）无限推迟，定时器永远等不到 120ms 的静默期 —— 设置面板之所以一条都
     // 标不上，就是这个原因。改成「合并 + 节流」：定时器只排一次，到点必扫。
@@ -1173,13 +1165,6 @@ function mountToggle(): void {
     paint();
   });
   paint();
-  if (switchObserver) switchObserver.disconnect();
-  switchObserver = new MutationObserver(() => {
-    if (!document.contains(head) || !head.querySelector('.guide-switch')) {
-      mountToggle();
-    }
-  });
-  switchObserver.observe(document.body, { childList: true, subtree: true });
 }
 
 export function guidesEnabled(): boolean {
@@ -1240,8 +1225,10 @@ export function installGuides(): () => void {
     clearTimers();
     observer?.disconnect();
     observer = null;
-    switchObserver?.disconnect();
-    switchObserver = null;
+    pendingRoots.clear();
+    scanTimer = 0;
+    pointerTarget = null;
+    document.removeEventListener('pointerdown', onPointerDown, true);
     document.removeEventListener('pointerover', onPointerOver, true);
     document.removeEventListener('pointerout', onPointerOut, true);
     document.removeEventListener('focusin', onFocusIn, true);

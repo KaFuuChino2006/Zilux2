@@ -125,3 +125,14 @@ test('下方歌曲网格：每张卡都是独立内容物（不共享节点）',
   assert.match(stage, /grid\.append\((?:renderFrag|frag)\)/, '卡片要逐张独立入格');
   assert.match(stage, /cards: \(\) => cardNodes\.slice\(\)/, '要能把独立卡片交出去给排布动画用');
 });
+
+test('推荐式选歌：左侧大封面/歌名跟随当前歌曲换内容，但卡片与封面都不移动', () => {
+  assert.doesNotMatch(stage, /applyHeroVisibility/, '不能再用 heroIndex 给网格卡片上高亮');
+  const click = /card\.addEventListener\('click', \(\) => \{[\s\S]*?\n    \}\);/.exec(stage);
+  assert.ok(click, '找不到卡片点击处理');
+  assert.doesNotMatch(click[0], /heroIndex\s*=|syncHeroCover\(|paintCover\(|style\.transform/, '点击只播放，不在点击回调里挪动封面或卡片');
+  assert.match(stage, /if \(member\) heroIndex = index;/, '正在播放（或暂停选中）时左侧大封面要跟随这首歌');
+  assert.match(stage, /if \(member\) \{[\s\S]*?syncHeroCover\(\);[\s\S]*?rotateIndex = index \+ 1;/, '切歌后要用新歌刷新左侧封面与歌名内容');
+  assert.match(stage, /coverLyrics\.setTrack\(member \?\? null\);/, '封面歌词要跟随当前歌曲而不是固定第一首');
+  assert.match(stage, /const applyPlayingHighlight = \(\): void => \{[\s\S]*?card\.dataset\.key === currentKey/, '高亮只应跟随正在播放的卡片 key');
+});

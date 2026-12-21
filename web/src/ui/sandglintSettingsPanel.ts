@@ -1,5 +1,5 @@
 import { openWorldSheet } from './worldSettingsPanel';
-import { choices, defaults, palettes, read, save, sliders } from './sandglint/settings';
+import { choices, defaults, palettes, read, save, sandEntry, sliders } from './sandglint/settings';
 import type { LumiereSongInput } from './lyricStage';
 
 function example(): LumiereSongInput {
@@ -53,18 +53,19 @@ export function openSandglintSettingsSheet() {
       function choose(key: keyof typeof choices, hidden?: () => boolean) {
         const [label, , names] = choices[key],
           group = box(label);
+        const ids = names.map((_, i) => i);
         ui.choices(
           group,
           label,
           names,
-          names.map((_, i) => i),
+          key === 'entry' ? [...ids.slice(sandEntry), ...ids.slice(0, sandEntry)] : ids,
           () => draft[key],
           (v) => (draft[key] = v),
           key === 'palette'
             ? palettes.map(([, ...colors]) => 'linear-gradient(115deg,' + colors.join(',') + ')')
             : undefined,
         );
-        if (names.length === 4 || names.length === 8)
+        if (names.length === 4 || names.length === 8 || names.length === 12)
           group.querySelector('.world-choices')?.classList.add('is-pair');
         if (hidden)
           ui.bindings.push(() => {
@@ -115,10 +116,15 @@ export function openSandglintSettingsSheet() {
             '折展：纵向压扁、横向展开，再折回字形。',
             '摆入：从侧下方摆动入位，像钟摆一样收住。',
             '旋入：从侧下方绕回原位，途中旋转并缩放。',
+            '每句从三种轨迹中选一种，闪粉提前聚拢，落在即将唱到的笔画上。',
+            '细小的闪粉随波涌起，从笔画底部向上凝成字。',
+            '一圈星屑沿弧线向内收拢，从字心向外点亮。',
+            '两股细流从相反方向掠过，交织成完整字形。',
           ][draft.entry] ?? '';
       });
-      ranges('逐字入场', ['motion', 'fade', 'stretch']);
-      ranges('落定弹性', ['elastic', 'elasticSoft']);
+      ranges('闪粉聚字', ['gather', 'grains', 'motion'], () => draft.entry < sandEntry);
+      ranges('逐字入场', ['motion', 'fade', 'stretch'], () => draft.entry >= sandEntry);
+      ranges('落定弹性', ['elastic', 'elasticSoft'], () => draft.entry >= sandEntry);
       choose('sentence');
       ranges('整句入场', ['sentenceTilt', 'sentenceTime'], () => !draft.sentence);
       choose('release');
@@ -126,6 +132,8 @@ export function openSandglintSettingsSheet() {
       ranges('唱完后融入背景', ['dissolve', 'fresh', 'swirl']);
       page('text', '排版');
       choose('showLyrics');
+      choose('finish');
+      ranges('笔画质感', ['luster', 'foil'], () => draft.finish === 0);
       note(choose('font'), '已设置的全局或流麻闪粉歌词字体优先。');
       choose('placement');
       ranges('字形', ['size', 'weight', 'tracking', 'spacing']);

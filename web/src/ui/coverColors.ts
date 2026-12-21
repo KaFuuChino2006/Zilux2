@@ -4,6 +4,7 @@
  */
 import type { OnlineTrack } from '../online/types';
 import { fetchCoverColors } from '../online/client';
+import { rebindCoverUrl } from '../online/artwork';
 import { host } from '../core/bridge';
 
 export interface CoverColors {
@@ -29,7 +30,9 @@ function remember(key: string, colors: CoverColors | null): void {
 }
 
 function keyOf(track: OnlineTrack): string {
-  return `${track.source}:${track.id}:${track.cover ?? ''}`;
+  // 宿主每次启动都会换回环端口/token；缓存键必须跟着重绑后的地址走，
+  // 否则启动早期按旧地址失败得到的 null 会一直命中缓存，主题只能退回标题兜底色。
+  return `${track.source}:${track.id}:${rebindCoverUrl(track.cover ?? '')}`;
 }
 
 function hex(r: number, g: number, b: number): string {
@@ -240,10 +243,11 @@ export function coverColorsOf(track: OnlineTrack | null): Promise<CoverColors | 
     return running;
   }
   const task = (async () => {
+    const cover = rebindCoverUrl(track.cover ?? '');
     let colors = await hostColorsOf(track);
     let pixels = 0;
     if (!colors) {
-      const data = await readPixels(track.cover as string);
+      const data = await readPixels(cover);
       pixels = data ? data.length / 4 : 0;
       colors = data ? quantize(data) : null;
     }
@@ -251,7 +255,7 @@ export function coverColorsOf(track: OnlineTrack | null): Promise<CoverColors | 
     try {
       host.log(
         'info',
-        `[cover-color] title=${track.title} host=${colors ? 'yes' : 'no'} pixels=${pixels} dominant=${colors?.dominant ?? 'null'} palette=${colors?.palette.join(',') ?? '-'} cover=${(track.cover ?? '').slice(0, 80)}`,
+        `[cover-color] title=${track.title} host=${colors ? 'yes' : 'no'} pixels=${pixels} dominant=${colors?.dominant ?? 'null'} palette=${colors?.palette.join(',') ?? '-'} cover=${cover.slice(0, 80)}`,
       );
     } catch {
       // ignore
@@ -271,7 +275,8 @@ export function coverColorsOf(track: OnlineTrack | null): Promise<CoverColors | 
     失败返回 null 由调用方保留原配色。 */
 export function coverColorsOfUrl(url: string | null | undefined): Promise<CoverColors | null> {
   if (!url) return Promise.resolve(null);
-  const key = `url:${url}`;
+  const cover = rebindCoverUrl(url);
+  const key = `url:${cover}`;
   const cached = cache.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
   const running = inflight.get(key);
@@ -279,7 +284,7 @@ export function coverColorsOfUrl(url: string | null | undefined): Promise<CoverC
   const task = (async () => {
     let colors: CoverColors | null = null;
     try {
-      const parsed = new URL(url);
+      const parsed = new URL(cover);
       if (parsed.pathname.endsWith('/api/cover')) {
         const source = parsed.searchParams.get('source');
         const apiKey = parsed.searchParams.get('key');
@@ -289,7 +294,7 @@ export function coverColorsOfUrl(url: string | null | undefined): Promise<CoverC
         }
       }
       if (!colors) {
-        const data = await readPixels(url);
+        const data = await readPixels(cover);
         colors = data ? quantize(data) : null;
       }
     } catch {

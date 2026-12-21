@@ -31,6 +31,7 @@ export interface SelectControlOptions {
 
 export interface SelectControl {
   root: HTMLButtonElement;
+  close(): void;
   getValue(): string;
   setValue(value: string): void;
   setOptions(options: SelectOption[], value?: string): void;
@@ -197,6 +198,7 @@ export function createSelectControl(options: SelectControlOptions): SelectContro
 
   return {
     root,
+    close,
     getValue: () => value,
     setValue: (next: string) => {
       value = next;

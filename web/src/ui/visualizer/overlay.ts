@@ -266,8 +266,9 @@ class LyricOverlay implements LyricsOverlayHandle {
         }
         this.apply();
       }),
-      onSettingsChange(() => {
-        const current = getSettings();
+      onSettingsChange((current, { previous }) => {
+        if (current.playback.audioReactive === previous.playback.audioReactive &&
+            current.appearance.reduceMotion === previous.appearance.reduceMotion) return;
         this.reactive = current.playback.audioReactive;
         this.reduceMotion = current.appearance.reduceMotion || systemReducedMotion();
         this.apply();

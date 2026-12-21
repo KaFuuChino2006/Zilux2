@@ -150,7 +150,9 @@ export function createShortcutRow(action: ShortcutAction): ShortcutRowHandle {
     if (recording) stopRecording();
     else startRecording();
   });
-  const stopSettings = onSettingsChange(paint);
+  const stopSettings = onSettingsChange((next, { previous }) => {
+    if (next.shortcuts !== previous.shortcuts) paint();
+  });
   const stopHost = onShortcutsState(paint);
   paint();
 

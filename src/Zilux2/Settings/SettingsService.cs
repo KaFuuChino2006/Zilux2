@@ -79,7 +79,7 @@ internal sealed class SettingsService : IDisposable
         }
     }
 
-    /// <summary>启动画面三件套：开关与两行文案（设置 → 启动）。</summary>
+    /// <summary>启动和设置内预览共用同一组参数。</summary>
     internal bool SplashEnabled
     {
         get
@@ -89,6 +89,11 @@ internal sealed class SettingsService : IDisposable
                 return _state.General.Splash;
             }
         }
+    }
+
+    internal bool ReduceMotion
+    {
+        get { lock (_gate) return _state.Appearance.ReduceMotion; }
     }
 
     internal string SplashTitle

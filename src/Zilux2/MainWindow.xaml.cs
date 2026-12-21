@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -70,6 +71,18 @@ public partial class MainWindow : Window
     private EventHandler? _windowAnimRendering;
     private long _windowAnimGeneration;
     private bool _suppressClamp;
+    // 真·全屏：窗口本身（不是网页元素）铺满当前显示器整块物理区域，并临时置顶盖住任务栏。
+    private bool _fullscreen;
+    private bool _restoringFullscreen;
+    private WindowState _fullscreenSavedState = WindowState.Normal;
+    private bool _fullscreenSavedTopmost;
+    private double _fullscreenSavedMinWidth;
+    private double _fullscreenSavedMinHeight = 700;
+    private double _fullscreenSavedMaxWidth = double.PositiveInfinity;
+    private double _fullscreenSavedMaxHeight = double.PositiveInfinity;
+    private NativeMethods.Rect _fullscreenRestoreRect;
+    private bool _fullscreenHasRestoreRect;
+    internal bool IsFullscreen => _fullscreen;
     private NativeMethods.Rect _restoreRect;
     private bool _hasRestoreRect;
 
@@ -119,73 +132,67 @@ public partial class MainWindow : Window
     private bool _startupRevealed;
     private DispatcherTimer? _revealTimer;
 
-    /// <summary>
-    /// 启动画面：在 StartupVeil 里把标题/副标题淡入并做一点上浮，底部进度条来回扫。
-    /// 原来这里另开一个半透明 Window 再 Hide() 主窗口，屏幕上只有一块纯色方块，
-    /// 设置里的「启动动画 / 启动标题 / 启动副标题」都没被用上。
-    /// </summary>
+    private WelcomeView CreateWelcomeView()
+    {
+        var dark = _settings?.IsAppDarkNow() ?? AppearanceSettings.IsColorModeDark(AppearanceSettings.ColorModeSystem);
+        return new WelcomeView(DateTime.Now.Hour, _settings?.SplashTitle, _settings?.SplashSubtitle, dark,
+            _settings?.ReduceMotion == true);
+    }
+
+    private WelcomeView? _welcome;
+
     private void ShowStartupOverlay()
     {
         if (_startupRevealed || !IsVisible) return;
-        var splash = _settings?.SplashEnabled ?? true;
-        if (StartupVeil is null) return;
-
-        if (!splash)
+        if (_settings?.SplashEnabled == false)
         {
-            // 关掉启动画面时遮罩必须一并撤掉：它是整窗不透明的底色，
-            // 留着就会变成「纯白/纯米色方块盖住窗口直到内容就绪」——正是旧的假启动画面。
-            StartupVeil.BeginAnimation(OpacityProperty, null);
             StartupVeil.Visibility = Visibility.Collapsed;
-            StartupVeil.Opacity = 0;
             return;
         }
-
-        var title = _settings?.SplashTitle?.Trim() ?? string.Empty;
-        SplashTitleText.Text = title.Length == 0 ? "ZILUX2" : title;
-        var subtitle = _settings?.SplashSubtitle?.Trim() ?? string.Empty;
-        SplashSubtitleText.Text = subtitle;
-        SplashSubtitleText.Visibility = subtitle.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-
-        // 标题/副标题：0→1 淡入 + 8px 上浮，错开 90ms，看起来像「浮出来」而不是「跳出来」。
-        var rise = new TranslateTransform(0, 8);
-        SplashStack.RenderTransform = rise;
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(520))
-        {
-            BeginTime = TimeSpan.FromMilliseconds(60),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        var lift = new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(620))
-        {
-            BeginTime = TimeSpan.FromMilliseconds(60),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        SplashStack.BeginAnimation(OpacityProperty, fade);
-        rise.BeginAnimation(TranslateTransform.YProperty, lift);
-
-        // 底部进度条：来回扫，表明还在准备内容（不是卡死）。
-        var sweep = new DoubleAnimation(0, 90, TimeSpan.FromMilliseconds(1100))
-        {
-            AutoReverse = true,
-            RepeatBehavior = RepeatBehavior.Forever,
-            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-        };
-        var barShift = new TranslateTransform();
-        SplashBar.RenderTransform = barShift;
-        barShift.BeginAnimation(TranslateTransform.XProperty, sweep);
-        SplashBarTrack.Visibility = Visibility.Visible;
+        var welcome = CreateWelcomeView();
+        _welcome = welcome;
+        StartupVeil.Background = welcome.Paper;
+        StartupVeil.Children.Add(welcome);
     }
 
-    /// <summary>内容就绪：启动画面整体淡出（不再有第二个窗口需要收）。</summary>
-    private void RevealStartupOverlay()
+    // WebView2 是独立的 HWND，预览放在主窗口拥有的临时窗口中，避免遮挡和页面重载。
+    private Window? _splashPreview;
+
+    internal void PreviewSplash()
     {
-        if (StartupVeil is null || SplashStack is null) return;
-        SplashBarTrack.Visibility = Visibility.Collapsed;
-        var fade = new DoubleAnimation(SplashStack.Opacity, 0, TimeSpan.FromMilliseconds(220))
+        if (!_startupRevealed || _splashPreview is not null || !IsVisible) return;
+        var welcome = CreateWelcomeView();
+        var preview = new Window
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            Owner = this, Title = "欢迎页预览", ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+            Width = Math.Min(900, ActualWidth), Height = Math.Min(510, ActualHeight),
+            Background = welcome.Paper, Content = welcome,
         };
-        SplashStack.BeginAnimation(OpacityProperty, fade);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
+        timer.Tick += (_, _) => preview.Close();
+        preview.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape) preview.Close();
+        };
+        // 打字还没结束时点击先定格到完成稿，方便看清最终排版；已落定再点才关闭。
+        preview.MouseLeftButtonDown += (_, _) =>
+        {
+            if (welcome.IsSettled) preview.Close();
+            else welcome.FastForward();
+        };
+        preview.Closed += (_, _) =>
+        {
+            timer.Stop();
+            welcome.FastForward();
+            _splashPreview = null;
+        };
+        _splashPreview = preview;
+        preview.Show();
+        timer.Start();
     }
+
     private WindowState _lastWindowState = WindowState.Normal;
     private readonly List<int> _registeredHotkeys = new();
 
@@ -256,10 +263,6 @@ public partial class MainWindow : Window
         Background = background;
         RootGrid.Background = background;
         StartupVeil.Background = background;
-        SplashTitleText.Foreground = SolidBrush(dark ? "#F3F1EE" : "#171A21");
-        SplashSubtitleText.Foreground = SolidBrush(dark ? "#9AA0AB" : "#8B8F99");
-        SplashBarTrack.Background = SolidBrush(dark ? "#262A33" : "#E3DFD4");
-        SplashBar.Background = SolidBrush(dark ? "#B5A2FF" : "#8F7AE8");
     }
 
     private static SolidColorBrush SolidBrush(string hex)
@@ -343,7 +346,7 @@ public partial class MainWindow : Window
 
         try
         {
-            var preference = NativeMethods.DwmWindowCornerRound;
+            var preference = _fullscreen ? NativeMethods.DwmWindowCornerDoNotRound : NativeMethods.DwmWindowCornerRound;
             var result = NativeMethods.DwmSetWindowAttribute(
                 _hwnd, NativeMethods.DwmWindowCornerPreference, ref preference, sizeof(int));
             if (result != 0)
@@ -378,7 +381,7 @@ public partial class MainWindow : Window
 
         try
         {
-            if (WindowState != WindowState.Normal || _miniMode || _miniAnimating)
+            if (WindowState != WindowState.Normal || _miniMode || _miniAnimating || _fullscreen)
             {
                 NativeMethods.SetWindowRgn(_hwnd, IntPtr.Zero, true);
                 return;
@@ -457,25 +460,45 @@ public partial class MainWindow : Window
         }
 
         _startupRevealed = true;
-        RevealStartupOverlay();
+        // 页面已就绪：欢迎页若还在打字就定格到完成稿，再让整层（纸面 + 完成稿）淡出。
+        _welcome?.FastForward();
+        _welcome = null;
         StartupVeil.IsHitTestVisible = false;
         if (ErrorPanel.Visibility != Visibility.Visible)
         {
             Browser.Visibility = Visibility.Visible;
+            // WebView2 在启动时从 Hidden 切成 Visible，内部的渲染表面偶尔会沿用错误的
+            // 初始尺寸（表现为整窗 1600×960，页面却按 360px 左右的窄屏排版、右侧留黑）。
+            // 可见后立刻做一次与全屏/托盘恢复相同的 1px 尺寸抖动，强制子 HWND 重新布局；
+            // 不依赖用户按全屏或最小化来“碰巧”修好。
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => _host?.RefreshSurface()));
         }
 
         HostLog.Info($"window.reveal reason={reason} veil=out");
+        var veilDone = false;
+        // 动画完成回调之外再加一个兜底：动画被系统/宿主取消时也要把遮罩收干净。
+        var veilFallback = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(520),
+        };
+        void FinishVeil()
+        {
+            if (veilDone) return;
+            veilDone = true;
+            veilFallback.Stop();
+            StartupVeil.BeginAnimation(OpacityProperty, null);
+            StartupVeil.Children.Clear();
+            StartupVeil.Visibility = Visibility.Collapsed;
+            StartupVeil.Opacity = 0;
+        }
+        veilFallback.Tick += (_, _) => FinishVeil();
         var animation = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(260))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         };
-        animation.Completed += (_, _) =>
-        {
-            StartupVeil.BeginAnimation(OpacityProperty, null);
-            StartupVeil.Visibility = Visibility.Collapsed;
-            StartupVeil.Opacity = 0;
-        };
+        animation.Completed += (_, _) => FinishVeil();
         StartupVeil.BeginAnimation(OpacityProperty, animation);
+        veilFallback.Start();
     }
 
     /// <summary>钩子线程只用来看按键，触发动作要回到 UI 线程；启动失败不影响 RegisterHotKey。</summary>
@@ -920,7 +943,7 @@ public partial class MainWindow : Window
     private void OnLoaded(object? sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ShowStartupOverlay));
+        ShowStartupOverlay();
         _host = new WebViewHost(this, Browser, _plan, _settings, _audio, _media, _airplay);
         _host.SharedEnvironmentReady += OnHostEnvironmentReady;
         _host.FirstContentReady += OnHostFirstContentReady;
@@ -1576,8 +1599,8 @@ public partial class MainWindow : Window
             environment, _settings!, _plan, bounds.X, bounds.Y, bounds.Width, bounds.Height, screen.DeviceName);
         window.Closed += OnBackgroundLyricsClosed;
         window.InitFailed += OnBackgroundLyricsInitFailed;
-        window.PlaybackCommandRequested += (action, positionMs, queueIndex) =>
-            _host?.SendPlaybackCommand(action, positionMs, queueIndex);
+        window.PlaybackCommandRequested += (action, positionMs, queueIndex, volume) =>
+            _host?.SendPlaybackCommand(action, positionMs, queueIndex, volume);
         window.UiCommandRequested += (action) =>
         {
             if (action != "quickSettings") return;
@@ -1839,7 +1862,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ApplyMaximizedInset));
             // Keep the rect the user would expect to come back to, including when the window was
             // maximized/restored by Windows itself (Win+Up / taskbar) instead of the page buttons.
-            if (_windowAnim is null && _hwnd != IntPtr.Zero &&
+            if (!_fullscreen && !_restoringFullscreen && _windowAnim is null && _hwnd != IntPtr.Zero &&
                 NativeMethods.GetWindowRect(_hwnd, out var normalRect))
             {
                 _restoreRect = normalRect;
@@ -1848,7 +1871,10 @@ public partial class MainWindow : Window
 
             // The saved normal rect can be off screen (monitor unplugged, resolution change);
             // WPF restores it verbatim, so re-clamp it once the state is settled.
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ClampWindowToWorkArea));
+            if (!_fullscreen && !_restoringFullscreen)
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ClampWindowToWorkArea));
+            }
         }
         else
         {
@@ -2139,6 +2165,11 @@ public partial class MainWindow : Window
     public void ToggleMaximize()
     {
         CancelPendingDrag("toggleMaximize");
+        if (_fullscreen)
+        {
+            ExitFullscreen();
+            return;
+        }
         if (!IsMaximized)
         {
             if (_hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(_hwnd, out var current))
@@ -2161,6 +2192,169 @@ public partial class MainWindow : Window
 
             HostLog.Info("window.compositor restore");
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // 真·全屏（页面顶栏按钮）：窗口矩形直接铺到当前显示器完整边界，临时 Topmost 盖住任务栏。
+    // 与迷你态互斥；退出时还原进入前的普通/最大化状态、Topmost、最小最大尺寸与圆角。
+    // ---------------------------------------------------------------------------------------
+    public void ToggleFullscreen()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(ToggleFullscreen), DispatcherPriority.Normal);
+            return;
+        }
+
+        CancelPendingDrag("toggleFullscreen");
+        if (_miniMode || _miniAnimating)
+        {
+            return;
+        }
+
+        if (_fullscreen)
+        {
+            ExitFullscreen();
+        }
+        else
+        {
+            EnterFullscreen();
+        }
+    }
+
+    private void EnterFullscreen()
+    {
+        if (_fullscreen || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        _fullscreenSavedState = WindowState == WindowState.Minimized ? WindowState.Normal : WindowState;
+        _fullscreenSavedTopmost = Topmost;
+        _fullscreenSavedMinWidth = MinWidth;
+        _fullscreenSavedMinHeight = MinHeight;
+        _fullscreenSavedMaxWidth = MaxWidth;
+        _fullscreenSavedMaxHeight = MaxHeight;
+        var current = CurrentWindowRect();
+        var restore = _fullscreenSavedState == WindowState.Normal
+            ? current
+            : (_hasRestoreRect ? _restoreRect : RestoreRectInPixels(current));
+        _fullscreenRestoreRect = restore;
+        _fullscreenHasRestoreRect = true;
+
+        _fullscreen = true;
+        if (WindowState != WindowState.Normal)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Topmost = true;
+        MinWidth = 0;
+        MinHeight = 0;
+        MaxWidth = double.PositiveInfinity;
+        MaxHeight = double.PositiveInfinity;
+        ApplyFullscreenBounds();
+        RootGrid.Margin = new Thickness(0);
+        ApplyWindowCornerPreference();
+        ApplyWindowCornerRegion();
+        _host?.NotifyFullscreen(true);
+        _host?.RefreshSurface();
+        HostLog.Info($"window.fullscreen enter state={_fullscreenSavedState}");
+    }
+
+    private void ApplyFullscreenBounds()
+    {
+        if (!_fullscreen || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var monitor = NativeMethods.MonitorFromWindow(_hwnd, NativeMethods.MonitorDefaultToNearest);
+        if (monitor == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var info = new NativeMethods.MonitorInfo { Size = Marshal.SizeOf<NativeMethods.MonitorInfo>() };
+        if (!NativeMethods.GetMonitorInfo(monitor, ref info))
+        {
+            return;
+        }
+
+        var rect = info.Monitor;
+        // HWND_TOPMOST(-1) + ShowWindow：任务栏同为置顶窗，只有临时置顶的整屏窗口才能盖住它。
+        NativeMethods.SetWindowPos(
+            _hwnd,
+            new IntPtr(-1),
+            rect.Left,
+            rect.Top,
+            Math.Max(1, rect.Right - rect.Left),
+            Math.Max(1, rect.Bottom - rect.Top),
+            NativeMethods.SwpFrameChanged | 0x0040);
+    }
+
+    private void ExitFullscreen()
+    {
+        if (!_fullscreen)
+        {
+            return;
+        }
+
+        var savedState = _fullscreenSavedState;
+        var restore = _fullscreenHasRestoreRect ? _fullscreenRestoreRect : RestoreRectInPixels(CurrentWindowRect());
+        _fullscreen = false;
+        _restoringFullscreen = true;
+        try
+        {
+            Topmost = _fullscreenSavedTopmost;
+            if (savedState == WindowState.Maximized)
+            {
+                WindowState = WindowState.Normal;
+                if (restore.Right > restore.Left && restore.Bottom > restore.Top)
+                {
+                    TrySetWindowRect(restore.Left, restore.Top, restore.Right - restore.Left, restore.Bottom - restore.Top);
+                }
+
+                _restoreRect = restore;
+                _hasRestoreRect = _fullscreenHasRestoreRect;
+                WindowState = WindowState.Maximized;
+            }
+            else
+            {
+                WindowState = WindowState.Normal;
+                if (restore.Right > restore.Left && restore.Bottom > restore.Top)
+                {
+                    TrySetWindowRect(restore.Left, restore.Top, restore.Right - restore.Left, restore.Bottom - restore.Top);
+                }
+            }
+
+            MinWidth = _fullscreenSavedMinWidth;
+            MinHeight = _fullscreenSavedMinHeight;
+            MaxWidth = _fullscreenSavedMaxWidth;
+            MaxHeight = _fullscreenSavedMaxHeight;
+        }
+        finally
+        {
+            _restoringFullscreen = false;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (!_isHiddenToTray && !_miniMode && !_miniAnimating && !_fullscreen)
+            {
+                ApplyMaximizedInset();
+                ApplyWindowCornerPreference();
+                ApplyWindowCornerRegion();
+                if (WindowState == WindowState.Normal)
+                {
+                    ClampWindowToWorkArea();
+                }
+            }
+
+            _host?.RefreshSurface();
+            _host?.NotifyFullscreen(false);
+        }));
+        HostLog.Info($"window.fullscreen exit state={savedState}");
     }
 
     public void MinimizeFromPage()
@@ -2308,6 +2502,10 @@ public partial class MainWindow : Window
     {
         CancelPendingDrag("miniMode");
         StopWindowMotion();
+        if (_fullscreen)
+        {
+            ExitFullscreen();
+        }
 
         _miniSavedWindowState = WindowState == WindowState.Minimized ? WindowState.Normal : WindowState;
         _miniSavedTopmost = Topmost;
@@ -2612,6 +2810,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_fullscreen)
+        {
+            RootGrid.Margin = new Thickness(0);
+            return;
+        }
+
         if (_hwnd == IntPtr.Zero || !IsMaximized)
         {
             RootGrid.Margin = new Thickness(0);
@@ -2735,6 +2939,11 @@ public partial class MainWindow : Window
         if (_isExiting || _isHiddenToTray)
         {
             return;
+        }
+
+        if (_fullscreen)
+        {
+            ExitFullscreen();
         }
 
         PersistMainWindowBounds();
@@ -3796,6 +4005,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 全屏是「锁定在整块屏幕上的观看状态」：页面标题栏/空白处的拖动一律忽略，
+        // 避免把全屏窗口拖出屏幕或还原成窗口；退出全屏后拖动自动恢复。
+        if (_fullscreen)
+        {
+            _dragPending = false;
+            Interlocked.Increment(ref _dragGeneration);
+            return;
+        }
+
         var generation = Interlocked.Increment(ref _dragGeneration);
         _dragPending = true;
         NativeMethods.GetCursorPos(out var origin);
@@ -3847,6 +4065,13 @@ public partial class MainWindow : Window
                 // A drag message can outlive the physical click (or be synthetic). Starting the
                 // OS move loop without a held button blocks the dispatcher; ignore it instead.
                 HostLog.Warn("window.drag ignored: left button is not down");
+                return;
+            }
+
+            // 手势等待期间可能已经进入全屏（或正在退出全屏的过渡里），再确认一次。
+            if (_fullscreen || _restoringFullscreen)
+            {
+                HostLog.Info("window.drag ignored: fullscreen");
                 return;
             }
 
@@ -3987,7 +4212,14 @@ public partial class MainWindow : Window
                 // 桌面壁纸是独立子窗口，不会跟着 WPF 布局走：不显式重铺就停在旧尺寸
                 // （分辨率/缩放变了 → 黑边/拉伸；新插的屏 → 完全没有壁纸）。
                 _wallpaperHost?.RepositionDesktop();
-                ApplyWindowCornerRegion();
+                if (_fullscreen)
+                {
+                    ApplyFullscreenBounds();
+                }
+                else
+                {
+                    ApplyWindowCornerRegion();
+                }
             }));
         }
 
@@ -4139,7 +4371,7 @@ public partial class MainWindow : Window
 
     private void ClampWindowToWorkArea()
     {
-        if (_suppressClamp || _windowAnim is not null)
+        if (_suppressClamp || _fullscreen || _restoringFullscreen || _windowAnim is not null)
         {
             // A maximize/restore motion is driving the rect; clamping mid-flight would fight it.
             return;

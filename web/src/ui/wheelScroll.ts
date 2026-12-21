@@ -19,7 +19,15 @@ export function enableWheelScroll(element: HTMLElement, speed = 1.35): void {
       return;
     }
 
+    const before = element.scrollLeft;
     element.scrollLeft += distance * 0.22;
+    // 浏览器会把 scrollLeft 量化到整数像素：最后不到 1px 的缓动可能每帧
+    // 都被舍回原值，既停不到最右端，也会让 rAF 永远空转。直接吸附到目标。
+    if (element.scrollLeft === before) {
+      element.scrollLeft = target;
+      raf = 0;
+      return;
+    }
     raf = window.requestAnimationFrame(step);
   };
   const kick = (): void => {
@@ -33,9 +41,12 @@ export function enableWheelScroll(element: HTMLElement, speed = 1.35): void {
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       const max = maxScroll();
       if (max <= 0) return;
+      const previous = target;
       const next = Math.max(0, Math.min(max, target + event.deltaY * speed));
-      // 已经滚到尽头，把滚轮还给页面，避免整页被横滚条卡住。
-      if ((next <= 0 && event.deltaY < 0) || (next >= max && event.deltaY > 0)) return;
+      // 只有滚动目标本来就顶在尽头时，才把滚轮还给页面。跨过尽头的那一格
+      // 必须继续用来把横排滚到 max，否则最后一格会被吞掉，末尾卡片永远露不全。
+      if ((previous <= 0 && next <= 0 && event.deltaY < 0)
+        || (previous >= max && next >= max && event.deltaY > 0)) return;
       event.preventDefault();
       target = next;
       kick();

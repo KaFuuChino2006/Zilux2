@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<title>边缘折射按钮 · ZILUX Glass UI</title>
+<style>
+  :root {
+    --ink: #f0f7ea;
+    --muted: rgba(240, 247, 234, .62);
+    --faint: rgba(240, 247, 234, .34);
+    --accent: #d9f5a6;
+    --line: rgba(255, 255, 255, .12);
+    --ui: "Microsoft YaHei UI", "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    color: var(--ink);
+    font-family: var(--ui);
+    background: #07120b;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  /* ── 背景：需要结构（网格 + 大字 + 光斑），折射才看得出来 ── */
+  .bg {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    background:
+      radial-gradient(58% 62% at 18% 24%, rgba(122, 196, 92, .55), transparent 62%),
+      radial-gradient(46% 54% at 84% 30%, rgba(58, 128, 168, .45), transparent 66%),
+      radial-gradient(70% 70% at 62% 86%, rgba(196, 214, 96, .26), transparent 64%),
+      linear-gradient(158deg, #10241a 0%, #081209 52%, #050b07 100%);
+  }
+  .bg::before {
+    content: "";
+    position: absolute;
+    inset: -10%;
+    background-image:
+      linear-gradient(rgba(220, 255, 210, .2) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(220, 255, 210, .2) 1px, transparent 1px);
+    background-size: 40px 40px;
+    transform: perspective(700px) rotateX(16deg) scale(1.12);
+    mask-image: radial-gradient(72% 70% at 50% 46%, #000 20%, transparent 78%);
+    opacity: .72;
+  }
+  .bg-word {
+    position: fixed;
+    z-index: 0;
+    left: 50%;
+    top: 21%;
+    transform: translateX(-50%);
+    font: 800 clamp(120px, 20vw, 260px)/0.82 var(--ui);
+    letter-spacing: -0.04em;
+    color: rgba(232, 255, 220, .085);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .bg-note {
+    position: fixed;
+    z-index: 0;
+    left: 6vw;
+    bottom: 8vh;
+    width: 30ch;
+    font: 500 11px/1.9 var(--ui);
+    letter-spacing: .22em;
+    text-transform: uppercase;
+    color: rgba(220, 245, 210, .22);
+    pointer-events: none;
+  }
+
+
+  /* 折射测试带：细斜纹 + 三色柱，按钮压在它上面，边缘的弯折才看得出来 */
+  .stripes {
+    position: fixed;
+    z-index: 1;
+    left: 50%;
+    top: 52%;
+    transform: translate(-50%, -50%);
+    width: min(900px, 94vw);
+    height: clamp(240px, 34vh, 320px);
+    border-radius: 26px;
+    background-image:
+      repeating-linear-gradient(135deg, rgba(255,255,255,.18) 0 2px, rgba(255,255,255,0) 2px 16px),
+      linear-gradient(90deg,
+        rgba(255, 90, 80, .18) 0 6%, transparent 6% 22%,
+        rgba(120, 220, 120, .15) 22% 28%, transparent 28% 46%,
+        rgba(110, 170, 255, .18) 46% 52%, transparent 52% 100%);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.10);
+    mask-image: radial-gradient(78% 90% at 50% 50%, #000 42%, transparent 100%);
+    opacity: .62;
+    pointer-events: none;
+  }
+
+  /* ── 标题 ── */
+  .head {
+    position: fixed;
+    z-index: 3;
+    left: clamp(22px, 5vw, 72px);
+    top: clamp(20px, 5vh, 52px);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(12px);
+    transition: opacity 800ms cubic-bezier(.22,.8,.24,1) 120ms, transform 800ms cubic-bezier(.22,.8,.24,1) 120ms;
+  }
+  .is-ready .head { opacity: 1; transform: none; }
+  .kicker {
+    display: flex; align-items: center; gap: 10px;
+    font: 600 9.5px/1 var(--ui);
+    letter-spacing: .34em;
+    text-transform: uppercase;
+    color: rgba(217, 245, 166, .72);
+  }
+  .kicker::before { content: ""; width: 24px; height: 1px; background: linear-gradient(90deg, rgba(217,245,166,.9), transparent); }
+  h1 { margin: 13px 0 7px; font-size: clamp(20px, 2vw, 27px); font-weight: 600; letter-spacing: .02em; text-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  .sub { margin: 0; font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: rgba(240,247,234,.44); }
+
+  /* ── 舞台 ── */
+  .stage {
+    position: fixed;
+    z-index: 2;
+    left: 50%;
+    top: 52%;
+    transform: translate(-50%, -50%);
+    display: grid;
+    gap: clamp(18px, 2.4vh, 30px);
+    justify-items: center;
+    width: min(980px, calc(100vw - 40px));
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(12px, 1.4vw, 20px);
+  }
+
+  /* ── 玻璃按钮基类 ── */
+  .g {
+    text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+    position: relative;
+    isolation: isolate;
+    appearance: none;
+    border: 0;
+    margin: 0;
+    cursor: pointer;
+    color: var(--ink);
+    font-family: var(--ui);
+    background: rgba(10, 20, 13, .26);
+    backdrop-filter: blur(.35px) saturate(1.5) brightness(1.04);
+    -webkit-backdrop-filter: blur(.35px) saturate(1.5) brightness(1.04);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .58),
+      inset 0 -1px 0 rgba(0, 0, 0, .34),
+      inset 0 0 0 1px rgba(255, 255, 255, .16),
+      0 12px 34px rgba(0, 0, 0, .38);
+    opacity: 0;
+    transform: translateY(14px) scale(.97);
+    transition:
+      opacity 620ms cubic-bezier(.22,.8,.24,1),
+      transform 620ms cubic-bezier(.22,.8,.24,1),
+      box-shadow 260ms cubic-bezier(.22,.8,.24,1),
+      background-color 260ms linear;
+    will-change: transform, opacity;
+  }
+  .is-ready .g { opacity: 1; transform: none; }
+  .g:hover {
+    background: rgba(10, 20, 13, .34);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .78),
+      inset 0 -1px 0 rgba(0, 0, 0, .30),
+      inset 0 0 0 1px rgba(255, 255, 255, .24),
+      0 18px 44px rgba(0, 0, 0, .44);
+  }
+  .g:active { transform: scale(.972); transition-duration: 120ms, 120ms, 120ms, 120ms; }
+  .g:focus-visible { outline: 2px solid rgba(217, 245, 166, .8); outline-offset: 3px; }
+
+  /* 1px 渐变描边（上亮下暗，像厚玻璃的倒角高光） */
+  .g::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(158deg,
+      rgba(255, 255, 255, .72) 0%,
+      rgba(255, 255, 255, .16) 26%,
+      rgba(255, 255, 255, 0) 52%,
+      rgba(190, 225, 255, .18) 78%,
+      rgba(255, 255, 255, .38) 100%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    opacity: .85;
+    transition: opacity 260ms ease;
+  }
+  .g:hover::before { opacity: 1; }
+
+  /* 色散边：左右冷暖各偏一点 */
+  .g::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow:
+      inset 1.5px 0 0 rgba(110, 195, 255, .16),
+      inset -1.5px 0 0 rgba(255, 150, 96, .13),
+      inset 0 0 22px rgba(255, 255, 255, .07);
+    opacity: .8;
+    transition: opacity 260ms ease, box-shadow 260ms ease;
+  }
+  .disperse .g::after {
+    box-shadow:
+      inset 2.5px 0 0 rgba(110, 195, 255, .34),
+      inset -2.5px 0 0 rgba(255, 150, 96, .30),
+      inset 0 0 26px rgba(255, 255, 255, .09);
+    opacity: 1;
+  }
+
+  /* 实体内容层，保证文字不被滤镜影响 */
+  .g > span { position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 10px; }
+
+  /* ── 变体 ── */
+  .pill {
+    height: 56px;
+    padding: 0 26px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: .06em;
+  }
+  .pill.primary {
+    background: linear-gradient(180deg, rgba(217, 245, 166, .34), rgba(60, 96, 34, .22));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .7),
+      inset 0 -1px 0 rgba(40, 70, 20, .35),
+      inset 0 0 0 1px rgba(217, 245, 166, .30),
+      0 16px 40px rgba(120, 190, 60, .22);
+  }
+  .pill.primary:hover {
+    background: linear-gradient(180deg, rgba(217, 245, 166, .38), rgba(217, 245, 166, .14));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .85),
+      inset 0 -1px 0 rgba(40, 70, 20, .3),
+      inset 0 0 0 1px rgba(217, 245, 166, .38),
+      0 22px 52px rgba(120, 190, 60, .3);
+  }
+  .icon {
+    width: 56px; height: 56px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+  }
+  .icon svg { width: 22px; height: 22px; display: block; }
+  .squircle {
+    width: 96px; height: 96px;
+    border-radius: 30px;
+    display: grid; place-items: center;
+    font-size: 11px; letter-spacing: .18em; text-transform: uppercase;
+    color: var(--muted);
+  }
+  .squircle b { display: block; font-size: 24px; color: var(--ink); margin-bottom: 6px; font-weight: 600; letter-spacing: 0; }
+
+  /* 分段控件 */
+  .seg {
+    display: flex;
+    gap: 4px;
+    padding: 5px;
+    border-radius: 999px;
+  }
+  .seg .opt {
+    appearance: none; border: 0; background: transparent; cursor: pointer;
+    color: rgba(240, 247, 234, .58);
+    font: 500 12px/1 var(--ui);
+    letter-spacing: .1em;
+    padding: 11px 18px;
+    border-radius: 999px;
+    position: relative;
+    z-index: 2;
+    transition: color 220ms ease;
+  }
+  .seg .opt:hover { color: var(--ink); }
+  .seg .opt.on { color: #101a0c; }
+  .seg .thumb {
+    position: absolute;
+    top: 5px; bottom: 5px;
+    z-index: 1;
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: 0 6px 18px rgba(160, 220, 100, .28), inset 0 1px 0 rgba(255,255,255,.6);
+    transition: left 340ms cubic-bezier(.22,.8,.24,1), width 340ms cubic-bezier(.22,.8,.24,1);
+  }
+
+  /* 开关 */
+  .switch {
+    width: 76px; height: 44px;
+    border-radius: 999px;
+    padding: 4px;
+    display: block;
+  }
+  .switch .knob {
+    position: absolute;
+    top: 4px; left: 4px;
+    width: 36px; height: 36px;
+    border-radius: 50%;
+    background: rgba(240, 247, 234, .82);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255,255,255,.9);
+    transition: left 320ms cubic-bezier(.22,.8,.24,1), background 260ms ease;
+    z-index: 2;
+  }
+  .switch[aria-pressed="true"] .knob { left: 36px; background: var(--accent); }
+
+  /* ── 底部工具条（普通面板，不参与玻璃） ── */
+  .dock {
+    position: fixed;
+    z-index: 4;
+    left: 50%;
+    bottom: clamp(16px, 3.6vh, 38px);
+    transform: translate(-50%, 18px);
+    display: flex;
+    align-items: center;
+    gap: clamp(14px, 2vw, 26px);
+    padding: 13px 20px;
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, .10);
+    background: rgba(6, 12, 8, .72);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, .5);
+    backdrop-filter: blur(14px);
+    opacity: 0;
+    transition: opacity 500ms cubic-bezier(.22,.8,.24,1), transform 500ms cubic-bezier(.22,.8,.24,1);
+  }
+  .is-ready .dock { opacity: 1; transform: translate(-50%, 0); }
+  .ctl {
+    display: grid;
+    grid-template-columns: auto 132px auto;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    letter-spacing: .08em;
+    color: rgba(240, 247, 234, .68);
+  }
+  .ctl b { min-width: 2.6ch; text-align: right; font-weight: 500; color: rgba(240, 247, 234, .92); font-variant-numeric: tabular-nums; }
+  input[type="range"] {
+    appearance: none; -webkit-appearance: none;
+    width: 100%; height: 18px; margin: 0; background: transparent; cursor: ew-resize;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 2px; border-radius: 2px;
+    background: linear-gradient(90deg, rgba(217,245,166,.8), rgba(217,245,166,.2));
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 11px; height: 11px; margin-top: -4.5px;
+    border-radius: 50%; border: 0; background: #eefad8;
+    box-shadow: 0 0 0 4px rgba(217,245,166,.14), 0 2px 8px rgba(0,0,0,.45);
+  }
+  .tog {
+    appearance: none;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.04);
+    color: rgba(240,247,234,.7);
+    font: 500 11px/1 var(--ui);
+    letter-spacing: .1em;
+    padding: 9px 13px;
+    border-radius: 11px;
+    cursor: pointer;
+    display: flex; align-items: center; gap: 8px;
+    transition: color 200ms, border-color 200ms, background 200ms;
+  }
+  .tog i { width: 6px; height: 6px; border-radius: 50%; background: rgba(240,247,234,.25); transition: background 200ms, box-shadow 200ms; }
+  .tog:hover { color: var(--ink); }
+  .tog.on { color: var(--ink); border-color: rgba(217,245,166,.32); background: rgba(217,245,166,.14); }
+  .tog.on i { background: var(--accent); box-shadow: 0 0 10px rgba(217,245,166,.75); }
+
+  .note {
+    position: fixed;
+    z-index: 3;
+    right: clamp(18px, 4vw, 54px);
+    bottom: calc(clamp(16px, 3.6vh, 38px) + 78px);
+    font: 500 10px/1.8 var(--ui);
+    letter-spacing: .18em;
+    text-align: right;
+    text-transform: uppercase;
+    color: rgba(240,247,234,.28);
+    pointer-events: none;
+  }
+
+  @media (max-width: 720px) {
+    .bg-word { font-size: 96px; top: 12%; }
+    .stage { top: 46%; gap: 16px; }
+    .squircle { display: none; }
+    .dock { flex-wrap: wrap; justify-content: center; width: calc(100vw - 24px); }
+    .ctl { grid-template-columns: auto 1fr auto; }
+    .note { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .g, .dock, .head { transition-duration: 1ms !important; }
+  }
+</style>
+</head>
+<body>
+
+<div class="bg"></div>
+<div class="bg-word">GLASS</div>
+<div class="stripes" aria-hidden="true"></div>
+<div class="bg-note">Edge refraction · backdrop displacement · specular rim · chromatic fringe</div>
+
+<header class="head">
+  <div class="kicker">Zilux · Glass UI</div>
+  <h1>边缘折射按钮</h1>
+  <p class="sub">Backdrop displacement · bevel rim · press states</p>
+</header>
+
+<main class="stage">
+  <div class="row" id="row1">
+    <button class="g pill primary" type="button">
+      <span>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 2.6 13 8l-9 5.4V2.6Z" fill="currentColor"/></svg>
+        播放
+      </span>
+    </button>
+    <button class="g pill" type="button"><span>加入歌单</span></button>
+    <button class="g icon" type="button" aria-label="收藏">
+      <span>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 20s-7.2-4.4-7.2-9.4A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.2 3C19.2 15.6 12 20 12 20Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      </span>
+    </button>
+    <button class="g icon" type="button" aria-label="随机">
+      <span>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h3.2l9.6 10H20M4 17h3.2l3-3.2M14.4 8.6 17 7h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M17 4l3 3-3 3M17 14l3 3-3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+    </button>
+    <button class="g squircle" type="button"><span><b>12</b>队列</span></button>
+  </div>
+
+  <div class="row">
+    <div class="g seg" id="seg" role="tablist" aria-label="视图">
+      <div class="thumb" id="segThumb"></div>
+      <button class="opt on" type="button" role="tab" aria-selected="true">歌曲</button>
+      <button class="opt" type="button" role="tab" aria-selected="false">专辑</button>
+      <button class="opt" type="button" role="tab" aria-selected="false">歌手</button>
+    </div>
+
+    <button class="g switch" id="sw" type="button" aria-pressed="false" aria-label="随机播放">
+      <span class="knob"></span>
+    </button>
+  </div>
+</main>
+
+<div class="note">按住按钮看回弹<br />拖动滑块改折射</div>
+
+<div class="dock">
+  <label class="ctl"><span>折射</span><input id="s-refract" type="range" min="0" max="60" value="46" /><b id="v-refract">46</b></label>
+  <label class="ctl"><span>边宽</span><input id="s-band" type="range" min="4" max="28" value="14" /><b id="v-band">14</b></label>
+  <button class="tog on" id="tog-disperse" type="button"><i></i><span>色散</span></button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+  /* ───────────── 位移贴图：圆角矩形 SDF → 边缘向外的法线 ───────────── */
+  function sdRoundRect(px, py, hw, hh, r) {
+    const qx = Math.abs(px) - hw + r;
+    const qy = Math.abs(py) - hh + r;
+    const ox = Math.max(qx, 0), oy = Math.max(qy, 0);
+    return Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0) - r;
+  }
+
+  function buildDisplacementMap(w, h, radius, band) {
+    const W = Math.max(2, Math.round(w));
+    const H = Math.max(2, Math.round(h));
+    const r = clamp(radius, 0, Math.min(W, H) * 0.5);
+    const b = Math.max(2, Math.min(band, Math.min(W, H) * 0.45));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    const data = img.data;
+    const hw = W / 2, hh = H / 2;
+    const e = 0.75;
+
+    for (let y = 0; y < H; y++) {
+      const py = y + 0.5 - hh;
+      for (let x = 0; x < W; x++) {
+        const px = x + 0.5 - hw;
+        const sd = sdRoundRect(px, py, hw, hh, r);
+        const d = -sd;                       // >0 在内部
+        let s = clamp(d / b, 0, 1);
+        s = 1 - s * s * (3 - 2 * s);         // 边缘 1 → 内部 0
+        // SDF 梯度（向外）
+        let nx = sdRoundRect(px + e, py, hw, hh, r) - sdRoundRect(px - e, py, hw, hh, r);
+        let ny = sdRoundRect(px, py + e, hw, hh, r) - sdRoundRect(px, py - e, hw, hh, r);
+        const len = Math.hypot(nx, ny) || 1;
+        nx /= len; ny /= len;
+        const k = (y * W + x) * 4;
+        data[k] = 128 + nx * s * 120;
+        data[k + 1] = 128 + ny * s * 120;
+        data[k + 2] = 255;
+        data[k + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return { url: canvas.toDataURL('image/png'), w: W, h: H };
+  }
+
+  /* ───────────── 每个玻璃元素一个 filter ───────────── */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const defsHost = document.createElementNS(SVG_NS, 'svg');
+  defsHost.setAttribute('width', '0');
+  defsHost.setAttribute('height', '0');
+  defsHost.setAttribute('aria-hidden', 'true');
+  defsHost.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden';
+  document.body.appendChild(defsHost);
+
+  const settings = { scale: 46, band: 14, disperse: true };
+  const pieces = [];
+
+  function makePiece(el, index) {
+    const filter = document.createElementNS(SVG_NS, 'filter');
+    filter.setAttribute('id', 'rf-' + index);
+    filter.setAttribute('x', '-30%');
+    filter.setAttribute('y', '-30%');
+    filter.setAttribute('width', '160%');
+    filter.setAttribute('height', '160%');
+    filter.setAttribute('color-interpolation-filters', 'sRGB');
+
+    const feImage = document.createElementNS(SVG_NS, 'feImage');
+    feImage.setAttribute('x', '0');
+    feImage.setAttribute('y', '0');
+    feImage.setAttribute('preserveAspectRatio', 'none');
+    feImage.setAttribute('result', 'map');
+
+    const disp = document.createElementNS(SVG_NS, 'feDisplacementMap');
+    disp.setAttribute('in', 'SourceGraphic');
+    disp.setAttribute('in2', 'map');
+    disp.setAttribute('xChannelSelector', 'R');
+    disp.setAttribute('yChannelSelector', 'G');
+    disp.setAttribute('scale', String(settings.scale));
+
+    filter.append(feImage, disp);
+    defsHost.appendChild(filter);
+
+    const piece = { el, filter, feImage, disp, index, w: 0, h: 0 };
+    pieces.push(piece);
+
+    applyFilter(el, index);
+    return piece;
+  }
+
+  function applyFilter(el, index) {
+    const value = `url(#rf-${index}) blur(.35px) saturate(1.5) brightness(1.04)`;
+    el.style.backdropFilter = value;
+    el.style.webkitBackdropFilter = value;
+  }
+
+  function radiusOf(el) {
+    const cs = getComputedStyle(el);
+    const r = parseFloat(cs.borderTopLeftRadius) || 0;
+    return r;
+  }
+
+  function rebuild(piece) {
+    const rect = piece.el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (w === piece.w && h === piece.h && !piece.dirty) return;
+    piece.w = w; piece.h = h; piece.dirty = false;
+
+    const radius = Math.min(radiusOf(piece.el), Math.min(w, h) / 2);
+    const map = buildDisplacementMap(w, h, radius, settings.band);
+    piece.feImage.setAttribute('href', map.url);
+    piece.feImage.setAttribute('width', String(map.w));
+    piece.feImage.setAttribute('height', String(map.h));
+    piece.disp.setAttribute('scale', String(settings.scale));
+  }
+
+  function rebuildAll() {
+    pieces.forEach((p) => { p.dirty = true; rebuild(p); });
+  }
+
+  /* 注册所有 .g 元素 */
+  $$('.g').forEach((el, i) => {
+    if (el.classList.contains('seg')) {
+      // 分段控件：只给外框加折射，内部 thumb 是实色
+      makePiece(el, i);
+    } else {
+      makePiece(el, i);
+    }
+  });
+
+  const ro = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const piece = pieces.find((p) => p.el === entry.target);
+      if (piece) { piece.w = 0; rebuild(piece); }
+    }
+  });
+  pieces.forEach((p) => ro.observe(p.el));
+
+  /* ───────────── 滑块 / 开关 ───────────── */
+  const sRefract = $('#s-refract');
+  const vRefract = $('#v-refract');
+  const sBand = $('#s-band');
+  const vBand = $('#v-band');
+
+  sRefract.addEventListener('input', () => {
+    settings.scale = Number(sRefract.value);
+    vRefract.textContent = String(settings.scale);
+    pieces.forEach((p) => p.disp.setAttribute('scale', String(settings.scale)));
+  });
+  sBand.addEventListener('input', () => {
+    settings.band = Number(sBand.value);
+    vBand.textContent = String(settings.band);
+    rebuildAll();
+  });
+
+  const togDisperse = $('#tog-disperse');
+  togDisperse.addEventListener('click', () => {
+    settings.disperse = !settings.disperse;
+    document.body.classList.toggle('disperse', settings.disperse);
+    togDisperse.classList.toggle('on', settings.disperse);
+  });
+  document.body.classList.toggle('disperse', settings.disperse);
+
+  /* ───────────── 分段控件滑块 ───────────── */
+  const seg = $('#seg');
+  const thumb = $('#segThumb');
+  function moveThumb(btn, instant) {
+    if (instant) thumb.style.transition = 'none';
+    thumb.style.left = btn.offsetLeft + 'px';
+    thumb.style.width = btn.offsetWidth + 'px';
+    if (instant) requestAnimationFrame(() => { thumb.style.transition = ''; });
+  }
+  $$('.opt', seg).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('.opt', seg).forEach((b) => {
+        b.classList.toggle('on', b === btn);
+        b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+      });
+      moveThumb(btn, false);
+    });
+  });
+
+  const sw = $('#sw');
+  sw.addEventListener('click', () => {
+    const on = sw.getAttribute('aria-pressed') === 'true';
+    sw.setAttribute('aria-pressed', on ? 'false' : 'true');
+  });
+
+  /* ───────────── 入场 / 尺寸 ───────────── */
+  function layout() {
+    const active = $('.opt.on', seg);
+    if (active) moveThumb(active, true);
+    rebuildAll();
+  }
+
+  let raf = 0;
+  window.addEventListener('resize', () => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(layout);
+  });
+
+  requestAnimationFrame(() => {
+    document.body.classList.add('is-ready');
+    layout();
+    // 入场错峰：先按钮，后工具条
+    $$('.row .g').forEach((el, i) => {
+      el.style.transitionDelay = (i * 70) + 'ms, ' + (i * 70) + 'ms, 0ms, 0ms';
+      setTimeout(() => { el.style.transitionDelay = ''; }, 1200 + i * 70);
+    });
+  });
+
+  /* 调试接口 */
+  window.glassButtons = {
+    pieces,
+    settings,
+    rebuild: rebuildAll,
+    setScale(v) { sRefract.value = String(v); sRefract.dispatchEvent(new Event('input')); },
+    setBand(v) { sBand.value = String(v); sBand.dispatchEvent(new Event('input')); }
+  };
+})();
+</script>
+</body>
+</html>

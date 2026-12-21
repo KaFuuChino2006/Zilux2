@@ -13,6 +13,7 @@ interface ChromeLike {
 declare global {
   interface Window {
     chrome?: ChromeLike;
+    ziluxNativeSplash?: boolean;
   }
 }
 
@@ -164,6 +165,10 @@ export const host = {
   },
   toggleMaximize(): void {
     post({ v: 1, type: 'window', action: 'toggleMaximize' });
+  },
+  /** 真·全屏：宿主把主窗口铺满当前显示器并临时置顶盖住任务栏；完成后回推 window/fullscreen 事件。 */
+  toggleFullscreen(): void {
+    post({ v: 1, type: 'window', action: 'toggleFullscreen' });
   },
   close(): void {
     post({ v: 1, type: 'window', action: 'close' });
@@ -725,6 +730,32 @@ export function onMiniMode(handler: (enabled: boolean) => void): () => void {
   };
 }
 
+/* ---- 真·全屏（window v1：宿主回推 fullscreen 状态，ready 时也会补推） ---- */
+
+const fullscreenHandlers = new Set<(enabled: boolean) => void>();
+let fullscreenBound = false;
+
+export function onFullscreen(handler: (enabled: boolean) => void): () => void {
+  fullscreenHandlers.add(handler);
+  if (!fullscreenBound) {
+    fullscreenBound = true;
+    host.onMessage((message) => {
+      if (message.type !== 'window' || message.event !== 'fullscreen') return;
+      const enabled = message.enabled === true;
+      fullscreenHandlers.forEach((listener) => {
+        try {
+          listener(enabled);
+        } catch (err) {
+          console.warn('[bridge] fullscreen handler failed', err);
+        }
+      });
+    });
+  }
+  return () => {
+    fullscreenHandlers.delete(handler);
+  };
+}
+
 /* ---- Windows Now Playing / SMTC（media event v1，见 docs/zilux2-host-contract.md §11） ---- */
 
 export type MediaAction = 'play' | 'pause' | 'next' | 'prev' | 'stop' | 'seek';
@@ -747,6 +778,11 @@ export interface MediaState {
   queueIndex?: number;
   /** 主窗口音频低频段，供背景歌词的 AM 对角光使用；没有音频链路时不传。 */
   spectrum?: number[];
+  /** 当前歌曲真实下发的流信息与音质文案，供背景歌词的 AM 音质徽标使用。 */
+  streamInfo?: unknown;
+  streamQuality?: string;
+  /** 当前音量（0..1），供背景歌词的 AM 音量条回显。 */
+  volume?: number;
 }
 
 /** 宿主 → 页面：系统媒体键 / 浮层按钮。 */
@@ -786,6 +822,11 @@ export function reportMedia(state: MediaState): void {
   if (Array.isArray(state.queue)) payload.queue = state.queue;
   if (typeof state.queueIndex === 'number') payload.queueIndex = state.queueIndex;
   if (Array.isArray(state.spectrum) && state.spectrum.length > 0) payload.spectrum = state.spectrum;
+  if ('streamInfo' in state) payload.streamInfo = state.streamInfo ?? null;
+  if (typeof state.streamQuality === 'string') payload.streamQuality = state.streamQuality;
+  if (typeof state.volume === 'number' && Number.isFinite(state.volume)) {
+    payload.volume = Math.max(0, Math.min(1, state.volume));
+  }
   post({ v: 1, type: 'media', payload });
 }
 

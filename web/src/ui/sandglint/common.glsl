@@ -77,7 +77,7 @@ float dofWeight(float centerBlur,float centerLens,float blur,float lens){
     return clamp(weight,0.,1.);
 }
 
-// Per-word origin, cell size and extent. Times carry onset, release, palette and reveal duration.
+// Per-word origin, cell size and extent. Times carry onset, release, palette and sung fraction.
 uniform int wordCount;
 uniform vec4 words[24],wordTimes[24];
 uniform float lyricDelta;

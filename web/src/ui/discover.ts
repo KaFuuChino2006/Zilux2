@@ -43,6 +43,7 @@ import { sourceMeta } from '../online/sources';
 import { SOURCE_LABEL, type OnlineTrack } from '../online/types';
 import { h, icon, toast, fmtTime } from './dom';
 import { openSongInfo, songInfoView } from './songInfo';
+import { artistLine } from './artistLinksView';
 import { ui } from './theme';
 import { gradientCover } from './coverFallback';
 import { enableWheelScroll } from './wheelScroll';
@@ -64,15 +65,38 @@ export interface DiscoverHandlers {
   search(query: string): void;
   /** 内容落定后回调：app 用它发逐块入场（每块自己挑款、自己随机时间）。 */
   onRendered?(): void;
+  /** 下钻到榜单 / 歌手 / 专辑前回调：app 用它把「离开前」的发现页状态压入后退栈。 */
+  onBeforeNavigate?(): void;
+  /** 返回上一视图：交给 app 统一的后退栈，保证返回按钮与鼠标侧键走同一条路径。 */
+  onBack?(): void;
 }
 
-type DiscoverTab = 'charts' | 'playlists' | 'radio' | 'podcasts' | 'collections';
-type SourceFilter = 'all' | DiscoverSource;
-type ViewState =
+export type DiscoverTab = 'charts' | 'playlists' | 'radio' | 'podcasts' | 'collections';
+export type SourceFilter = 'all' | DiscoverSource;
+export type ViewState =
   | { kind: 'root' }
   | { kind: 'chart'; source: string; id: string }
   | { kind: 'artist'; source: string; id: string }
   | { kind: 'album'; source: string; id: string };
+
+/** 发现页内部导航状态快照（审阅 / 返回时恢复标签、筛选与下钻层叠栈）。 */
+export interface DiscoverNavState {
+  tab: DiscoverTab;
+  source: SourceFilter;
+  playlistCat: string;
+  playlistOrder: DiscoverOrder;
+  collectionKind: CollectionKind;
+  state: ViewState;
+  stack: ViewState[];
+}
+
+function cloneDiscoverView(view: ViewState): ViewState {
+  return view.kind === 'root' ? { kind: 'root' } : { ...view };
+}
+
+function discoverViewKey(view: ViewState): string {
+  return view.kind === 'root' ? 'root' : `${view.kind}:${view.source}:${view.id}`;
+}
 
 /* -------------------------------------------------------------------------- */
 /* 常量                                                                        */
@@ -152,6 +176,44 @@ export class DiscoverView {
     await this.render();
   }
 
+  /** 前进/后退用：冻结当前发现页（含下钻层叠）的状态。 */
+  captureNavState(): DiscoverNavState {
+    return {
+      tab: this.tab,
+      source: this.source,
+      playlistCat: this.playlistCat,
+      playlistOrder: this.playlistOrder,
+      collectionKind: this.collectionKind,
+      state: cloneDiscoverView(this.state),
+      stack: this.stack.map(cloneDiscoverView),
+    };
+  }
+
+  /** 前进/后退用：恢复发现页状态并立即重绘（异步结果仍由 seq 丢弃过期响应）。 */
+  restoreNavState(snapshot: DiscoverNavState): void {
+    this.tab = snapshot.tab;
+    this.source = snapshot.source;
+    this.playlistCat = snapshot.playlistCat;
+    this.playlistOrder = snapshot.playlistOrder;
+    this.collectionKind = snapshot.collectionKind;
+    this.state = cloneDiscoverView(snapshot.state);
+    this.stack = snapshot.stack.map(cloneDiscoverView);
+    void this.render();
+  }
+
+  /** 前进/后退签名：同一张榜单/同一位歌手/同一张专辑与层叠路径必须可区分。 */
+  navStateSignature(snapshot: DiscoverNavState = this.captureNavState()): string {
+    return [
+      snapshot.tab,
+      snapshot.source,
+      snapshot.playlistCat,
+      snapshot.playlistOrder,
+      snapshot.collectionKind,
+      discoverViewKey(snapshot.state),
+      snapshot.stack.map(discoverViewKey).join('>'),
+    ].join('/');
+  }
+
   /* -------------------------------- 渲染骨架 -------------------------------- */
 
   private async render(): Promise<void> {
@@ -216,6 +278,8 @@ export class DiscoverView {
   }
 
   private navigate(next: ViewState): void {
+    if (discoverViewKey(this.state) === discoverViewKey(next)) return;
+    this.handlers.onBeforeNavigate?.();
     if (this.state.kind !== 'root') this.stack.push(this.state);
     this.state = next;
     void this.render();
@@ -740,7 +804,10 @@ export class DiscoverView {
   private backBar(): HTMLElement {
     const bar = h('div', { class: 'disc-crumb' });
     const back = h('button', { class: 'disc-back', type: 'button', title: '返回发现' }, icon('chevron', 16), h('span', { text: '返回发现' }));
-    back.addEventListener('click', () => this.goBack());
+    back.addEventListener('click', () => {
+      if (this.handlers.onBack) this.handlers.onBack();
+      else this.goBack();
+    });
     bar.append(back);
     return bar;
   }
@@ -864,17 +931,8 @@ export class DiscoverView {
     );
 
     const sub = h('div', { class: 'disc-t-sub' });
-    const artistId = track.artistId;
-    if (artistId) {
-      const link = h('button', { class: 'disc-link', type: 'button', text: track.artist || '未知歌手' });
-      link.addEventListener('click', (event) => {
-        event.stopPropagation();
-        this.navigate({ kind: 'artist', source: track.source, id: artistId });
-      });
-      sub.append(link);
-    } else {
-      sub.append(h('span', { text: track.artist || '未知歌手' }));
-    }
+    // 多歌手逐个渲染为独立的行内 artist-link 按钮：点第几位就进哪位歌手的页面（id 缺省按名字解析）。
+    sub.append(artistLine('span', 'disc-artist', track));
     const albumId = track.albumId;
     if (track.album) {
       sub.append(h('span', { class: 'disc-sep', text: ' · ' }));

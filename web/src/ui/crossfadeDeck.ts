@@ -135,6 +135,7 @@ import { V3_DAILY_RECIPES, V3_RECIPE_BY_ID } from '../audio/v3/index';
 import { clearRecipePreset, recipePreset, saveRecipePreset } from '../audio/v3/presets';
 import { audibleIntroStart, regionLoudness, transitionMatchDb } from './transitionLoudness';
 import { h, toast, type Disposers } from './dom';
+import { createSegmented } from './switchControl';
 
 /* ------------------------------------------------------------------ */
 /* 设置（localStorage）                                                */
@@ -8592,67 +8593,28 @@ function segmentedControl<T extends string | number | boolean>(options: {
   items: ReadonlyArray<{ value: T; label: string; title?: string }>;
   onPick: (value: T) => void;
 }): SegmentedControl<T> {
-  const thumb = h('div', { class: 'quick-seg-thumb' });
-  const buttons = options.items.map((item) => {
-    const button = h('button', {
-      class: 'quick-seg-btn',
-      type: 'button',
-      'data-qa': `${options.qa}-item`,
-      [options.dataAttr]: String(item.value),
+  // 共享分段内核（switchControl.ts）：弹簧滑块、aria-pressed、键盘、resize 重排都由它负责；
+  // 这里保留旧适配器形状（paint / dispose / buttons），调用方无需改动。
+  // 选择权留给调用方：点击只回调 onPick，写库成功后由 paint(value) 驱动选中态。
+  const control = createSegmented<T>({
+    className: 'quick-seg-slider crossfade-seg',
+    rootAttrs: { 'data-qa': options.qa },
+    ariaKind: 'pressed',
+    selectOnClick: false,
+    items: options.items.map((item) => ({
+      value: item.value,
+      label: item.label,
       title: item.title ?? item.label,
-      text: item.label,
-    });
-    button.addEventListener('click', () => options.onPick(item.value));
-    return { value: item.value, button };
+      attrs: { 'data-qa': `${options.qa}-item`, [options.dataAttr]: String(item.value) },
+    })),
+    onPick: options.onPick,
   });
-  const root = h(
-    'div',
-    { class: 'quick-seg-slider crossfade-seg', 'data-qa': options.qa },
-    thumb,
-    ...buttons.map((item) => item.button),
-  );
-  let selected: T | null = null;
-  const place = (animate: boolean): void => {
-    const active = buttons.find((item) => item.value === selected)?.button;
-    if (!active) return;
-    if (!animate) thumb.style.transition = 'none';
-    thumb.style.width = `${active.offsetWidth}px`;
-    thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-    if (!animate) {
-      window.requestAnimationFrame(() => {
-        thumb.style.transition = '';
-      });
-    }
-  };
-  const paint = (value: T, animate = true): void => {
-    selected = value;
-    for (const item of buttons) {
-      const on = item.value === value;
-      item.button.classList.toggle('is-on', on);
-      item.button.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    place(animate);
-  };
-  let observer: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    // 设置面板/窗口宽度变化时跟着重排药丸，否则会停在旧位置。
-    observer = new ResizeObserver(() => place(false));
-    observer.observe(root);
-  }
-  const dispose = (): void => {
-    // 设置页每次重推都整页重建，observer 不释放就是无界堆积（每页 15~16 个）。
-    observer?.disconnect();
-    observer = null;
-  };
   return {
-    root,
-    buttons,
-    paint,
-    dispose,
-    setDisabled: (disabled) => {
-      root.classList.toggle('is-disabled', disabled);
-      for (const item of buttons) item.button.disabled = disabled;
-    },
+    root: control.root,
+    buttons: control.buttons,
+    paint: (value: T, animate = true) => control.setValue(value, { animate, silent: true }),
+    dispose: () => control.destroy(),
+    setDisabled: (disabled) => control.setDisabled(disabled),
   };
 }
 

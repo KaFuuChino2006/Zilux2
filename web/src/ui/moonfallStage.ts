@@ -204,6 +204,10 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     return g;
   }
   const stars = Array.from({ length: 1220 }, () => [rnd() * 2 - 1, rnd() * 2 - 1, rnd(), rnd(), rnd() * tau]);
+  // Stars are batched by colour and brightness so one path fill serves many
+  // of them instead of one canvas fill per star.
+  const starLevels = 24;
+  const starBuckets: number[][] = Array.from({ length: starLevels * 2 }, () => []);
   const groups = Array.from({ length: 18 }, () => {
     let x = 0,
       y = 0;
@@ -278,6 +282,7 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
   function resize() {
     W = root.clientWidth;
     H = root.clientHeight;
+    dropGlyphSprites();
     renderQuality = settings.quality;
     const maxWidth = [1280, 1920, 2880][renderQuality];
     dpr = min(2, maxWidth / W, (maxWidth * 0.67) / H, max(devicePixelRatio, renderQuality === 2 ? 1.5 : 1));
@@ -485,6 +490,7 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       driftY = -0.17 * cam.pitch * unit;
     const cs = cos(cam.roll * 0.58),
       sn = sin(cam.roll * 0.58);
+    for (let k = 0; k < starBuckets.length; k++) starBuckets[k].length = 0;
     for (let i = 0; i < (stars.length * settings.stars) / 100; i++) {
       const [x, y, z, l, q] = stars[i],
         a = phase + q;
@@ -498,14 +504,30 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       if (i % 37 === 5) diamond(sx, sy, 5.9 * r, v * 0.94, q * 0.12);
       else {
         if (l > 0.88) halo(sx, sy, r * 6, blue, v * 0.37);
-        const fill = color(i % 5 ? theme.star : pale, v * 0.84);
+        const level = min(starLevels - 1, round(v * 0.84 * 32));
+        const bucket = starBuckets[(i % 5 ? 0 : starLevels) + level];
+        bucket.push(sx, sy, r);
+      }
+    }
+    for (let k = 0; k < starBuckets.length; k++) {
+      const bucket = starBuckets[k];
+      if (!bucket.length) continue;
+      c.fillStyle = color(k < starLevels ? theme.star : pale, (k % starLevels) / 32);
+      c.beginPath();
+      for (let j = 0; j < bucket.length; j += 3) {
+        const sx = bucket[j],
+          sy = bucket[j + 1],
+          r = bucket[j + 2];
         // Subpixel stars need only coverage, not a tessellated arc.
         if (r * dpr < 0.68) {
           const half = max(0.29, r) * 0.886;
-          c.fillStyle = fill;
-          c.fillRect(sx - half, sy - half, 2 * half, 2 * half);
-        } else point(sx, sy, r, fill);
+          c.rect(sx - half, sy - half, 2 * half, 2 * half);
+        } else {
+          c.moveTo(sx + r, sy);
+          c.arc(sx, sy, r, 0, tau);
+        }
       }
+      c.fill();
     }
     if (settings.constellation)
       for (const [a, r, d, pts] of groups) {
@@ -720,41 +742,53 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       L = orbit(q, 0.455, down),
       R = orbit(q, r, down);
     // Edge strips stay radial in world space.
-    poly(
-      [a, b, B, A],
-      grad(a, b, [
-        [0, color(theme.glass, shade * 0.65)],
-        [0.63, color(theme.glassShade, shade * 0.87)],
-        [1, color(theme.glassEdge, shade * 0.68)],
-      ]),
-    );
+    if (main)
+      poly(
+        [a, b, B, A],
+        grad(a, b, [
+          [0, color(theme.glass, shade * 0.65)],
+          [0.63, color(theme.glassShade, shade * 0.87)],
+          [1, color(theme.glassEdge, shade * 0.68)],
+        ]),
+      );
+    else poly([a, b, B, A], color(theme.glassShade, shade * 0.8));
     poly([b, B, orbit(q, r, down, z), R], color(theme.riser, shade * 0.52));
-    poly(
-      [a, b, R, L],
-      grad(a, b, [
-        [0, color(theme.riserShade, shade * 0.64)],
-        [1, color(theme.riserEdge, shade * 0.45)],
-      ]),
-    );
+    if (main)
+      poly(
+        [a, b, R, L],
+        grad(a, b, [
+          [0, color(theme.riserShade, shade * 0.64)],
+          [1, color(theme.riserEdge, shade * 0.45)],
+        ]),
+      );
+    else poly([a, b, R, L], color(theme.riserShade, shade * 0.55));
     segment(L, R, w * 0.47, color(amber, shade * 0.64));
-    segment(a, L, w * 0.78, color(pale, shade));
-    segment(b, R, w * 0.82, color(pale, shade));
+    c.strokeStyle = color(pale, shade);
+    c.lineWidth = w * 0.8;
+    c.beginPath();
+    c.moveTo(a[0], a[1]);
+    c.lineTo(L[0], L[1]);
+    c.moveTo(b[0], b[1]);
+    c.lineTo(R[0], R[1]);
+    c.stroke();
     segment(b, B, w * 0.68, color(gold, shade * 0.75));
     segment(A, B, w * 0.5, color(pale, shade * 0.63));
     const k = main ? 0.015 : 0.055;
     const inner = orbit(q, 0.455 - k),
       outer = orbit(q, r + (main ? 0.082 : 0.013));
-    segment(
-      inner,
-      outer,
-      w * (main ? 2.02 : 1.46),
-      grad(inner, outer, [
-        [0, color(amber, 0.77 * shade)],
-        [0.26, color(pale, shade)],
-        [0.72, color(gold, (0.77 + 0.23 * glint) * shade)],
-        [1, color(pale, shade)],
-      ]),
-    );
+    if (main)
+      segment(
+        inner,
+        outer,
+        w * 2.02,
+        grad(inner, outer, [
+          [0, color(amber, 0.77 * shade)],
+          [0.26, color(pale, shade)],
+          [0.72, color(gold, (0.77 + 0.23 * glint) * shade)],
+          [1, color(pale, shade)],
+        ]),
+      );
+    else segment(inner, outer, w * 1.46, color(pale, shade * 0.92));
     if (main) {
       const beadRadius = lerp(0.465, r - 0.05, 0.5 + 0.5 * sin(time * 1.67 - q * 0.16));
       const runner = orbit(q, beadRadius, 0, z * 0.46);
@@ -772,34 +806,44 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     if (glint > 0.012) {
       const lit = alpha * glint;
       const flame = orbit(q, 0.45 + (r - 0.45) * (0.5 + 0.46 * sin(wave - PI * 0.5)));
-      poly(
-        [a, b, B, A],
-        grad(a, b, [
-          [0, color(pale, 0.71 * lit)],
-          [0.42, color(gold, 0.5 * lit)],
-          [1, color(gold, 0.16 * lit)],
-        ]),
-      );
+      poly([a, b, B, A], color(gold, 0.32 * lit));
       segment(inner, outer, w * 4.4, color(gold, 0.22 * lit));
       segment(inner, outer, w * 1.95, color(pale, lit));
       glow(flame, w * 21, gold, 0.58 * lit);
-      glow(inner, w * 15, gold, 0.45 * lit);
       if (main) spark(flame, w * 5, lit);
     }
     const next = q + 1;
     const nextRadius = radius(next);
     if (settings.rail) {
       const edge = color(gold, shade * 0.73);
-      segment(orbit(q, 0.401), orbit(next, 0.401), w * 0.88, edge);
-      segment(orbit(q, 0.385, 0.018), orbit(next, 0.385, 0.018), w * 0.58, color(gold, shade * 0.52));
-      segment(orbit(q, r + 0.115), orbit(next, nextRadius + 0.115), w * 0.86, edge);
-      segment(
-        orbit(q, r + 0.152, 0.018),
-        orbit(next, nextRadius + 0.152, 0.018),
-        w * 0.64,
-        color(gold, shade * 0.5),
-      );
-      segment(orbit(q, r + 0.35), orbit(next, nextRadius + 0.35), w * 0.56, color(gold, shade * 0.46));
+      const e1 = orbit(q, 0.401),
+        e2 = orbit(next, 0.401),
+        e3 = orbit(q, r + 0.115),
+        e4 = orbit(next, nextRadius + 0.115);
+      c.strokeStyle = edge;
+      c.lineWidth = w * 0.87;
+      c.beginPath();
+      c.moveTo(e1[0], e1[1]);
+      c.lineTo(e2[0], e2[1]);
+      c.moveTo(e3[0], e3[1]);
+      c.lineTo(e4[0], e4[1]);
+      c.stroke();
+      const f1 = orbit(q, 0.385, 0.018),
+        f2 = orbit(next, 0.385, 0.018),
+        f3 = orbit(q, r + 0.152, 0.018),
+        f4 = orbit(next, nextRadius + 0.152, 0.018),
+        f5 = orbit(q, r + 0.35),
+        f6 = orbit(next, nextRadius + 0.35);
+      c.strokeStyle = color(gold, shade * 0.5);
+      c.lineWidth = w * 0.6;
+      c.beginPath();
+      c.moveTo(f1[0], f1[1]);
+      c.lineTo(f2[0], f2[1]);
+      c.moveTo(f3[0], f3[1]);
+      c.lineTo(f4[0], f4[1]);
+      c.moveTo(f5[0], f5[1]);
+      c.lineTo(f6[0], f6[1]);
+      c.stroke();
     }
     // Two filaments cross above the inner rim. Their glints chase the swell.
     if (settings.threads)
@@ -1016,6 +1060,103 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     measurements.set(caption, result);
     return result;
   }
+  // Text is the most expensive thing on this canvas: shadowed gradient fillText
+  // for every glyph, every frame. Rasterise each glyph once (per lighting step)
+  // into a small sprite and blit it with the glyph transform instead.
+  const GLYPH_REF = 128;
+  type GlyphSprite = { canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number };
+  const inkSprites = new Map<string, GlyphSprite>();
+  const glintSprites = new Map<string, GlyphSprite>();
+  const glyphMeasure = canvas(8, 8);
+  function dropGlyphSprites() {
+    inkSprites.clear();
+    glintSprites.clear();
+  }
+  function glyphSprite(
+    style: 'ink' | 'glint',
+    family: string,
+    ch: string,
+    step: number,
+    st: ReturnType<typeof moonfallPalette>,
+    intensity: number,
+  ): GlyphSprite {
+    const cache = style === 'ink' ? inkSprites : glintSprites;
+    const key =
+      style +
+      '|' +
+      family +
+      '|' +
+      ch +
+      '|' +
+      step +
+      '|' +
+      round(intensity * 1000) +
+      '|' +
+      round(dpr * 100) +
+      '|' +
+      st.lyricLight +
+      '|' +
+      st.pearl +
+      '|' +
+      st.tint +
+      (style === 'glint' ? '|' + st.glint : '');
+    let sprite = cache.get(key);
+    if (sprite) {
+      // Refresh recency so a new lyric line cannot evict the glyphs still in use.
+      cache.delete(key);
+      cache.set(key, sprite);
+      return sprite;
+    }
+    const fontSpec = '400 ' + GLYPH_REF + 'px ' + family;
+    glyphMeasure.font = fontSpec;
+    // Measure against the same alignment the sprite is drawn with, otherwise
+    // the ink box is offset and the glyph gets cropped.
+    glyphMeasure.textAlign = 'center';
+    glyphMeasure.textBaseline = 'middle';
+    const m = glyphMeasure.measureText(ch);
+    let l = m.actualBoundingBoxLeft,
+      r = m.actualBoundingBoxRight,
+      asc = m.actualBoundingBoxAscent,
+      desc = m.actualBoundingBoxDescent;
+    if (!(l + r > 0) || !(asc + desc > 0)) {
+      l = r = GLYPH_REF * 0.5;
+      asc = GLYPH_REF * 0.88;
+      desc = GLYPH_REF * 0.22;
+    }
+    // Room for the soft shadow (~1.5x the blur radius) and antialiasing.
+    const pad = GLYPH_REF * (style === 'ink' ? 0.34 : 0.3);
+    const left = -(l + pad),
+      top = -(asc + pad),
+      right = r + pad,
+      bottom = desc + pad;
+    const scale = dpr;
+    const pixelW = Math.max(1, Math.ceil((right - left) * scale));
+    const pixelH = Math.max(1, Math.ceil((bottom - top) * scale));
+    const s = canvas(pixelW, pixelH);
+    s.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+    s.font = fontSpec;
+    s.textAlign = 'center';
+    s.textBaseline = 'middle';
+    if (style === 'ink') {
+      s.shadowColor = color(st.tint, 0.94);
+      s.shadowBlur = scale * GLYPH_REF * 0.12 * intensity;
+      const g = s.createLinearGradient(0, -GLYPH_REF * 0.55, 0, GLYPH_REF * 0.58);
+      g.addColorStop(0, color(st.lyricLight, 1));
+      g.addColorStop(0.48 + (0.28 * step) / 3, color(st.pearl, 1));
+      g.addColorStop(1, color(st.tint, 1));
+      s.fillStyle = g;
+    } else {
+      s.shadowColor = color(st.tint, 0.94);
+      s.shadowBlur = scale * GLYPH_REF * 0.18 * intensity;
+      s.fillStyle = color(st.glint, 1);
+    }
+    s.fillText(ch, 0, 0);
+    sprite = { canvas: s.canvas, x: left, y: top, w: pixelW / scale, h: pixelH / scale };
+    const cap = style === 'ink' ? (dpr > 1.5 ? 56 : 96) : dpr > 1.5 ? 24 : 32;
+    if (cache.size >= cap) cache.delete(cache.keys().next().value!);
+    cache.set(key, sprite);
+    return sprite;
+  }
   function motionAt(t: number) {
     const cycle = t / seconds + origin;
     const phase = (tau * wrap(t, total)) / total;
@@ -1128,6 +1269,9 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     }
     const opacity = smooth(0, 0.62, enter) * smooth(1, 0.28, leave);
     const { pearl, tint } = theme;
+    // During a palette crossfade quantise the blend for the glyph cache; the
+    // underlying colours are unchanged once the 0.76s fade settles.
+    const spriteTheme = fade ? fade.blend(round(mix * 4) / 4) : theme;
     const length = (side * extent) / rad;
     const Q = (f: number) => middle + (f - 0.5) * length;
     const pt = (f: number, r: number) => orbit(Q(f), r, -0.015);
@@ -1255,29 +1399,23 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       layers.push({
         depth: p[3] - 0.073,
         draw() {
+          const lit = settings.lyricWave ? rise : 1;
+          const ink = glyphSprite('ink', family, ch, round(lit * 3), spriteTheme, intensity);
+          const shine = glint > 0.02 ? glyphSprite('glint', family, ch, 3, spriteTheme, intensity) : undefined;
           c.save();
           c.globalAlpha *= alpha;
           glow(p, px * 1.65, theme.lyricShadow, settings.contrast * 0.009);
           c.translate(p[0], p[1]);
           c.rotate(tangent);
-          const scale = (0.52 + 0.48 * alpha) * (1 + 0.058 * glint);
+          const scale = ((0.52 + 0.48 * alpha) * (1 + 0.058 * glint) * px) / GLYPH_REF;
           c.scale(scale, scale);
-          c.font = '400 ' + px + 'px ' + family;
-          c.textAlign = 'center';
-          c.textBaseline = 'middle';
-          const lit = settings.lyricWave ? rise : 1;
-          c.shadowBlur = dpr * px * (0.12 + 0.28 * glint) * intensity;
-          c.shadowColor = color(tint, 0.94);
-          c.fillStyle = gradient(0, -px * 0.55, 0, px * 0.58, [
-            [0, color(theme.lyricLight, 1)],
-            [0.48 + 0.28 * lit, color(pearl, 1)],
-            [1, color(tint, 1)],
-          ]);
           c.globalAlpha *= 0.82 + 0.18 * lit;
-          c.fillText(ch, 0, 0);
-          if (glint > 0.02) {
-            c.fillStyle = color(theme.glint, glint * intensity);
-            c.fillText(ch, 0, 0);
+          c.drawImage(ink.canvas, ink.x, ink.y, ink.w, ink.h);
+          if (shine) {
+            const ga = c.globalAlpha;
+            c.globalAlpha = ga * glint * intensity;
+            c.drawImage(shine.canvas, shine.x, shine.y, shine.w, shine.h);
+            c.globalAlpha = ga;
           }
           c.restore();
         },
@@ -2231,6 +2369,7 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       font = fonts[settings.font];
       measurements.clear();
       mounts.clear();
+      dropGlyphSprites();
     }
     const colors = settings.followCover ? cover : null;
     const coverChanged = colors !== lastCover;
@@ -2240,6 +2379,7 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
         ? [colors.dominant, ...colors.palette].join('|')
         : settings.palette + ':' + settings.lyricColor;
       if (paletteKey !== key) {
+        dropGlyphSprites();
         const next = moonfallPalette(settings, colors);
         // Crossfade cached textures once per switch. Rebuilding the grain
         // on every animation frame would stall the camera on large displays.

@@ -5,6 +5,8 @@ import {
   planArrival,
   planPhrase,
   relaxArrivalTiming,
+  sandLead,
+  singingFront,
   type PhrasePose,
 } from './arrival';
 import { glyphEntranceSalt } from '../letterStage/layout';
@@ -253,7 +255,7 @@ function layout(ctx: CanvasRenderingContext2D, cue: Cue, aspect: number, s: Sett
   const seed = phraseSeed(text, cue.start);
   const fallback = [
     family,
-    '"Songti SC",SimSun,serif',
+    'Georgia,"Songti SC","Noto Serif CJK SC",SimSun,serif',
     '"Arial Rounded MT Bold","YouYuan",sans-serif',
     'KaiTi,"Kaiti SC",serif',
   ][s.font];
@@ -346,10 +348,20 @@ function layout(ctx: CanvasRenderingContext2D, cue: Cue, aspect: number, s: Sett
     word.spanInv = spanInv;
   }
   let entranceCursor = -Infinity;
+  const lead = sandLead(s);
   for (const word of words) {
-    entranceCursor = relaxArrivalTiming(word.parts, entranceCursor);
+    if (!lead) entranceCursor = relaxArrivalTiming(word.parts, entranceCursor);
     word.enterEnd = Math.max(word.times[0], ...word.parts.map((part) => part.enterEnd));
-    word.times[3] = word.enterEnd - word.times[0];
+    if (lead) {
+      const hold = s.release ? 0.19 : Math.min(0.19, s.hold * 0.001);
+      word.times[1] = Math.max(word.times[1], word.enterEnd + hold);
+    }
+  }
+  if (lead && s.release) {
+    // Rapid final syllables may still be gathering at the cue boundary.
+    // Keep the entire line on one release clock, including the pigment drop.
+    const end = Math.max(...words.map((word) => word.times[1]));
+    for (const word of words) word.times[1] = end;
   }
   const pivotX = (rectLeft + rectRight) * 0.5;
   const pivotY =
@@ -357,6 +369,12 @@ function layout(ctx: CanvasRenderingContext2D, cue: Cue, aspect: number, s: Sett
       Math.max(...words.map((word) => word.rect[1] + word.rect[2] * 1.27))) *
     0.5;
   const plan = planPhrase(phraseSeed(text + ':sentence', cue.start), s.sentenceTilt);
+  if (lead) {
+    // Keep the arriving grains near the projected ink on the fluid sheet.
+    plan.dx *= .15;
+    plan.dy *= .23;
+    plan.kick *= .32;
+  }
   return { words, plan, pivotX, pivotY };
 }
 export function createLettering() {
@@ -459,8 +477,9 @@ export function createLettering() {
     // Flakes can be 9 seconds old, and each swirl acts for 1.8 seconds.
     // Keep whole seconds so expiring an old event never changes its bucket's selection.
     const oldest = Math.floor(clock - 9 - 1.8);
+    const lead = sandLead(s);
     for (const cue of s.showLyrics ? score : []) {
-      if (cue.start > clock) break;
+      if (cue.start > clock + lead) break;
       if (cue.end + 0.6 < oldest) {
         cache.delete(cue);
         continue;
@@ -505,7 +524,7 @@ export function createLettering() {
         shift = (s.height < 40 ? -1 : 1) * height * t * t * (6 - t * (8 - 3 * t));
       }
       const sentenceDuration = s.sentenceTime * 0.001;
-      const elapsed = clock - cue.start;
+      const elapsed = clock - cue.start + lead;
       const phrase =
         s.sentence && elapsed >= 0
           ? phraseAt(block.plan, elapsed, sentenceDuration, block.pivotX, block.pivotY + shift)
@@ -513,7 +532,7 @@ export function createLettering() {
       for (const word of words) {
         word.shift = shift;
         word.phrase = phrase;
-        if (clock >= word.times[0] && clock < word.times[1] + s.dissolve * 0.001) visible.push(word);
+        if (clock >= word.times[0] - lead && clock < word.times[1] + s.dissolve * 0.001) visible.push(word);
         if (s.swirl && clock >= word.times[1] + 0.6 && word.times[1] + 0.6 >= oldest) {
           const [x, y, size, width] = word.drawRect;
           // Follow mode: the sheet mapping of the lyric layer is fixed by the
@@ -543,6 +562,7 @@ export function createLettering() {
       if (inSecond++ < 8) frame.vortices.set(v, frame.vortexCount++ * 4);
     }
     flights.count = flights.mask = 0;
+    flights.gathering = 0;
     frame.uploads.length = 0;
     frame.count = Math.min(visible.length, capacity);
     rows.length = frame.count;
@@ -550,7 +570,7 @@ export function createLettering() {
       const word = visible[visible.length - frame.count + i];
       frame.words.set(word.drawRect, i * 4);
       frame.words[i * 4 + 1] += word.shift;
-      if (clock >= word.times[0] && (clock < word.enterEnd || word.phrase))
+      if (clock < word.enterEnd || word.phrase)
         add(
           i,
           word.parts,
@@ -561,9 +581,10 @@ export function createLettering() {
           s.elasticSoft * 0.01,
           word.phrase,
         );
+      word.times[3] = singingFront(word.parts, clock, word.rect[3]);
+      frame.times.set(word.times, i * 4);
       if (rows[i] === word) continue;
       rows[i] = word;
-      frame.times.set(word.times, i * 4);
       frame.spans[i * 2] = word.spanLeft;
       frame.spans[i * 2 + 1] = word.spanInv;
       ctx.font = word.font;

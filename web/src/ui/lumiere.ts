@@ -56,7 +56,8 @@ function lyricsTextDigest(lines: LumiereSongInput['lines']): string {
   if (lines.length === 0) return '0';
   let hash = 0x811c9dc5;
   for (const line of lines) {
-    const text = `${line.text}\u0000${line.translation}`;
+    const words = line.words.map((word) => `${word.startMs}:${word.endMs}:${word.text}`).join(',');
+    const text = `${line.text}\u0000${line.translation}\u0000${words}`;
     for (let index = 0; index < text.length; index += 1) {
       hash ^= text.charCodeAt(index);
       hash = Math.imul(hash, 0x01000193) >>> 0;

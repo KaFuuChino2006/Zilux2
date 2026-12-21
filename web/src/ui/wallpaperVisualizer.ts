@@ -77,8 +77,9 @@ export class WallpaperVisualizer {
     });
 
     // 「音频反应」关掉时立刻停画并清空，不留最后一帧；重新打开再恢复。
-    onSettingsChange(() => {
-      if (!getSettings().playback.audioReactive) this.stop();
+    onSettingsChange(({ playback }, { previous }) => {
+      if (playback.audioReactive === previous.playback.audioReactive) return;
+      if (!playback.audioReactive) this.stop();
       else if (this.enabled) this.start();
     });
   }

@@ -6,7 +6,7 @@
 
 import { host, type HostMessage } from '../core/bridge';
 import type { OnlineInfo, OnlineLyric, OnlineSearchResult, OnlineSource, OnlineTrack, StreamQuality } from './types';
-import { initSourceDescriptors, type SourceDescriptor } from './sources';
+import { initSourceDescriptors, sourceDescriptors, type SourceDescriptor } from './sources';
 
 export class OnlineError extends Error {
   readonly code: string;
@@ -187,6 +187,35 @@ export async function searchOnline(
     { source, q: keyword, limit: String(limit) },
     SEARCH_TIMEOUT_MS,
   );
+}
+
+/** 「设置 → 开发者选项 → API 响应检测」的单平台结果。 */
+export type OnlineSourceProbeStatus = 'ok' | 'empty' | 'timeout' | 'error';
+
+export interface OnlineSourceProbe {
+  source: string;
+  label: string;
+  short?: string;
+  accent?: string;
+  api: string;
+  /** 接口是否给出了正常响应（ok / empty 为 true）。 */
+  ok: boolean;
+  status: OnlineSourceProbeStatus;
+  latencyMs: number;
+  tracks: number;
+  message: string;
+}
+
+export interface OnlineSourceProbeReport {
+  checkedAt: string;
+  query: string;
+  tookMs: number;
+  sources: OnlineSourceProbe[];
+}
+
+/** 并行调用宿主已接入的全部音乐平台搜索接口，只读检测并返回每个 API 的响应情况。 */
+export async function probeOnlineSources(): Promise<OnlineSourceProbeReport> {
+  return api<OnlineSourceProbeReport>('/api/sources/probe', {}, 30_000);
 }
 
 /** 宿主侧封面取色结果（页面 canvas 取不到像素时的可靠路径）。 */
@@ -586,11 +615,35 @@ function mockApi<T>(path: string, params: Record<string, string>): Promise<T> {
   if (path === '/api/lyric') {
     return Promise.resolve(mockLyric(params.source as OnlineSource, params.id ?? '') as T);
   }
+  if (path === '/api/sources/probe') {
+    return Promise.resolve(mockSourceProbe() as T);
+  }
   // 题材/歌单：首页「风格分类」下拉要用它们，缺了在 ?mock=1 下会整块报「推荐暂时无法加载」，
   // 也就没法在本地验收下拉本身的样式。
   const discover = mockDiscoverApi<T>(path, params);
   if (discover) return discover;
   return Promise.reject(new OnlineError('mock-unsupported', '演示模式下不支持该接口'));
+}
+
+function mockSourceProbe(): OnlineSourceProbeReport {
+  const sources: OnlineSourceProbe[] = sourceDescriptors().map((item, index) => ({
+    source: item.id,
+    label: item.label,
+    short: item.short,
+    accent: item.accent,
+    api: `/api/search?source=${encodeURIComponent(item.id)}`,
+    ok: true,
+    status: 'ok',
+    latencyMs: 42 + index * 13,
+    tracks: 3,
+    message: '接口响应正常',
+  }));
+  return {
+    checkedAt: new Date().toISOString(),
+    query: '周杰伦',
+    tookMs: 86,
+    sources,
+  };
 }
 
 /** 只给「发现」那几条只读接口用的假数据；不是这些路径就返回 null，由调用方继续走真实请求。 */
@@ -650,4 +703,3 @@ export async function recordRecent(track: OnlineTrack): Promise<void> {
     // 记录历史失败不影响播放
   }
 }
-

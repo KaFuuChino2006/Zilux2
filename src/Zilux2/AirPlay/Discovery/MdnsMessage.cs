@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 
@@ -546,21 +547,54 @@ internal static class MdnsQueryWriter
             throw new ArgumentException("查询名过多", nameof(serviceTypes));
         }
 
+        return BuildRecordQuery(names.Select(name => (name, DnsRecordType.Ptr)));
+    }
+
+    /// <summary>
+    /// 构造按需追问的 mDNS 查询（例如已知实例名时直接问 SRV/TXT，已知 SRV target 时问 A/AAAA）。
+    /// 同一 <c>(名称, 类型)</c> 只写一次，最多 64 条问题，避免异常输入放大报文。
+    /// </summary>
+    public static byte[] BuildRecordQuery(IEnumerable<(string Name, DnsRecordType Type)> questions)
+    {
+        var unique = new List<(string Name, DnsRecordType Type)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawName, type) in questions)
+        {
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                continue;
+            }
+            string name = NormalizeName(rawName);
+            if (!seen.Add($"{type}|{name}"))
+            {
+                continue;
+            }
+            unique.Add((name, type));
+            if (unique.Count >= 64)
+            {
+                break;
+            }
+        }
+        if (unique.Count == 0)
+        {
+            throw new ArgumentException("至少需要一个查询问题", nameof(questions));
+        }
+
         using var stream = new MemoryStream(64);
         Span<byte> header = stackalloc byte[DnsMessage.HeaderSize];
         header.Clear();
         BinaryPrimitives.WriteUInt16BigEndian(header, 0); // 事务 ID：mDNS 固定为 0
         BinaryPrimitives.WriteUInt16BigEndian(header.Slice(2), 0); // standard query，非响应
-        BinaryPrimitives.WriteUInt16BigEndian(header.Slice(4), (ushort)names.Count);
+        BinaryPrimitives.WriteUInt16BigEndian(header.Slice(4), (ushort)unique.Count);
         // an/ns/ar 均为 0
         stream.Write(header);
 
         // CA2014：stackalloc 必须放在循环外复用，避免每轮迭代增长栈帧。
         Span<byte> questionTail = stackalloc byte[4];
-        foreach (var name in names)
+        foreach (var (name, type) in unique)
         {
             WriteName(stream, name);
-            BinaryPrimitives.WriteUInt16BigEndian(questionTail, (ushort)DnsRecordType.Ptr);
+            BinaryPrimitives.WriteUInt16BigEndian(questionTail, (ushort)type);
             BinaryPrimitives.WriteUInt16BigEndian(questionTail.Slice(2), (ushort)DnsClass.In);
             stream.Write(questionTail);
         }

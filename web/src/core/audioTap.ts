@@ -97,16 +97,14 @@ registerProcessor('zilux-tap', ZiluxTapProcessor);
 const NATIVE_BLOCK_FRAMES = 1024;
 
 /**
- * 原生音频输出处理器：把最终立体声混音按块以 Float32 原样交给主线程，再经宿主桥送给
- * Zilux2.exe 的 WASAPI 渲染器。这里绝不做 int16/限幅转换，保持与页面内完全相同的电平精度。
+ * 直接写入可转移的交错 Float32 包，避免实时线程每个量子创建切片、整包再拷贝一次。
  */
 const NATIVE_WORKLET_SOURCE = `
 class ZiluxNativeOutProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.block = ${NATIVE_BLOCK_FRAMES};
-    this.left = new Float32Array(this.block);
-    this.right = new Float32Array(this.block);
+    this.pcm = new Float32Array(this.block * 2);
     this.filled = 0;
     this.stopped = false;
     this.port.onmessage = (event) => {
@@ -117,8 +115,7 @@ class ZiluxNativeOutProcessor extends AudioWorkletProcessor {
       const next = Number(event.data && event.data.block);
       if (Number.isFinite(next) && next >= 128 && next <= 8192 && next !== this.block) {
         this.block = Math.round(next);
-        this.left = new Float32Array(this.block);
-        this.right = new Float32Array(this.block);
+        this.pcm = new Float32Array(this.block * 2);
         this.filled = 0;
       }
     };
@@ -134,19 +131,17 @@ class ZiluxNativeOutProcessor extends AudioWorkletProcessor {
     let offset = 0;
     while (offset < left.length) {
       const take = Math.min(left.length - offset, this.block - this.filled);
-      this.left.set(left.subarray(offset, offset + take), this.filled);
-      this.right.set(right.subarray(offset, offset + take), this.filled);
+      for (let i = 0; i < take; i++) {
+        const dst = (this.filled + i) * 2;
+        this.pcm[dst] = left[offset + i];
+        this.pcm[dst + 1] = right[offset + i];
+      }
       this.filled += take;
       offset += take;
       if (this.filled === this.block) {
-        const pcm = new Float32Array(this.block * 2);
-        for (let i = 0; i < this.block; i += 1) {
-          pcm[i * 2] = this.left[i] ?? 0;
-          pcm[i * 2 + 1] = this.right[i] ?? 0;
-        }
+        const pcm = this.pcm;
         this.port.postMessage({ pcm }, [pcm.buffer]);
-        this.left = new Float32Array(this.block);
-        this.right = new Float32Array(this.block);
+        this.pcm = new Float32Array(this.block * 2);
         this.filled = 0;
       }
     }

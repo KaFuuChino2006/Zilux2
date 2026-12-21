@@ -16,7 +16,7 @@ const NAME_SOURCES: OnlineSource[] = ['netease', 'qq', 'kugou', 'mvmp3'];
 
 let page: HTMLElement | null = null;
 let albumPage: HTMLElement | null = null;
-let topBack: HTMLButtonElement | null = null;
+let onPageClose: (() => void) | null = null;
 let pageToken = 0;
 let albumToken = 0;
 let albumUnsubscribe: (() => void) | null = null;
@@ -101,50 +101,7 @@ async function loadByName(
   return { tracks: all.slice(0, 30), source: all[0]?.source ?? null };
 }
 
-
-let insetCleanup: (() => void) | null = null;
-
-/** 页面只占顶栏与播放条之间的导航区，跟随播放条展开/收起实时收放。 */
-function syncArtistPageInsets(root: HTMLElement): void {
-  insetCleanup?.();
-  const apply = (): void => {
-    const topbar = document.querySelector<HTMLElement>('.topbar');
-    const player = document.querySelector<HTMLElement>('.playerbar-wrap');
-    const top = Math.round(topbar?.getBoundingClientRect().bottom || 84);
-    const playerTop = player?.getBoundingClientRect().top;
-    const bottom = playerTop && Number.isFinite(playerTop)
-      ? Math.max(0, Math.round(window.innerHeight - playerTop))
-      : 106;
-    root.style.setProperty('--artist-top', `${top}px`);
-    root.style.setProperty('--artist-bottom', `${bottom}px`);
-  };
-  apply();
-  // 原来 400ms 轮询读两次 gBCR，页面存活期间一直在强制布局。
-  // 顶栏高度和播放条位置都由 .topbar / .playerbar-wrap 的盒模型变化驱动，
-  // 用 ResizeObserver 精确跟随；过渡期间再补两帧兜底。
-  const topbar = document.querySelector<HTMLElement>('.topbar');
-  const player = document.querySelector<HTMLElement>('.playerbar-wrap');
-  const ro = new ResizeObserver(() => apply());
-  if (topbar) ro.observe(topbar);
-  if (player) ro.observe(player);
-  const onTransitionEnd = (): void => apply();
-  player?.addEventListener('transitionend', onTransitionEnd);
-  window.addEventListener('resize', apply);
-  insetCleanup = () => {
-    ro.disconnect();
-    player?.removeEventListener('transitionend', onTransitionEnd);
-    window.removeEventListener('resize', apply);
-  };
-}
-
-function clearArtistPageInsets(): void {
-  insetCleanup?.();
-  insetCleanup = null;
-}
-
-function ensureTopBack(): void {
-  if (topBack) return;
-  const host = document.querySelector('.app') ?? document.body;
+function addTopBack(host: HTMLElement): void {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'artist-page-topback';
@@ -152,39 +109,38 @@ function ensureTopBack(): void {
   button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 3.2 5.2 8l5 4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>歌手</span>';
   button.addEventListener('click', (event) => {
     event.stopPropagation();
-    if (albumPage) closeAlbumPage();
-    else closeArtistPage();
+    backFromArtist();
   });
   host.append(button);
-  topBack = button;
 }
 
-function paintTopBack(label: string): void {
-  ensureTopBack();
-  const text = topBack?.querySelector('span');
-  if (text) text.textContent = label;
+function showAlbum(open: boolean): void {
+  if (!page) return;
+  page.inert = open;
+  const label = page.parentElement?.querySelector('.artist-page-topback span');
+  if (label) label.textContent = open ? '专辑' : '歌手';
 }
 
-function closePage(): void {
-  clearArtistPageInsets();
+export function closeArtistPage(): void {
+  if (!page) return;
+  const host = page.parentElement;
   pageUnsubscribe?.();
   pageUnsubscribe = null;
-  page?.remove();
   page = null;
   pageToken += 1;
   closeAlbumPage();
-  document.body.classList.remove('artist-page-open');
+  host?.remove();
+  onPageClose?.();
+  onPageClose = null;
 }
 
 function closeAlbumPage(): void {
-  clearArtistPageInsets();
   albumUnsubscribe?.();
   albumUnsubscribe = null;
   albumPage?.remove();
   albumPage = null;
   albumToken += 1;
-  if (page) paintTopBack('歌手');
-  if (!page) document.body.classList.remove('artist-page-open');
+  showAlbum(false);
 }
 
 function renderSectionHead(index: string, title: string, meta: string): HTMLElement {
@@ -239,7 +195,6 @@ function renderArtistPlayAll(host: HTMLElement, tracks: OnlineTrack[]): void {
     event.stopPropagation();
     if (list.length === 0) return;
     playQueue(list, 0, true);
-    window.setTimeout(keepArtistPageOpen, 30);
   });
   actions.append(button);
   info.append(actions);
@@ -250,7 +205,6 @@ function renderSongs(
   tracks: OnlineTrack[],
   title = '热门歌曲',
   index = '01',
-  options: { stay?: boolean; onPlay?: (track: OnlineTrack, index: number) => void } = {},
 ): (() => void) | undefined {
   const section = el('section', 'artist-page-section');
   section.append(renderSectionHead(index, title, `${tracks.length} 首`));
@@ -280,9 +234,6 @@ function renderSongs(
     row.addEventListener('click', (event) => {
       event.stopPropagation();
       playQueue(queue, i, true);
-      options.onPlay?.(track, i);
-      if (!options.stay) closePage();
-      else window.setTimeout(keepArtistPageOpen, 30);
     });
     row.addEventListener('contextmenu', (event) => {
       event.preventDefault();
@@ -296,16 +247,15 @@ function renderSongs(
   });
   section.append(list);
   host.append(section);
-  if (options.stay) {
-    const sync = (player: PlayerState): void => {
-      const current = player.track ? trackKey(player.track) : '';
-      rows.forEach(({ row, track }) => {
-        row.classList.toggle('is-playing', !!current && trackKey(track) === current);
-      });
-    };
-    return onPlayer(sync);
-  }
-  return undefined;
+  let previous: string | undefined;
+  return onPlayer((player: PlayerState) => {
+    const current = player.track ? trackKey(player.track) : '';
+    if (current === previous) return;
+    previous = current;
+    rows.forEach(({ row, track }) => {
+      row.classList.toggle('is-playing', !!current && trackKey(track) === current);
+    });
+  });
 }
 
 function renderAlbums(
@@ -344,38 +294,27 @@ function renderAlbums(
  * source 只是展示用，名字兜底会跨平台搜。
  */
 export async function openArtistPage(
+  stage: HTMLElement,
+  onClose: () => void,
   source: string,
   name: string,
   id?: string | null,
 ): Promise<void> {
   const cleanName = name.trim();
   if (!cleanName) return;
-  clearArtistPageInsets();
-  closePage();
+  closeArtistPage();
+  onPageClose = onClose;
   const token = ++pageToken;
+  const host = el('div', 'artist-host');
   const root = el('div', 'artist-page');
-  root.setAttribute('role', 'dialog');
+  root.setAttribute('role', 'region');
   root.setAttribute('aria-label', `歌手 ${cleanName}`);
-
   const body = el('div', 'artist-page-body');
   root.append(body);
-  (document.querySelector('.app') ?? document.body).append(root);
-  document.body.classList.add('artist-page-open');
-  paintTopBack('歌手');
-  syncArtistPageInsets(root);
+  host.append(root);
+  addTopBack(host);
+  stage.append(host);
   page = root;
-
-  const onKey = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') {
-      if (albumPage) return;
-      window.removeEventListener('keydown', onKey, true);
-      closePage();
-    }
-  };
-  window.addEventListener('keydown', onKey, true);
-  root.addEventListener('click', (event) => {
-    if (event.target === root) closePage();
-  });
 
   const imageName = cleanName.split(/\s*\/\s*/)[0] || cleanName;
   const fallbackImage = onlineEndpoint('/api/artist/image', { name: imageName });
@@ -399,14 +338,14 @@ export async function openArtistPage(
       const playable = detail.hotSongs.filter((track) => track.playable).map(fromDiscover);
       renderArtistPlayAll(body, playable);
       pageUnsubscribe?.();
-      pageUnsubscribe = renderSongs(body, playable, '热门歌曲', '01', { stay: true });
+      pageUnsubscribe = renderSongs(body, playable, '热门歌曲', '01');
       renderAlbums(body, detail.albums, detail.source);
       if (playable.length === 0) {
         const fallback = await loadByName(cleanName, source);
         if (token === pageToken && fallback.tracks.length > 0) {
           renderArtistPlayAll(body, fallback.tracks);
           pageUnsubscribe?.();
-          pageUnsubscribe = renderSongs(body, fallback.tracks, '同名歌曲', '01', { stay: true });
+          pageUnsubscribe = renderSongs(body, fallback.tracks, '同名歌曲', '01');
         }
       }
       return;
@@ -433,45 +372,32 @@ export async function openArtistPage(
     );
     renderArtistPlayAll(body, fallback.tracks);
     pageUnsubscribe?.();
-    pageUnsubscribe = renderSongs(body, fallback.tracks, fallback.tracks.length > 0 ? '同名歌曲' : '歌曲', '01', { stay: true });
+    pageUnsubscribe = renderSongs(body, fallback.tracks, fallback.tracks.length > 0 ? '同名歌曲' : '歌曲', '01');
   } catch {
     loading.textContent = '加载歌手页失败，请稍后重试。';
   }
 }
 
 /** 在歌手页上叠加专辑页；返回只关专辑，歌手页仍在下面。 */
-export async function openAlbumPage(
+async function openAlbumPage(
   source: string,
   id: string,
   fallbackTitle = '专辑',
 ): Promise<void> {
-  if (!id) return;
+  const host = page?.parentElement;
+  if (!id || !host) return;
   albumUnsubscribe?.();
   albumUnsubscribe = null;
   albumPage?.remove();
   const token = ++albumToken;
   const root = el('div', 'artist-page artist-page--album');
-  root.setAttribute('role', 'dialog');
+  root.setAttribute('role', 'region');
   root.setAttribute('aria-label', `专辑 ${fallbackTitle}`);
   const body = el('div', 'artist-page-body');
   root.append(body);
-  (document.querySelector('.app') ?? document.body).append(root);
-  document.body.classList.add('artist-page-open');
-  paintTopBack('专辑');
-  syncArtistPageInsets(root);
+  host.append(root);
   albumPage = root;
-
-  const onKey = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') {
-      event.stopImmediatePropagation();
-      window.removeEventListener('keydown', onKey, true);
-      closeAlbumPage();
-    }
-  };
-  window.addEventListener('keydown', onKey, true);
-  root.addEventListener('click', (event) => {
-    if (event.target === root) closeAlbumPage();
-  });
+  showAlbum(true);
 
   const loading = el('p', 'artist-page-empty', '正在打开专辑…');
   body.append(loading);
@@ -506,7 +432,6 @@ export async function openAlbumPage(
       event.stopPropagation();
       if (playable.length === 0) return;
       playQueue(playable, 0, true);
-      window.setTimeout(keepArtistPageOpen, 30);
     });
     actions.append(playAll);
     info.append(chips, actions);
@@ -533,43 +458,20 @@ export async function openAlbumPage(
       playable,
       '曲目',
       '01',
-      { stay: true },
     ) ?? null;
   } catch {
     loading.textContent = '这张专辑暂时打不开，请稍后重试。';
   }
 }
 
-/** 页面切走/退出时清理。 */
-/**
- * 播放会触发全局 onPlayer → 页面重排；专辑页必须留在这层，不能被带回主界面。
- * 如果重排把节点摘掉，就原位挂回 .app，并恢复页面态。
- */
-export function keepArtistPageOpen(): void {
-  const target = albumPage ?? page;
-  if (!target) return;
-  const host = document.querySelector('.app') ?? document.body;
-  if (target.parentElement !== host) {
-    const scrollTop = target.scrollTop;
-    host.append(target);
-    target.scrollTop = scrollTop;
-  }
-  document.body.classList.add('artist-page-open');
-  paintTopBack(albumPage ? '专辑' : '歌手');
-}
-
-export function closeArtistPage(): void {
-  closePage();
+/** 返回只退出一层，保留底下的页面和滚动位置。 */
+export function backFromArtist(): boolean {
+  if (!page) return false;
+  if (albumPage) closeAlbumPage();
+  else closeArtistPage();
+  return true;
 }
 
 export function isArtistPageOpen(): boolean {
   return page !== null;
-}
-
-export function isArtistAlbumOpen(): boolean {
-  return albumPage !== null;
-}
-
-export function closeArtistAlbum(): void {
-  closeAlbumPage();
 }

@@ -20,6 +20,50 @@ const moduleDir = path.join(__dirname, '../src/ui/sandglint');
 const { createDirector } = load(path.join(moduleDir, 'director'));
 const { defaults, choices, read } = load(path.join(moduleDir, 'settings'));
 const { camera, glyphCamera, sheet, sheetLayout } = load(path.join(moduleDir, 'camera'));
+const { planArrival, createFlights, singingFront } = load(path.join(moduleDir, 'arrival'));
+
+test('闪粉在音节之前聚起，落定后停止粒子绘制，回拖时轨迹一致', () => {
+  const ctx = { measureText: text => ({
+    width: 100 * text.length, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 86,
+  }) };
+  const timing = { start: 3, end: 5, ticks: [{ start: 3000, end: 4400 }, { start: 4400, end: 5000 }] };
+  const run = (entry) => planArrival(ctx, '星河', 2, 506, 21, { ...defaults, entry }, timing);
+  for (const entry of [8, 9, 10, 11]) {
+    const parts = run(entry);
+    assert.equal(parts.length, 2);
+    assert.ok(parts[0].start < 3 && parts[0].enterEnd > 3);
+    assert.equal(parts[1].route, parts[0].route);
+    assert.equal(parts[1].onset, 4.4);
+    assert.ok(singingFront(parts, 4.2, 2) < 0.5);
+    assert.ok(singingFront(parts, 4.7, 2) > 0.5);
+    function positions(t) {
+      const { flights, add } = createFlights();
+      add(0, parts, { rect: [0, 0, 1, 2], shift: 0 }, t, 1, 1, 0.5);
+      return flights.grains.slice(0, flights.gathering * 12);
+    }
+    const before = positions(2.8);
+    assert.equal(before.length, 12);
+    assert.equal(positions(5.1).length, 0);
+    assert.deepEqual(positions(2.8), before);
+  }
+  assert.equal(run(0)[0].start, 3);
+  assert.equal(run(7)[0].route, 0);
+});
+
+test('流砂混合沿用旧混合的位置，保留单项入场和已有的字体选择', () => {
+  const stored = (version, entry, font) => {
+    globalThis.localStorage = { getItem: () => JSON.stringify({ version, entry, font }) };
+    return read();
+  };
+  try {
+    assert.equal(stored(5, 0, 0).entry, 8);
+    assert.equal(stored(5, 0, 3).font, 3);
+    assert.equal(stored(5, 4, 0).entry, 4);
+    assert.equal(stored(6, 0, 0).entry, 0);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
 
 const cues = [
   { index: 0, start: 1, end: 4, first: 1, last: 3.6 },

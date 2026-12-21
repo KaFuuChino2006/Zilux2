@@ -1,0 +1,271 @@
+/* The lens supplies the rim. Keep the surface and its controls shadow-free. */
+/* Registered ink tokens let Web Animations interpolate a local light/dark
+   flip smoothly over ~620ms, without overriding each glass control's own
+   transform / opacity transitions. */
+@property --text { syntax: '<color>'; inherits: true; initial-value: #1b1d23; }
+@property --text-soft { syntax: '<color>'; inherits: true; initial-value: #3c4149; }
+@property --muted { syntax: '<color>'; inherits: true; initial-value: #565c66; }
+@property --line { syntax: '<color>'; inherits: true; initial-value: rgb(27 29 35 / .10); }
+@property --line-strong { syntax: '<color>'; inherits: true; initial-value: rgb(27 29 35 / .18); }
+@property --overlay-rgb { syntax: '<number>+'; inherits: true; initial-value: 27 29 35; }
+@property --ink-rgb { syntax: '<number>+'; inherits: true; initial-value: 255 255 255; }
+@property --surface { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .72); }
+@property --surface-strong { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .90); }
+@property --surface-hover { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .97); }
+@property --panel { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .74); }
+@property --panel-solid { syntax: '<color>'; inherits: true; initial-value: #ffffff; }
+@property --panel-strong { syntax: '<color>'; inherits: true; initial-value: #ffffff; }
+@property --panel-raised { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .90); }
+@property --rail-bg { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .62); }
+@property --lens-line { syntax: '<color>'; inherits: true; initial-value: rgb(36 43 60 / .13); }
+@property --lens-edge { syntax: '<color>'; inherits: true; initial-value: rgb(36 43 60 / .13); }
+@property --accent { syntax: '<color>'; inherits: true; initial-value: #cf7590; }
+@property --accent-strong { syntax: '<color>'; inherits: true; initial-value: #b85f7b; }
+@property --accent-soft { syntax: '<color>'; inherits: true; initial-value: rgb(207 117 144 / .18); }
+@property --accent-contrast { syntax: '<color>'; inherits: true; initial-value: #ffffff; }
+@property --glass-note-bg { syntax: '<color>'; inherits: true; initial-value: rgb(255 255 255 / .62); }
+@property --glass-note-line { syntax: '<color>'; inherits: true; initial-value: rgb(207 117 144 / .5); }
+@property --glass-src-netease { syntax: '<color>'; inherits: true; initial-value: #b23c3c; }
+@property --glass-src-netease-bg { syntax: '<color>'; inherits: true; initial-value: rgb(255 120 112 / .18); }
+@property --glass-src-qq { syntax: '<color>'; inherits: true; initial-value: #237d4d; }
+@property --glass-src-qq-bg { syntax: '<color>'; inherits: true; initial-value: rgb(70 190 120 / .18); }
+@property --glass-src-kugou { syntax: '<color>'; inherits: true; initial-value: #236f9c; }
+@property --glass-src-kugou-bg { syntax: '<color>'; inherits: true; initial-value: rgb(70 160 220 / .18); }
+@property --glass-tint { syntax: '<color>'; inherits: true; initial-value: #ffffff; }
+html :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass {
+  --lens-line: rgb(36 43 60 / .13);
+  --lens-tint: 255 255 255;
+  --glass-tint: #ffffff;
+  background: color-mix(in srgb, var(--glass-tint) calc(var(--glass-base-alpha, .30) * 100%), transparent) !important;
+  border-color: var(--lens-edge, var(--lens-line)) !important;
+  box-shadow: var(--lens-shadow, none) !important;
+  text-shadow: none;
+  --lens-blur: var(--lens-blur-custom, blur(var(--glass-blur, 1.2px)) saturate(calc(1 + var(--glass-frost, 0) * .38)));
+  backdrop-filter: var(--lens-blur) !important;
+}
+
+html[data-theme='dark'] :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass {
+  --lens-line: rgb(255 255 255 / .105);
+  --lens-tint: 19 22 32;
+  --glass-tint: #131620;
+}
+
+.glass-frost-field .set-row-main { flex: 1; gap: 10px; }
+.glass-frost-heading, .glass-frost-range {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.glass-frost-range {
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+.glass-frost-range .slider {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  cursor: pointer;
+  background: linear-gradient(to right, var(--accent) var(--fill), rgb(var(--overlay-rgb) / .16) var(--fill));
+}
+.glass-frost-range .slider::-webkit-slider-thumb { background: var(--accent); box-shadow: none; }
+.glass-frost-range .slider:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+
+.glass-refraction-field,
+.glass-base-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgb(var(--overlay-rgb) / .08);
+}
+.glass-refraction-hint, .glass-base-hint { margin: 0; font-size: 11.5px; line-height: 1.55; }
+
+.glass-preview {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32%;
+  height: 74px;
+  border-radius: 12px;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 75% 160% at 5% 110%, #65d9ef 5%, #5177d4 49%, transparent 50%),
+    radial-gradient(ellipse 74% 132% at 100% -28%, #ffdda0 16%, #fc8d95 64%, transparent 65%),
+    linear-gradient(130deg, #342976, #ad70db 58%, #4849af);
+}
+.glass-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  width: 80%;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid;
+  color: var(--text);
+}
+
+/* Keep the full-width lens behind the controls. Filtering their parent
+   would prevent the two smaller lenses from sampling the page. */
+.topbar-peekbar .peek-glass {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .topbar-peekbar:has(> .peek-glass.liquid-glass) {
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  /* A fading parent isolates the child lenses from the page while sliding. */
+  opacity: 1;
+  transition-property: transform;
+}
+
+.topbar .search-dock.liquid-glass:is(:hover, :focus-within, [data-open=true]),
+.topbar-peekbar .account-stack.liquid-glass:hover {
+  border-color: var(--line-strong) !important;
+}
+
+/* The cover's width animates from zero along with the bar. */
+.app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar.liquid-glass .pb-cover {
+  height: auto;
+  aspect-ratio: 1;
+  min-height: 0;
+}
+
+html :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl) .liquid-glass :is(button, [role="button"]) {
+  box-shadow: none !important;
+  text-shadow: none;
+}
+
+@supports (backdrop-filter: url("#lens")) {
+  html :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass {
+    backdrop-filter: var(--lens-blur) var(--lens-filter) !important;
+  }
+
+  /* Use the two-sample lens when the global GPU guard trips. */
+  html.is-gpu-starved :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass {
+    backdrop-filter: var(--lens-blur) var(--lens-fast-filter) !important;
+  }
+}
+
+/* Retain the status colours while improving small labels over moving artwork. */
+html .app .upnext-toast.liquid-glass {
+  --unt-ink: var(--text);
+  --unt-muted: color-mix(in srgb, var(--text) 82%, transparent);
+}
+
+/* Translation fallback pill: same glass rim as the playerbar below it. */
+html .app .lyrics-transbar.liquid-glass {
+  border: 1px solid var(--lens-edge, var(--lens-line));
+  color: var(--text) !important;
+}
+
+html .stem-dl .liquid-glass {
+  --muted: color-mix(in srgb, var(--text) 82%, transparent);
+}
+
+.stem-dl .liquid-glass .stem-dl-tab-ring {
+  mask: radial-gradient(circle, transparent 4px, #000 5px);
+}
+.stem-dl .liquid-glass .stem-dl-tab-ring::after {
+  content: none;
+}
+
+/* Automatic ink: only the semantic text/icon palette flips with the local
+   backdrop. The lens geometry, base tint and glass opacity stay shared. */
+html :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass[data-glass-ink='light'] {
+  --glass-tint: #131620;
+  --text: #f5f7fb;
+  --text-soft: #d5dbe6;
+  --muted: #ccd4e2;
+  --line: rgb(255 255 255 / .15);
+  --line-strong: rgb(255 255 255 / .28);
+  --overlay-rgb: 255 255 255;
+  --ink-rgb: 6 7 10;
+  --surface: rgb(18 22 32 / .58);
+  --surface-strong: rgb(23 28 40 / .72);
+  --surface-hover: rgb(36 42 58 / .78);
+  --panel: rgb(18 22 32 / .72);
+  --panel-solid: #121622;
+  --panel-strong: #1c2230;
+  --panel-raised: rgb(25 31 45 / .86);
+  --rail-bg: rgb(12 16 24 / .58);
+  --lens-line: rgb(255 255 255 / .20);
+  --lens-edge: rgb(255 255 255 / .24);
+  --glass-note-bg: color-mix(in srgb, var(--accent) 10%, rgb(18 22 32 / .72));
+  --glass-note-line: color-mix(in srgb, var(--accent) 62%, #d9b98b);
+  --glass-src-netease: #ffb3ad;
+  --glass-src-netease-bg: rgb(255 120 112 / .18);
+  --glass-src-qq: #93e3b4;
+  --glass-src-qq-bg: rgb(70 190 120 / .18);
+  --glass-src-kugou: #93d2ff;
+  --glass-src-kugou-bg: rgb(70 160 220 / .18);
+  color-scheme: dark;
+}
+
+html :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass[data-glass-ink='dark'] {
+  --glass-tint: #ffffff;
+  --text: #151821;
+  --text-soft: #303643;
+  --muted: #4a5261;
+  --line: rgb(20 24 32 / .16);
+  --line-strong: rgb(20 24 32 / .28);
+  --overlay-rgb: 24 26 32;
+  --ink-rgb: 255 255 255;
+  --surface: rgb(255 255 255 / .72);
+  --surface-strong: rgb(255 255 255 / .90);
+  --surface-hover: rgb(255 255 255 / .97);
+  --panel: rgb(255 255 255 / .74);
+  --panel-solid: #ffffff;
+  --panel-strong: #ffffff;
+  --panel-raised: rgb(255 255 255 / .90);
+  --rail-bg: rgb(255 255 255 / .62);
+  --lens-line: rgb(24 30 42 / .15);
+  --lens-edge: rgb(24 30 42 / .19);
+  --glass-note-bg: color-mix(in srgb, var(--accent) 8%, var(--surface-strong));
+  --glass-note-line: color-mix(in srgb, var(--accent) 62%, #c9a068);
+  --glass-src-netease: #b23c3c;
+  --glass-src-netease-bg: rgb(255 120 112 / .18);
+  --glass-src-qq: #237d4d;
+  --glass-src-qq-bg: rgb(70 190 120 / .18);
+  --glass-src-kugou: #236f9c;
+  --glass-src-kugou-bg: rgb(70 160 220 / .18);
+  color-scheme: light;
+}
+
+/* switchControl.ts 的 --sw-* 默认在 :root 上预先解析，玻璃内覆盖 --text-soft /
+   --surface 等输入不会改变这些继承下来的旧值。把整套开关变量在每块玻璃上
+   重新绑定到当前墨色 palette，效果按钮、分段控制与底部标签才能一起反色。 */
+html :is(.app:not(.is-mini,.is-mini-entering,.is-mini-exiting), .stem-dl, .glass-preview) .liquid-glass[data-glass-ink] {
+  --sw-track-bg: rgb(var(--overlay-rgb) / .06);
+  --sw-thumb-bg: var(--surface-strong, var(--panel-strong, #fff));
+  --sw-thumb-shadow: 0 1px 2px rgb(var(--ink-rgb) / .12), 0 2px 10px rgb(var(--ink-rgb) / .08);
+  --sw-text: var(--text-soft);
+  --sw-text-on: var(--accent-strong, var(--accent));
+}
+
+/* The note and platform badges read registered glass tokens so they ease
+   together with the semantic ink palette instead of snapping by attribute. */
+html .liquid-glass[data-glass-ink] .quick-page-note {
+  border-left-color: var(--glass-note-line);
+  background: var(--glass-note-bg);
+  color: var(--text-soft);
+}
+html .app .playerbar .liquid-glass .pb-source[data-source='netease'],
+html .app .playerbar.liquid-glass .pb-source[data-source='netease'] {
+  color: var(--glass-src-netease);
+  background: var(--glass-src-netease-bg);
+}
+html .app .playerbar .liquid-glass .pb-source[data-source='qq'],
+html .app .playerbar.liquid-glass .pb-source[data-source='qq'] {
+  color: var(--glass-src-qq);
+  background: var(--glass-src-qq-bg);
+}
+html .app .playerbar .liquid-glass .pb-source[data-source='kugou'],
+html .app .playerbar.liquid-glass .pb-source[data-source='kugou'] {
+  color: var(--glass-src-kugou);
+  background: var(--glass-src-kugou-bg);
+}

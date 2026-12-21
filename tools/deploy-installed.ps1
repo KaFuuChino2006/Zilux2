@@ -128,6 +128,8 @@ Step 'sync cuda\ (size + mtime)'
 Sync-Subdirectory -Name 'cuda'
 Step 'sync models\ (additive, size + mtime)'
 Sync-Subdirectory -Name 'models' -AdditiveOnly
+Step 'sync lyric-align\ (size + mtime)'
+Sync-Subdirectory -Name 'lyric-align' -AdditiveOnly
 
 # ---- 4) 校验 ----
 if (-not $DryRun) {

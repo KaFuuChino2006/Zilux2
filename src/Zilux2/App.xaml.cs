@@ -54,6 +54,16 @@ public partial class App : Application
         TranscodeCache.ClearAll("startup");
         InstallCrashGuards();
 
+        // tools/lyric-align 的离线自检：C# 特征/重采样黄金值 + 对齐器合成用例，无窗口、无 WebView2。
+        if (Zilux2.Lyrics.LyricAlignSelfCheck.IsRequested)
+        {
+            var lyricAlignExitCode = Zilux2.Lyrics.LyricAlignSelfCheck.Run();
+            Environment.ExitCode = lyricAlignExitCode == 0 ? 0 : 1;
+            HostLog.Shutdown();
+            Shutdown(Environment.ExitCode);
+            return;
+        }
+
         // tools/account-selftest.ps1 executes the deterministic login checks inside this process:
         // no window, no WebView2, no upstream calls, so it also runs on CI without a display.
         if (AccountSelfCheck.IsRequested)

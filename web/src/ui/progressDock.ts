@@ -12,6 +12,7 @@
  * CSS transition，从当前计算值接着走，不会跳帧；连续点击只是把目标值改回去）。
  */
 import { h } from './dom';
+import { installLiquidGlass } from './liquidGlass';
 
 export interface DockTask {
   /** 同一个 id 反复 setTask 就是原地更新；不同 id 之间按优先级抢显示位。 */
@@ -44,6 +45,7 @@ const TASK_ORDER = ['model', 'stem', 'transition', 'v3'];
 const FINISH_HOLD_MS = 1400;
 
 export class ProgressDock {
+  private readonly disposeGlass: () => void;
   private readonly root: HTMLElement;
   private readonly card: HTMLElement;
   private readonly tab: HTMLElement;
@@ -106,6 +108,7 @@ export class ProgressDock {
     this.root = h('div', { class: 'stem-dl' }, this.card, this.tab);
     this.root.hidden = true;
     document.body.append(this.root);
+    this.disposeGlass = installLiquidGlass(this.root);
   }
 
   /** 新建或原地更新一个任务。 */
@@ -147,6 +150,7 @@ export class ProgressDock {
   }
 
   dispose(): void {
+    this.disposeGlass();
     window.clearTimeout(this.hideTimer);
     window.clearTimeout(this.leavingTimer);
     this.root.remove();

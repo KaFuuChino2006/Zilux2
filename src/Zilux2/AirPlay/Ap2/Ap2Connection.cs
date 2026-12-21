@@ -147,7 +147,7 @@ internal sealed class Ap2Connection : IDisposable
     private uint _timestamp;
     private long _skippedPackets;
     private bool _streaming;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     private readonly byte[] _sharedSecret;
     private readonly string _dacpId = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
@@ -164,8 +164,11 @@ internal sealed class Ap2Connection : IDisposable
     private bool _usingPtp;
     /// <summary>Stable PTP peer identity for this session (same ClockID must not move between IDs).</summary>
     private readonly string _timingPeerId = Guid.NewGuid().ToString("D");
+    private readonly object _eventGate = new();
     private TcpClient? _eventClient;
     private HapSessionCrypt? _eventCryptor;
+    private CancellationTokenSource? _eventCts;
+    private volatile bool _eventChannelConnected;
 
     private Ap2Connection(HapEncryptedTransport transport, Ap2Target target, Ap2Options options, byte[] sharedSecret)
     {
@@ -230,7 +233,7 @@ internal sealed class Ap2Connection : IDisposable
     public int DeviceEventPort { get; private set; }
 
     /// <summary>True once the event channel was connected and HAP encryption enabled on it.</summary>
-    public bool EventChannelConnected { get; private set; }
+    public bool EventChannelConnected => _eventChannelConnected;
 
     /// <summary>
     /// 接收端主动回传的遥控命令（Siri 的「暂停 / 下一首」、iPhone 上的遥控器、HomePod 音量键）。
@@ -585,6 +588,8 @@ internal sealed class Ap2Connection : IDisposable
     /// <summary>
     /// Opens the HAP-encrypted event channel the receiver announced in the phase-1 SETUP response.
     /// pyatv pins the event direction: client output = Events-Read key, client input = Events-Write key.
+    /// This is optional for audio playback: connect/retry in the background so an unreachable event
+    /// port cannot hold the audio SETUP/RECORD sequence hostage (previously up to 27.5 s).
     /// </summary>
     private void ConnectEventChannel(int eventPort)
     {
@@ -594,22 +599,61 @@ internal sealed class Ap2Connection : IDisposable
             return;
         }
 
-        Exception? last = null;
-        for (var attempt = 1; attempt <= 5; attempt++)
+        var cts = new CancellationTokenSource();
+        lock (_eventGate)
         {
             if (_disposed)
             {
+                cts.Dispose();
                 return;
             }
+            _eventCts?.Cancel();
+            _eventCts = cts;
+        }
+
+        _ = Task.Run(async () =>
+        {
             try
             {
-                var client = new TcpClient { NoDelay = true };
-                if (!client.ConnectAsync(Target.Host, eventPort)
-                        .Wait(TimeSpan.FromMilliseconds(_options.ConnectTimeoutMilliseconds)))
+                await ConnectEventChannelLoopAsync(eventPort, cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_eventGate)
                 {
-                    client.Dispose();
-                    throw new TimeoutException("event channel connect timed out");
+                    if (ReferenceEquals(_eventCts, cts))
+                    {
+                        _eventCts = null;
+                    }
                 }
+                cts.Dispose();
+            }
+        });
+    }
+
+    private async Task ConnectEventChannelLoopAsync(int eventPort, CancellationToken token)
+    {
+        Exception? last = null;
+        for (var attempt = 1; attempt <= 5 && !token.IsCancellationRequested; attempt++)
+        {
+            TcpClient? client = null;
+            bool handedOff = false;
+            try
+            {
+                client = new TcpClient { NoDelay = true };
+                using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    connectCts.CancelAfter(TimeSpan.FromMilliseconds(_options.ConnectTimeoutMilliseconds));
+                    try
+                    {
+                        await client.ConnectAsync(Target.Host, eventPort, connectCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("event channel connect timed out");
+                    }
+                }
+                token.ThrowIfCancellationRequested();
 
                 var (eventWriteKey, eventReadKey) = HapKeyDerivation.DeriveChannelKeys(
                     _sharedSecret,
@@ -619,24 +663,60 @@ internal sealed class Ap2Connection : IDisposable
                 var cryptor = new HapSessionCrypt(eventWriteKey, eventReadKey);
                 var stream = client.GetStream();
 
-                _eventClient = client;
-                _eventCryptor = cryptor;
-                EventChannelConnected = true;
-                _ = Task.Run(() => EventChannelLoop(stream, cryptor));
+                lock (_eventGate)
+                {
+                    if (_disposed || token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    _eventClient = client;
+                    _eventCryptor = cryptor;
+                    _eventChannelConnected = true;
+                }
+                handedOff = true;
+                _ = Task.Run(() => EventChannelLoop(client, stream, cryptor));
                 HostLog.Info($"[airplay] AP2 event channel connected on {Target.Host}:{eventPort} (attempt {attempt})");
+                return;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
                 return;
             }
             catch (Exception ex)
             {
                 last = ex;
-                Thread.Sleep(500);
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                try
+                {
+                    await Task.Delay(500, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+            finally
+            {
+                // 成功交接给 EventChannelLoop 后由 Dispose 关闭；失败/取消的尝试立即释放，
+                // 避免登录失败后的半开 TcpClient 泄漏。
+                if (!handedOff)
+                {
+                    try { client?.Dispose(); }
+                    catch { /* best effort */ }
+                }
             }
         }
 
-        HostLog.Warn($"[airplay] AP2 event channel connect failed: {last?.GetType().Name}: {last?.Message}");
+        if (!token.IsCancellationRequested)
+        {
+            HostLog.Warn($"[airplay] AP2 event channel connect failed: {last?.GetType().Name}: {last?.Message}");
+        }
     }
 
-    private void EventChannelLoop(NetworkStream stream, HapSessionCrypt cryptor)
+    private void EventChannelLoop(TcpClient client, NetworkStream stream, HapSessionCrypt cryptor)
     {
         var pending = new List<byte>(4096);
         var readBuffer = new byte[4096];
@@ -664,6 +744,19 @@ internal sealed class Ap2Connection : IDisposable
                                        or System.Security.Cryptography.CryptographicException)
         {
             HostLog.Warn($"[airplay] AP2 event channel ended: {ex.GetType().Name}");
+        }
+        finally
+        {
+            // 通道对端关闭或读循环异常退出时清掉连接标记，避免状态永远停在"已连接"。
+            lock (_eventGate)
+            {
+                if (ReferenceEquals(_eventClient, client))
+                {
+                    _eventClient = null;
+                    _eventCryptor = null;
+                    _eventChannelConnected = false;
+                }
+            }
         }
     }
 
@@ -1226,15 +1319,34 @@ internal sealed class Ap2Connection : IDisposable
         }
 
         Teardown();
-        _disposed = true;
+        CancellationTokenSource? eventCts;
+        TcpClient? eventClient;
+        lock (_eventGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _eventChannelConnected = false;
+            eventCts = _eventCts;
+            _eventCts = null;
+            eventClient = _eventClient;
+            _eventClient = null;
+            _eventCryptor = null;
+        }
 
         // Wake the event-channel loop out of its blocking Read: closing the TcpClient makes the
         // NetworkStream throw, which the loop already treats as an orderly shutdown. Without this
-        // the loop, its socket and its thread leak for the lifetime of the process.
-        try { _eventClient?.Close(); }
+        // the loop, its socket and its thread leak for the lifetime of the process. Cancelling the
+        // CTS also aborts an in-flight ConnectAsync retry before it can publish a late connection.
+        try { eventCts?.Cancel(); }
+        catch (ObjectDisposedException) { /* already torn down */ }
+        try { eventClient?.Close(); }
         catch (Exception ex) { HostLog.Warn($"[airplay] event channel close failed: {ex.GetType().Name}: {ex.Message}"); }
-        _eventClient = null;
-        _eventCryptor = null;
+        try { eventClient?.Dispose(); }
+        catch { /* best effort */ }
+        // CTS 由 ConnectEventChannel 的后台任务在退出时释放；这里只取消，避免与仍在收尾的任务竞争。
 
         _syncTimer?.Dispose();
         _syncTimer = null;

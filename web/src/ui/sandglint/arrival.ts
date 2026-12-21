@@ -1,6 +1,6 @@
 import { LETTER_ENTRIES, letterPose } from '../letterStage/motion';
 import { resolveFlowEntrance } from '../letterStage/layout';
-import type { Settings } from './settings';
+import { sandEntry, type Settings } from './settings';
 
 const glyphs =
   typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -17,12 +17,22 @@ export type PhrasePose = Pick<PhrasePlan, 'angle' | 'dx' | 'dy'> & {
 export type ArrivalPiece = {
   left: number;
   right: number;
+  route: number;
+  seed: number;
+  onset: number;
+  stop: number;
   start: number;
   settle: number;
   fade: number;
   enterEnd: number;
   pose: FlowEntrance & { fontSize: number; rotation: number };
 };
+
+// Lead the vocal by just over half of the gathering time. The same lead
+// drives layout prefetch, phrase motion and the independent glyph clocks.
+export function sandLead(settings: Settings) {
+  return settings.entry >= sandEntry ? settings.gather * 0.00058 : 0;
+}
 
 export function phraseSeed(text: string, start: number) {
   let seed = Math.round(start * 1000);
@@ -74,8 +84,7 @@ export function phraseAt(
   const t = Math.min(1, elapsed / duration);
   const damping = 4.8,
     frequency = 5.8;
-  const tail =
-    Math.exp(-damping) * (Math.cos(frequency) + (damping / frequency) * Math.sin(frequency));
+  const tail = Math.exp(-damping) * (Math.cos(frequency) + (damping / frequency) * Math.sin(frequency));
   const spring =
     (1 - Math.exp(-damping * t) * (Math.cos(frequency * t) + (damping / frequency) * Math.sin(frequency * t))) /
     (1 - tail);
@@ -107,6 +116,12 @@ export function planArrival(
   const scale = extent / natural;
   const stretch = settings.stretch * 0.01;
   const pieces: ArrivalPiece[] = [];
+  const route =
+    settings.entry < sandEntry
+      ? 0
+      : settings.entry === sandEntry
+        ? 1 + Math.floor(phraseUnit(seed, 19) * 3)
+        : settings.entry - sandEntry;
   // Prefix widths alone ignore pair kerning. For example "Yo" tucks the round
   // glyph under the Y's arm, so a cut at measureText("Y").width lands inside
   // the o and leaves a visible vertical slit while the slices are drawn apart.
@@ -138,20 +153,31 @@ export function planArrival(
     }
     const right = last === chars.length - 1 ? extent + 0.17 : (groupRight + ink[last + 1].left) * 0.5;
     const tick = timing.ticks?.[i];
-    const start =
+    const onset =
       tick?.start !== undefined
         ? tick.start / 1000
         : timing.start + ((timing.end - timing.start) * i) / chars.length;
     // Give every glyph a full, comfortable landing window independent of how
     // quickly its syllable is sung. Fast lines then flow instead of snapping.
-    const settle = Math.max(0.5, Math.min(0.82, 0.52 + stretch * 0.14));
-    const fade = Math.max(0, settings.fade * 0.001);
+    const stop =
+      timing.ticks?.[last]?.end !== undefined
+        ? timing.ticks[last].end / 1000
+        : timing.start + ((timing.end - timing.start) * (last + 1)) / chars.length;
+    const start = route ? Math.max(0, onset - sandLead(settings)) : onset;
+    const settle = route
+      ? Math.max(0.34, onset - start + settings.gather * 0.00042)
+      : Math.max(0.5, Math.min(0.82, 0.52 + stretch * 0.14));
+    const fade = route ? 0 : Math.max(0, settings.fade * 0.001);
     const base = resolveFlowEntrance(1, seed, saltStart + i * 37);
     const enterStyle =
       settings.entry === 0 ? base.enterStyle : LETTER_ENTRIES[(settings.entry - 1) % LETTER_ENTRIES.length];
     pieces.push({
       left,
       right,
+      route,
+      seed: phraseUnit(seed, saltStart + i + 41),
+      onset,
+      stop,
       start,
       settle,
       fade,
@@ -162,6 +188,20 @@ export function planArrival(
     i = last + 1;
   }
   return pieces;
+}
+
+// Track the actual syllable boundaries, including holds and unequal notes.
+export function singingFront(parts: ArrivalPiece[], clock: number, extent: number) {
+  let x = -0.26;
+  for (const p of parts) {
+    if (clock < p.onset) break;
+    const f = Math.min(1, (clock - p.onset) / Math.max(0.025, p.stop - p.onset));
+    x = p.left + (p.right - p.left) * f;
+    if (f < 1) break;
+  }
+  const last = parts.at(-1);
+  if (last && clock > last.stop) x += Math.min(0.42, (clock - last.stop) * 1.7);
+  return x / Math.max(0.01, extent);
 }
 
 // Keep lyric-aligned starts for slow phrases, but avoid stacking a fast run on
@@ -218,7 +258,13 @@ export function landingSpring(progress: number, elasticity = 1, softness = 0.5) 
 // Each instance carries a glyph slice (row, left, right, opacity) and its local pose
 // (x, y, rotation, scaleX, scaleY) already sampled from letterPose on the CPU.
 export function createFlights() {
-  const flights = { values: new Float32Array(12 * 64), count: 0, mask: 0 };
+  const flights = {
+    values: new Float32Array(12 * 64),
+    grains: new Float32Array(12 * 16),
+    count: 0,
+    mask: 0,
+    gathering: 0,
+  };
   function add(
     row: number,
     parts: ArrivalPiece[],
@@ -238,8 +284,14 @@ export function createFlights() {
         rotation = 0,
         scaleX = 1,
         scaleY = 1;
-      if (age < part.settle) {
-        const progress = Math.min(1, age / part.settle);
+      const progress = Math.min(1, age / part.settle);
+      if (part.route && progress < 1) {
+        const loft = (1 - progress) ** 2 * strength;
+        x = (part.seed - 0.5) * 0.32 * loft;
+        y = (part.route === 1 ? -0.24 : 0.09) * loft;
+        rotation = (part.seed - 0.5) * 0.35 * loft;
+        scaleX = scaleY = 1 - 0.115 * loft;
+      } else if (!part.route && age < part.settle) {
         const pose = letterPose(part.pose, landingSpring(progress, elasticity, softness), strength, true);
         x = pose.x;
         y = pose.y;
@@ -286,9 +338,20 @@ export function createFlights() {
       data[i + 6] = rotation;
       data[i + 7] = scaleX;
       data[i + 8] = scaleY;
-      data[i + 9] = 0;
-      data[i + 10] = 0;
-      data[i + 11] = 0;
+      data[i + 9] = progress;
+      data[i + 10] = part.route;
+      data[i + 11] = part.seed;
+      // Only unfinished glyphs need thousands of candidate points. The
+      // remaining phrase may stay on the sheet for several more seconds.
+      if (part.route && progress < 1) {
+        const offset = flights.gathering++ * 12;
+        if (offset >= flights.grains.length) {
+          const expanded = new Float32Array(flights.grains.length * 2);
+          expanded.set(flights.grains);
+          flights.grains = expanded;
+        }
+        flights.grains.set(data.subarray(i, i + 12), offset);
+      }
     }
   }
   return { flights, add };

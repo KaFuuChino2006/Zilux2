@@ -455,6 +455,17 @@ export class BlockEntrance {
     done?.();
   }
 
+  /**
+   * 全局「减少动效」中途开启：立刻撤掉在跑的入场/离场并放行等待方，
+   * 但保留实例与标题缓存，之后关闭设置还能继续复用同一套动画。
+   */
+  finishNow(): void {
+    this.stopEnter();
+    this.clearMotionClasses();
+    this.finishLeave();
+    for (const motion of this.titleInstances) motion.stop();
+  }
+
   /** 页面销毁：停掉两段定时器、收掉等待方（否则 await 它的调用方会永远等下去）。 */
   dispose(): void {
     this.stopEnter();

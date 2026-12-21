@@ -23,6 +23,7 @@
 import type { OnlineTrack } from '../online/types';
 import { onlineArtwork } from '../online/artwork';
 import { CoverLyrics } from './coverLyrics';
+import { artistLine } from './artistLinksView';
 import { MOTION } from './motion';
 import { onPlayer, playerState } from './player';
 
@@ -84,6 +85,8 @@ export const FX_DAILY_FINAL_FONT = '"SimHei", "Microsoft YaHei", "Microsoft YaHe
 const SCRAMBLE_GLYPHS = '今日推荐谱曲乐音律旋律节拍光影像梦境浮沉暖夜星野';
 
 export interface FxDailyDeps {
+  /** 只有需要滚动收起封面带的页面才启用，复用视图时按当前页面判断。 */
+  collapseOnScroll?: () => boolean;
   registerTrack?: (track: OnlineTrack) => string;
   onTrackChange?: (key: string) => void;
   /** 可分页歌曲墙滚到已加载内容末尾后，请求下一页。 */
@@ -328,6 +331,8 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
 
   let tracks: OnlineTrack[] = [];
   let loading: Promise<void> | null = null;
+  /** 每次换 loader（今日推荐 ↔ 私人雷达）或重拉都 +1；旧请求的迟到结果据此丢弃。 */
+  let loadGeneration = 0;
   /** 标题四个字（今日推荐 / 私人雷达 …）。 */
   let wordText: string = FX_DAILY_TEXT;
   /** 数据来源：今日推荐、私人雷达各一套，由宿主页面切换。 */
@@ -376,8 +381,9 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
 
   const buildCard = (track: OnlineTrack, index: number): HTMLElement => {
     // 每张卡完全独立：自己的封面节点、自己的文字节点、自己的 data，不跟别人共享。
-    const card = document.createElement('button');
-    card.type = 'button';
+    // 用 div[role=listitem] + tabindex：卡片底部歌手名是独立的行内 <button class="artist-link">，不能嵌套 button。
+    const card = document.createElement('div');
+    card.tabIndex = 0;
     card.className = 'fx-card';
     card.dataset.key = trackKey(track);
     if (deps.registerTrack) card.dataset.trackKey = deps.registerTrack(track);
@@ -413,32 +419,24 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     const name = document.createElement('span');
     name.className = 'fx-card-name';
     name.textContent = track.title;
-    const artist = document.createElement('span');
-    artist.className = 'fx-card-artist';
-    artist.textContent = track.artist || '未知歌手';
+    const artist = artistLine('span', 'fx-card-artist', track);
     meta.append(name, artist);
     card.append(meta);
 
     card.addEventListener('click', () => {
       if (!tracks[index]) return;
-      // 横条列表里选歌：列表不重排（不把这一行挪走），但左侧大封面与歌曲条要换成这一首。
-      if (grid.classList.contains('is-list')) {
-        heroIndex = index;
-        paintCover(onlineArtwork(track, 900));
-        syncHeroCover();
-        flashCard(card);
-        deps.play(tracks, index);
-        return;
-      }
-      heroIndex = index;
-      paintCover(onlineArtwork(track, 900));
-      // 只切换「哪张卡被大封面占用」，不再为了一次选歌重建 400 多张卡，
-      // 也不再对整面网格做 FLIP：407 张卡逐个量 rect、逐个上 transition，
-      // 点一次歌就要卡好几百毫秒，越点越明显。
-      applyHeroVisibility();
-      syncHeroCover();
+      // 选歌后卡片留在原位置：不把这首歌换到左侧大封面，不移动、不重排。
+      // 只有「正在播放」的高亮会落在被点的卡片上，定位按钮因此始终能找到它。
+      if (grid.classList.contains('is-list')) flashCard(card);
       deps.play(tracks, index);
       scheduleListLayout();
+    });
+    card.addEventListener('keydown', (event) => {
+      if (event.target !== card) return;
+      if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+      event.preventDefault();
+      event.stopPropagation();
+      card.click();
     });
     return card;
   };
@@ -727,25 +725,25 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   };
 
   /**
-   * 大封面那张卡仍然留在网格里（和左侧大封面重复一首很正常），
-   * 只切换高亮。这样切歌既不会重建 400 多张卡，也不会因为隐藏一张卡
-   * 让整面网格重新布局——后者在 377 张卡的喜欢页上同样会拖慢鼠标。
+   * 只按「真正在播的歌」给卡片加高亮描边。
+   * 左侧大封面会跟着正在播放的歌换内容，但它和网格卡片都不离开自己的位置，
+   * 所以这里只按 currentKey 高亮原卡片，定位按钮可以稳定定位到它。
    */
-  const applyHeroVisibility = (): void => {
+  const applyPlayingHighlight = (): void => {
     for (const card of cardNodes) {
-      card.classList.toggle('is-on', Number(card.dataset.index) === heroIndex);
+      card.classList.toggle('is-on', Boolean(currentKey) && card.dataset.key === currentKey);
     }
   };
 
   const render = (options: { flipFrom?: Map<string, DOMRect> } = {}): void => {
-    // 点卡片会让某一首提到左侧大封面，重排后行数变少：不能因此把滚动位置丢掉、跳回顶部。
+    // 刷新/补数据后保持原滚动位置，不跳回顶部。
     const keepScroll = grid.scrollTop;
     coverObserver?.disconnect();
     grid.textContent = '';
     cardNodes.length = 0;
     grid.classList.toggle('is-empty', tracks.length === 0);
     hint.classList.toggle('is-hidden', tracks.length > 0 || loading !== null);
-    // 当前选中的那首固定在左侧大封面，不占网格；其余按原顺序铺成四列。
+    // 左侧大封面跟随当前歌曲换内容但不挪位置；所有卡片都按原顺序留在网格里。
     syncHeroCover(options.flipFrom === undefined);
     const renderFrag = document.createDocumentFragment();
     const renderLimit = Math.min(tracks.length, INITIAL_CARDS);
@@ -771,7 +769,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     grid.append(renderFrag);
     // 喜欢和最近播放的首批数据可能超过 160 首，补齐当前页无需再等滚动事件。
     if (deps.loadMore) scheduleAppend();
-    applyHeroVisibility();
+    applyPlayingHighlight();
     // 没在播放时（暂停/未播）也要轮换：syncCurrent 早于数据回来时 tracks 还是空的。
     if (tracks.length > 0 && (!currentKey || idleRotating)) startRotate();
     if (keepScroll > 0) {
@@ -794,16 +792,17 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
 
   const loadOnce = (): Promise<void> => {
     if (loading) return loading;
+    const generation = ++loadGeneration;
     grid.classList.add('is-loading');
     loading = loadTracks()
       .then((list) => {
-        if (disposed) return;
-        const displayed = tracks[heroIndex];
+        if (disposed || generation !== loadGeneration) return;
         tracks = list;
         const playing = playerState().track;
-        const active = playing ? list.findIndex(item => trackKey(item) === trackKey(playing)) : -1;
-        const retained = displayed ? list.findIndex(item => trackKey(item) === trackKey(displayed)) : -1;
-        heroIndex = active >= 0 ? active : Math.max(0, retained);
+        // 左侧大封面跟随正在播放（或暂停时选中）的那首歌；没有对应歌曲时展示第一首。
+        const playingKey = playing ? trackKey(playing) : '';
+        const playingIndex = playingKey ? list.findIndex((item) => trackKey(item) === playingKey) : -1;
+        heroIndex = playingIndex >= 0 ? playingIndex : 0;
         loading = null;
         // 空结果不当成「已经加载过」：下次切回今日推荐会再试一次。
         if (list.length === 0) loading = null;
@@ -813,6 +812,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
         if (list.length === 0) console.warn('[fx-daily] 今日推荐没有内容（接口空/未登录）');
       })
       .catch((err) => {
+        if (disposed || generation !== loadGeneration) return;
         console.warn('[fx-daily] 今日推荐加载失败', err);
         tracks = [];
         loading = null;
@@ -836,7 +836,8 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   let collapseWord: HTMLElement | null = null;
   const applyCollapse = (): void => {
     if (!bandH) measureBand();
-    const range = bandH * 0.92;
+    // 切换页面、恢复滚动或调整窗口时，也要清掉上一页留下的位移。
+    const range = deps.collapseOnScroll?.() ? bandH * 0.92 : 0;
     const raw = range > 0 ? grid.scrollTop / range : 0;
     const progress = Math.max(0, Math.min(1, raw));
     const value = progress.toFixed(3);
@@ -872,7 +873,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
       for (; nextCard < end; nextCard++) {
         try {
           const card = buildCard(tracks[nextCard]!, nextCard);
-          card.classList.toggle('is-on', nextCard === heroIndex);
+          card.classList.toggle('is-on', Boolean(currentKey) && card.dataset.key === currentKey);
           cardNodes.push(card);
           frag.append(card);
         } catch (err) {
@@ -890,7 +891,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     if (nextCard < tracks.length) {
       if (remaining < 800) scheduleAppend();
     } else if (remaining <= 500) deps.loadMore?.();
-    if (root.closest('.wall-daily-layout') || collapseRaf) return;
+    if (!deps.collapseOnScroll?.() || collapseRaf) return;
     /* 一帧最多算一次：scroll 事件比屏幕刷新密，没必要每个事件都写样式。 */
     collapseRaf = requestAnimationFrame(() => {
       collapseRaf = 0;
@@ -900,7 +901,7 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
   const onResize = (): void => {
     fitRailText();
     measureBand();
-    if (!root.closest('.wall-daily-layout')) applyCollapse();
+    applyCollapse();
   };
   grid.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onResize, { passive: true });
@@ -1222,15 +1223,16 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     if (key !== currentKey) deps.onTrackChange?.(key);
     currentKey = key;
     coverLyrics.setTrack(member ?? null);
-    heroCard.classList.toggle('is-on', Boolean(member));
+    // 左侧大封面 / 歌名跟随正在播放（或暂停时选中）的歌换内容，
+    // 但它和网格卡片都留在原位置，不播放时保留上一首的展示。
+    if (member) heroIndex = index;
+    const heroPlaying = Boolean(member) && heroIndex === index;
+    heroCard.classList.toggle('is-on', heroPlaying);
+    heroCard.classList.toggle('is-lyric-playing', heroPlaying && !paused);
     if (member) {
       stopRotate();
-      if (heroIndex !== index) {
-        heroIndex = index;
-        applyHeroVisibility();
-        syncHeroCover();
-      }
       paintCover(onlineArtwork(member, 900));
+      syncHeroCover();
       rotateIndex = index + 1;
     }
     for (const card of cardNodes) card.classList.toggle('is-on', Boolean(member) && card.dataset.key === key);
@@ -1244,11 +1246,9 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
     void loadOnce();
   };
 
-  // 大封面要一直跟着「真正在播的那首」：以前只有进页那一刻同步，
-  // 播到下一首时封面歌词还停在上一次进页的歌上（歌名条已经换了、歌词没换）。
+  // 播放状态变化时更新左侧大封面的内容、高亮所在的原卡片，不移动任何卡片或封面。
   const offPlayer = onPlayer((state) => {
     if (disposed) return;
-    heroCard.classList.toggle('is-lyric-playing', state.playing);
     syncCurrent(state.track, !state.playing);
   });
 
@@ -1273,6 +1273,10 @@ export function createFxDailyStage(deps: FxDailyDeps): FxDailyStage {
       loadTracks = fn;
       tracks = [];
       cardNodes.length = 0;
+      // 让上一个 loader 还在飞的请求作废，否则它在切页后落地会覆盖新页面的曲目。
+      loadGeneration += 1;
+      loading = null;
+      grid.classList.remove('is-loading');
       if (!root.classList.contains("is-hidden")) void loadOnce();
     },
     show,

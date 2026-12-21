@@ -248,6 +248,30 @@ internal sealed class MdnsProbe : IDisposable
     /// <summary>向所有接口发送一轮 PTR 组播查询。返回成功发出的目标数。不抛异常。</summary>
     public int SendQueries()
     {
+        return SendPayload(_queryPayload, "PTR");
+    }
+
+    /// <summary>
+    /// 发送按需追问的问题（SRV/TXT/A/AAAA）。用于收到 PTR 后立即补齐记录，
+    /// 不必等下一轮 5 秒 PTR 广播。返回成功发出的目标数。不抛异常。
+    /// </summary>
+    public int SendQuestions(IEnumerable<(string Name, DnsRecordType Type)> questions)
+    {
+        byte[] payload;
+        try
+        {
+            payload = MdnsQueryWriter.BuildRecordQuery(questions);
+        }
+        catch (Exception ex)
+        {
+            ReportDebug($"构造 mDNS 追问失败: {ex.GetType().Name}: {ex.Message}");
+            return 0;
+        }
+        return SendPayload(payload, "follow-up");
+    }
+
+    private int SendPayload(byte[] payload, string kind)
+    {
         if (!IsOpen)
         {
             return 0;
@@ -263,7 +287,7 @@ internal sealed class MdnsProbe : IDisposable
                     // 注意：IP_MULTICAST_IF 传 IPAddress 会抛 ArgumentException（"The specified value is not valid"），
                     // .NET/Windows 下必须传地址字节数组。
                     _socket4.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, iface.IPv4.GetAddressBytes());
-                    _socket4.SendTo(_queryPayload, _endpoint4);
+                    _socket4.SendTo(payload, _endpoint4);
                     sent++;
                 }
                 catch (Exception ex)
@@ -279,7 +303,7 @@ internal sealed class MdnsProbe : IDisposable
                     _socket6.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.MulticastInterface, iface.IPv6Index);
                     // ff02:: 是链路本地组播，目的地址必须带 scope id，否则 Windows 会报 EADDRNOTAVAIL。
                     var target = new IPAddress(IPv6GroupBytes, iface.IPv6Index);
-                    _socket6.SendTo(_queryPayload, new IPEndPoint(target, MdnsPort));
+                    _socket6.SendTo(payload, new IPEndPoint(target, MdnsPort));
                     sent++;
                 }
                 catch (Exception ex)
@@ -291,9 +315,11 @@ internal sealed class MdnsProbe : IDisposable
 
         if (sent == 0)
         {
-            Report("mDNS 查询未能从任何接口发出（检查网卡状态 / IPv4 地址）");
+            Report($"mDNS {kind} 查询未能从任何接口发出（检查网卡状态 / IPv4 地址）");
         }
-        ReportDebug($"已发送 mDNS 查询，目标接口数={sent}；查询={string.Join(", ", _serviceTypes)}");
+        ReportDebug(kind == "PTR"
+            ? $"已发送 mDNS 查询，目标接口数={sent}；查询={string.Join(", ", _serviceTypes)}"
+            : $"已发送 mDNS 追问，目标接口数={sent}；报文={payload.Length} 字节");
         return sent;
     }
 
@@ -476,11 +502,6 @@ internal sealed class MdnsProbe : IDisposable
                         {
                             continue;
                         }
-                        byte[] bytes = unicast.Address.GetAddressBytes();
-                        if (bytes.Length == 4 && bytes[0] == 169 && bytes[1] == 254)
-                        {
-                            continue;
-                        }
                         addresses.Add(unicast.Address.ToString());
                     }
                 }
@@ -536,6 +557,8 @@ internal sealed class MdnsProbe : IDisposable
 
                 IPAddress? v4 = null;
                 IPAddress? mask = null;
+                IPAddress? v4Fallback = null;
+                IPAddress? fallbackMask = null;
                 IPAddress? v6 = null;
                 foreach (var unicast in properties.UnicastAddresses)
                 {
@@ -543,10 +566,23 @@ internal sealed class MdnsProbe : IDisposable
                     {
                         if (unicast.Address.AddressFamily == AddressFamily.InterNetwork)
                         {
-                            if (v4 is null && !unicast.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                            if (v4 is null)
                             {
-                                v4 = unicast.Address;
-                                mask = unicast.IPv4Mask;
+                                if (unicast.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                                {
+                                    // 没有 DHCP 的直连热点/临时网络只有链路本地 IPv4；先记下，
+                                    // 若该网卡没有常规地址就用它，否则会整块网卡被跳过。
+                                    if (v4Fallback is null)
+                                    {
+                                        v4Fallback = unicast.Address;
+                                        fallbackMask = unicast.IPv4Mask;
+                                    }
+                                }
+                                else
+                                {
+                                    v4 = unicast.Address;
+                                    mask = unicast.IPv4Mask;
+                                }
                             }
                         }
                         else if (unicast.Address.AddressFamily == AddressFamily.InterNetworkV6)
@@ -564,6 +600,11 @@ internal sealed class MdnsProbe : IDisposable
                     }
                 }
 
+                if (v4 is null)
+                {
+                    v4 = v4Fallback;
+                    mask = fallbackMask;
+                }
                 if (v4 is null)
                 {
                     continue;

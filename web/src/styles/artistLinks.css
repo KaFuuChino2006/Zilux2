@@ -1,0 +1,110 @@
+/* artistLinks.css —— 多歌手行内独立链接（由 ui/artistLinksView.ts 引入，与 app.css 的解耦样式都放这里）。
+ *
+ * 设计：单歌手时与原「行内次要文字」完全同色同字号，默认不画下划线；只有 hover / focus-visible
+ * 的单个歌手才亮成 accent 并出现下划线。分隔符是静态文本，不参与 hover / 点击。
+ * 旧的整行 .track-artist:hover 等规则把整段文字变 accent + 下划线，这里用更高特异度把容器收回，
+ * 把可交互反馈只留给每个 .artist-link 按钮；不依赖 CSS 加载顺序。
+ */
+
+.artist-line.artist-line {
+  cursor: default;
+}
+
+.artist-line.artist-line:hover {
+  text-decoration: none;
+}
+
+.poster-artist.artist-line:hover {
+  color: rgb(var(--overlay-rgb) / .74);
+}
+
+.track-artist.artist-line:hover,
+.row-artist.artist-line:hover,
+.quick-track-artist.artist-line:hover,
+.upnext-artist.artist-line:hover,
+.recent-artist.artist-line:hover,
+.lp-item-artist.artist-line:hover,
+.dlqp-track-artist.artist-line:hover {
+  color: var(--muted);
+}
+
+/* 行内按钮：继承所在行的字号/字重/行高；只在布局上占一个词宽，多 1px 内边距扩大命中区并用负外边距抵消。 */
+.artist-link.artist-link {
+  display: inline;
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0 -1px;
+  padding: 0 1px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--motion-instant, 140ms) var(--ease, ease),
+    text-decoration-color var(--motion-instant, 140ms) var(--ease, ease);
+}
+
+.artist-link.artist-link:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
+.artist-link.artist-link:active {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+  opacity: .82;
+}
+
+.artist-link.artist-link:focus {
+  outline: none;
+}
+
+.artist-link.artist-link:focus-visible {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 分隔符与不可点名内容纯展示：鼠标事件不落在它们身上，也不吃点击。 */
+.artist-sep,
+.artist-plain {
+  pointer-events: none;
+  white-space: pre;
+}
+
+/* 发现页歌曲行：歌手列保持单行省略，多歌手时整列可与专辑名共享宽度。 */
+.disc-t-sub .disc-artist.artist-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 今日推荐卡片（封面上白字渐变 / 列表模式深色次要文字）：只让被点的歌手名亮起。 */
+.fx-card-artist.artist-line {
+  opacity: .78;
+  min-width: 0;
+}
+
+.fx-card-artist .artist-link.artist-link:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .artist-link.artist-link {
+    transition: none;
+  }
+}

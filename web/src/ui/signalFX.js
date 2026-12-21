@@ -346,15 +346,15 @@ export const crtSample = /* glsl */ `
     tear = max(tear, max(bandTV, step(.77, nTV)));
     tvUV.x += fault * (tear * (.034 + .11 * (nTV - .5)) + .003 * sin(tickTV + vMapUv.y * 308.));
   }
-  vec4 tvPixel = textureGrad(map, tvUV, tvDx, tvDy);
+  vec4 tvPixel = signalMain(tvUV, tvDx, tvDy);
   if (ghostAmt > .001) {
-    vec4 ghostPixel = textureGrad(map, ghostUV, tvDx, tvDy);
+    vec4 ghostPixel = signalMain(ghostUV, tvDx, tvDy);
     tvPixel.rgb = mix(tvPixel.rgb, ghostPixel.rgb, ghostAmt);
   }
   if (fault > .001 || styleSplit > .001) {
     vec2 splitTV = vec2(styleSplit + fault * (.008 + .028 * tear), 0.);
-    tvPixel.r = textureGrad(map, tvUV + splitTV, tvDx, tvDy).r;
-    tvPixel.b = textureGrad(map, tvUV - splitTV, tvDx, tvDy).b;
+    tvPixel.r = signalMain(tvUV + splitTV, tvDx, tvDy).r;
+    tvPixel.b = signalMain(tvUV - splitTV, tvDx, tvDy).b;
   }
   if (invNew > .001) tvPixel.rgb = mix(tvPixel.rgb, vec3(1.) - tvPixel.rgb, invNew);
   if (flashNew > .001) tvPixel.rgb += vec3(.62,.82,1.) * flashNew * newMask;
@@ -375,7 +375,7 @@ export const crtSample = /* glsl */ `
     tvPixel.rgb *= mix(vec3(1.),ink,sung*letter);
     tvPixel.rgb += letter * spark * (.27*ink+.12);
     if (oldWeight > .001) {
-      vec3 prior = textureGrad(previousMap,oldUV,tvDx,tvDy).rgb;
+      vec3 prior = signalPrev(oldUV,tvDx,tvDy).rgb;
       float oldLetter = smoothstep(.09,.36,min(prior.g,prior.b));
       prior *= mix(vec3(1.),ink,oldLetter);
       tvPixel.rgb = mix(tvPixel.rgb,prior * oldMask,oldWeight);

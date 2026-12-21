@@ -25,6 +25,8 @@ export interface AmSettings {
   bgBlur: number;
   /** 背景饱和度。 */
   bgSat: number;
+  /** 背景亮度倍数（只作用于封面虚化的背景层，不影响歌词和封面）。 */
+  bgBright: number;
   /** 背景暗角浓度。 */
   bgDim: number;
   /** 背景旋转一圈的秒数；0 表示停止旋转。 */
@@ -67,6 +69,8 @@ export const AM_SETTINGS_DEFAULT: AmSettings = {
   glow: 1.6,
   bgBlur: 72,
   bgSat: 2.35,
+  // 原来的 CSS 固定亮度是 1.14，观感偏亮；默认压到 0.9，可在面板里 0.30~1.50 之间调。
+  bgBright: 0.9,
   bgDim: 0.28,
   bgSpin: 96,
   prevOpacity: 0.36,
@@ -92,7 +96,7 @@ export const AM_SETTINGS_RANGES: Array<{
 }> = [
   { key: 'step', label: '抬升延后', min: 0, max: 800, step: 20, unit: 'ms', hint: '下一句比当前句晚多久开始抬升；越小越连贯，越大越有台阶感。' },
   { key: 'duration', label: '抬升时长', min: 200, max: 1400, step: 20, unit: 'ms', hint: '整块歌词移动一次用多久；长一点更柔，短一点更利落。' },
-  { key: 'activeRatio', label: '唱词高度', min: 15, max: 50, step: 1, unit: '%', hint: '当前句停在窗口的哪个高度；越小越靠上。' },
+  { key: 'activeRatio', label: '唱词高度', min: 0.15, max: 0.5, step: 0.01, unit: '%', hint: '当前句停在窗口的哪个高度（比例）；越小越靠上。' },
   { key: 'lineLift', label: '整句抬升', min: 0.02, max: 0.3, step: 0.01, unit: 'em', hint: '当前句相对其它句多抬多少。' },
   { key: 'wordLift', label: '逐词抬升', min: 0.02, max: 0.16, step: 0.005, unit: 'em', hint: '每个词唱到时抬起的幅度。' },
   { key: 'fontScale', label: '字号缩放', min: 0.7, max: 1.4, step: 0.02, unit: '×', hint: '歌词字号整体缩放。' },
@@ -102,6 +106,7 @@ export const AM_SETTINGS_RANGES: Array<{
   { key: 'smooth', label: '滚轮跟随', min: 20, max: 200, step: 4, unit: '', hint: '滚轮和拖拽的跟随快慢：越小越跟手，越大越黏手。' },
   { key: 'bgBlur', label: '背景模糊', min: 40, max: 140, step: 4, unit: 'px', hint: '封面铺底后的模糊半径。' },
   { key: 'bgSat', label: '背景饱和', min: 1, max: 3, step: 0.05, unit: '×', hint: '背景颜色浓度。' },
+  { key: 'bgBright', label: '背景亮度', min: 0.3, max: 1.5, step: 0.02, unit: '×', hint: '封面虚化背景的明暗倍数；调低压暗背景，调高提亮，只影响背景层，不改歌词与封面。' },
   { key: 'bgDim', label: '背景暗角', min: 0, max: 0.6, step: 0.02, unit: '', hint: '四周压暗的程度。' },
   { key: 'bgSpin', label: '背景旋转', min: 0, max: 240, step: 4, unit: 's/圈', hint: '背景旋转一圈的秒数；0 关闭旋转。' },
   { key: 'prevOpacity', label: '上一句亮度', min: 0.1, max: 0.8, step: 0.02, unit: '', hint: '刚唱完的上一句留在场上的亮度。' },
@@ -112,8 +117,12 @@ export const AM_SETTINGS_RANGES: Array<{
   { key: 'coverZoom', label: '封面放大', min: 1, max: 1.08, step: 0.005, unit: '×', hint: '播放时封面放大的倍数。' },
 ];
 
-function pick(value: unknown, fallback: number, min: number, max: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+// 数值项不设硬上下限（面板里可以连续微调或直接输入任意有限数值）；
+// 这里只拒绝非有限数，定义里的 min/max/step 仅作为步进与提示参考。
+function pick(value: unknown, fallback: number, _min?: number, _max?: number): number {
+  void _min;
+  void _max;
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
 export function amSettings(): AmSettings {
@@ -138,6 +147,7 @@ export function amSettings(): AmSettings {
     glow: pick(saved.glow, base.glow, 0, 2),
     bgBlur: pick(saved.bgBlur, base.bgBlur, 40, 140),
     bgSat: pick(saved.bgSat, base.bgSat, 1, 3),
+    bgBright: pick(saved.bgBright, base.bgBright, 0.3, 1.5),
     bgDim: pick(saved.bgDim, base.bgDim, 0, 0.6),
     bgSpin: pick(saved.bgSpin, base.bgSpin, 0, 240),
     prevOpacity: pick(saved.prevOpacity, base.prevOpacity, 0.1, 0.8),

@@ -1,0 +1,9 @@
+{
+  "version": "zilux2-lyric-align-v6",
+  "model": "model.onnx",
+  "pronunciation": "pron.json.gz",
+  "vocab": 127,
+  "sampleRate": 16000,
+  "nMel": 80,
+  "scoreFrameMs": 20
+}

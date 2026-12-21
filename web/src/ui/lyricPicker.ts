@@ -6,7 +6,20 @@ import { lyricSourceIds, sourceMeta } from '../online/sources';
 import { SOURCE_LABEL, type OnlineLyric, type OnlineTrack } from '../online/types';
 import { fmtTime, h, icon, toast } from './dom';
 import { candidateQueries, metaMatchScore } from './lyricMatch';
-import { applyManualAmllLyric, applyManualLyric, clearManualLyric, currentLyricSource, manualLyricLabelOf } from './lyrics';
+import {
+  applyCustomLyric,
+  applyManualAmllLyric,
+  applyManualLyric,
+  clearManualLyric,
+  currentLyricDoc,
+  currentLyricSource,
+  customLyricActiveOf,
+  manualLyricLabelOf,
+  readCustomLyric,
+  saveCustomLyricDraft,
+  trackKeyOf,
+} from './lyrics';
+import { createCustomLyricEditor, type CustomLyricEditor } from './customLyricEditor';
 import { onPlayer, playerState, seek } from './player';
 
 interface Candidate {
@@ -107,11 +120,21 @@ export function openLyricPicker(track: OnlineTrack | null): void {
   }
   document.querySelector('.lyric-picker')?.remove();
 
-  let activeTab: string = track.source === 'local' ? (lyricSourceIds()[0] ?? '') : track.source;
+  const trackKey = trackKeyOf(track);
+  const customEntry = readCustomLyric(trackKey);
+  /** 非自定义页签的默认落点（跟本地/在线源一致）。 */
+  const defaultSearchTab = (): string =>
+    track.source === 'local' ? lyricSourceIds()[0] ?? 'auto' : track.source;
+  // 这首歌已有自定义歌词（启用中或草稿）时，直接打开「自定义歌词」页。
+  let activeTab: string = customEntry ? 'custom' : defaultSearchTab();
+  /** 从「自定义歌词」返回时回到的搜索页签。 */
+  let lastSearchTab: string = customEntry ? defaultSearchTab() : activeTab;
   let candidates: Candidate[] = [];
   let selected: Candidate | null = null;
   let query = `${track.title} ${track.artist ?? ''}`.trim();
   let seq = 0;
+  let editor: CustomLyricEditor | null = null;
+  let onKeyDown: ((event: KeyboardEvent) => void) | null = null;
 
   const tabs = h('div', { class: 'lp-tabs' });
   const input = h('input', { class: 'lp-input', type: 'search', placeholder: '搜索歌词…', value: query }) as HTMLInputElement;
@@ -188,6 +211,8 @@ export function openLyricPicker(track: OnlineTrack | null): void {
     if (closing) return;
     closing = true;
     window.cancelAnimationFrame(rafId);
+    if (onKeyDown) window.removeEventListener('keydown', onKeyDown);
+    editor?.destroy();
     root.classList.add('is-leaving');
     unsubscribePlayer();
     window.setTimeout(() => root.remove(), 170);
@@ -197,6 +222,7 @@ export function openLyricPicker(track: OnlineTrack | null): void {
     tabs.textContent = '';
     const items: Array<{ id: string; label: string }> = [
       { id: 'auto', label: '自动推荐' },
+      { id: 'custom', label: '自定义歌词' },
       { id: 'amll', label: 'AMLL TTML DB' },
       ...lyricSourceIds().map((id) => ({ id, label: sourceMeta(id)?.label ?? SOURCE_LABEL[id] ?? id })),
     ];
@@ -207,8 +233,16 @@ export function openLyricPicker(track: OnlineTrack | null): void {
       });
       button.addEventListener('click', () => {
         if (activeTab === item.id) return;
+        if (activeTab !== 'custom') lastSearchTab = activeTab;
         activeTab = item.id;
         renderTabs();
+        if (activeTab === 'custom') {
+          // 作废还没返回的搜索结果，避免它们在自定义页里把按钮/状态改回去
+          seq += 1;
+          setCustomMode(true);
+          return;
+        }
+        setCustomMode(false);
         void runSearch();
       });
       tabs.append(button);
@@ -365,7 +399,7 @@ export function openLyricPicker(track: OnlineTrack | null): void {
     } catch {
       found = [];
     }
-    if (token !== seq) return;
+    if (token !== seq || activeTab === 'custom') return;
     candidates = found;
     status.textContent = found.length > 0 ? `找到 ${found.length} 首，点一首看歌词预览` : '没有搜到结果';
     saveBtn.disabled = found.length === 0;
@@ -380,10 +414,11 @@ export function openLyricPicker(track: OnlineTrack | null): void {
 
   const root = h('div', { class: 'sheet lyric-picker' });
   const panel = h('div', { class: 'sheet-panel lp-panel' });
+  const headTitle = h('div', { class: 'sheet-title', text: '匹配歌词' });
   const head = h(
     'div',
     { class: 'sheet-head lp-head' },
-    h('div', { class: 'lp-head-text' }, h('div', { class: 'sheet-title', text: '匹配歌词' }), h('div', { class: 'lp-head-song', text: track.title })),
+    h('div', { class: 'lp-head-text' }, headTitle, h('div', { class: 'lp-head-song', text: track.title })),
     h('button', { class: 'icon-btn', title: '关闭' }, icon('close', 16)),
   );
   head.lastElementChild?.addEventListener('click', close);
@@ -400,13 +435,105 @@ export function openLyricPicker(track: OnlineTrack | null): void {
     ),
     h('div', { class: 'lp-right' }, preview, progressRow),
   );
+  const currentEl = h('div', { class: 'lp-current', text: '' });
   const foot = h(
     'div',
     { class: 'lp-foot' },
-    h('div', { class: 'lp-current', text: manualLyricLabelOf() ? `当前：手动选择 ${manualLyricLabelOf()}` : `当前：${currentLyricSource() || '自动'}` }),
+    currentEl,
     h('div', { class: 'lp-foot-actions' }, autoBtn, cancelBtn, saveBtn),
   );
-  panel.append(head, body, foot);
+
+  const updateCurrentLabel = (): void => {
+    if (customLyricActiveOf(trackKey)) {
+      currentEl.textContent = '当前：自定义歌词（实时同步中）';
+      return;
+    }
+    if (manualLyricLabelOf()) {
+      currentEl.textContent = `当前：手动选择 ${manualLyricLabelOf()}`;
+      return;
+    }
+    currentEl.textContent = `当前：${currentLyricSource() || '自动'}`;
+  };
+  const updateCustomFooter = (): void => {
+    if (!editor || activeTab !== 'custom') return;
+    saveBtn.disabled = !editor.hasContent();
+    updateCurrentLabel();
+  };
+
+  editor = createCustomLyricEditor({
+    track,
+    trackKey,
+    initialLines: customEntry?.lines ?? [],
+    initialActive: customEntry?.active === true,
+    currentLines: () => {
+      const doc = currentLyricDoc();
+      if (!doc || doc.trackKey !== trackKey) return [];
+      return doc.lines
+        .filter((line) => line.text.trim().length > 0)
+        .map((line) => {
+          const item: {
+            timeMs: number;
+            text: string;
+            translation?: string;
+            words?: Array<{ text: string; timeMs: number; spaceBefore?: boolean }>;
+          } = { timeMs: line.timeMs, text: line.text };
+          if (line.translation && line.translation.trim()) item.translation = line.translation;
+          // 当前歌词的逐词时间（来自逐字歌词或运行时均分）一并带进编辑器，作为逐词微调的起点
+          if (Array.isArray(line.words) && line.words.length > 0) {
+            const words = line.words
+              .filter((word) => word.text.trim().length > 0)
+              .map((word) => {
+                const entry: { text: string; timeMs: number; spaceBefore?: boolean } = {
+                  text: word.text,
+                  timeMs: Math.max(0, Math.round(word.startMs / 10) * 10),
+                };
+                if (word.spaceBefore) entry.spaceBefore = true;
+                return entry;
+              });
+            if (words.length > 0) item.words = words;
+          }
+          return item;
+        });
+    },
+    commitDraft: (lines) => saveCustomLyricDraft(track, lines),
+    commitApply: (lines) => applyCustomLyric(track, lines),
+    commitClear: () => saveCustomLyricDraft(track, []),
+    readActive: () => customLyricActiveOf(trackKey),
+    onChange: updateCustomFooter,
+    onApplied: () => {
+      toast('已应用自定义歌词');
+      close();
+    },
+  });
+
+  const setCustomMode = (custom: boolean): void => {
+    root.classList.toggle('is-custom', custom);
+    panel.classList.toggle('is-custom', custom);
+    headTitle.textContent = custom ? '自定义歌词' : '匹配歌词';
+    cancelBtn.textContent = custom ? '返回' : '取消';
+    cancelBtn.title = custom ? '返回歌词选择' : '';
+    saveBtn.textContent = custom ? '保存并应用' : '使用这份歌词';
+    if (custom) {
+      editor?.setVisible(true);
+      editor?.refresh();
+      saveBtn.disabled = !editor?.hasContent();
+    } else {
+      editor?.setVisible(false);
+    }
+    updateCurrentLabel();
+  };
+
+  /** 从「自定义歌词」返回上一层：回到进入前的歌词选择页签并重新搜索。 */
+  const leaveCustomMode = (): void => {
+    if (activeTab !== 'custom') return;
+    if (!lastSearchTab || lastSearchTab === 'custom') lastSearchTab = defaultSearchTab();
+    activeTab = lastSearchTab;
+    renderTabs();
+    setCustomMode(false);
+    void runSearch();
+  };
+
+  panel.append(head, body, editor.element, foot);
   root.append(panel);
 
   searchBtn.addEventListener('click', () => {
@@ -419,13 +546,24 @@ export function openLyricPicker(track: OnlineTrack | null): void {
       void runSearch();
     }
   });
-  cancelBtn.addEventListener('click', close);
+  cancelBtn.addEventListener('click', () => {
+    // 自定义歌词页里的「返回」：回到上一层歌词选择；其它页签的「取消」才关闭弹窗。
+    if (activeTab === 'custom') {
+      leaveCustomMode();
+      return;
+    }
+    close();
+  });
   autoBtn.addEventListener('click', () => {
     clearManualLyric(track);
     toast('已恢复自动匹配歌词');
     close();
   });
   saveBtn.addEventListener('click', () => {
+    if (activeTab === 'custom') {
+      editor?.saveAndApply();
+      return;
+    }
     const picked = selected;
     if (!picked) return;
     saveBtn.disabled = true;
@@ -451,9 +589,27 @@ export function openLyricPicker(track: OnlineTrack | null): void {
     if (event.target === root) close();
   });
 
+  onKeyDown = (event: KeyboardEvent): void => {
+    if (closing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      // 自定义歌词页先返回上一层歌词选择，再按一次 Esc 才关闭弹窗。
+      if (activeTab === 'custom') leaveCustomMode();
+      else close();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's' && activeTab === 'custom') {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      event.preventDefault();
+      editor?.saveAndApply();
+    }
+  };
+  window.addEventListener('keydown', onKeyDown);
+
   document.body.append(root);
   renderTabs();
-  void runSearch();
+  updateCurrentLabel();
+  if (activeTab === 'custom') setCustomMode(true);
+  else void runSearch();
 }
-
-

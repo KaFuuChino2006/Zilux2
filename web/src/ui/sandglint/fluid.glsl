@@ -1,5 +1,8 @@
 // how strongly the ink wells keep feeding color into the flow
 uniform float WELL_INK;
+// Wall time per rendered frame normalized to the selected frame budget.
+// Intentional frame pacing and audio rate changes are not GPU overload.
+uniform float frameCost;
 uniform mat3 prevBasis;
 uniform vec3 prevEye;
 // brightness fresh word pigment settles to after its first glow
@@ -53,9 +56,9 @@ float nextCount(float state){
     float x=state*1e5,count=floor(x),frame=max(fract(x)-.25,0.)*.2;
     if(x>100.){count=0.;frame=0.;}
     // a stall counts as one slow frame
-    frame=mix(frame,min(iTimeDelta,.05),.25);
+    frame=mix(frame,min(frameCost,.05),.25);
     // a slow frame adds its length in 60ths of a second, a fast one takes one off; every 30 make the view smaller for good
-    count=iTime<.5?0.:min(max(count+(frame>SLOW?floor(60.*min(iTimeDelta,.05)+.5):-1.),30.*floor(count/30.)),90.);
+    count=iTime<.5?0.:min(max(count+(frame>SLOW?floor(60.*min(frameCost,.05)+.5):-1.),30.*floor(count/30.)),90.);
     return (count+.25+5.*frame)*1e-5;
 }
 void fluid(out vec4 fragColor,in vec2 fragCoord){
@@ -86,17 +89,18 @@ void fluid(out vec4 fragColor,in vec2 fragCoord){
     vec3 color=DEEP+excess*exp(-3.*dt/COLOR_FADE);
     float fresh=last.a*exp(-dt/1.2);
     // ink wells on a 1.2 grid, three in five of them live, each pulsing and changing paint every 47 s
-    ivec2 home=ivec2(floor(q/1.2));
-    for(int k=NO_UNROLL;k<9;k++){
-        ivec2 c=home+ivec2(k%3-1,k/3-1);
-        uint h=hashCell(c+4096,0u);
-        if(hash1(h)>.6)continue;
+    // The centre is at least .2 * 1.2 = .24 from each cell boundary.
+    // Even the largest well (.22) is entirely contained in its own cell.
+    ivec2 c=ivec2(floor(q/1.2));
+    uint h=hashCell(c+4096,0u);
+    if(WELL_INK>0. && hash1(h)<=.6){
         vec2 well=(vec2(c)+.2+.6*vec2(hash1(h^1u),hash1(h^2u)))*1.2;
         float radius=mix(.1,.22,hash1(h^3u)),d=distance(q,well);
-        if(d>radius)continue;
-        vec3 ink=.8*PAINTS[int(hashU(h^uint(floor(t/47.+hash1(h^4u))))%6u)];
-        float pulse=.6+.4*sin(.3*t+6.3*hash1(h^5u));
-        color=mix(color,ink,(1.-exp(-2.5*WELL_INK*pulse*dt))*smoothstep(radius,.3*radius,d));
+        if(d<=radius){
+            vec3 ink=.8*PAINTS[int(hashU(h^uint(floor(t/47.+hash1(h^4u))))%6u)];
+            float pulse=.6+.4*sin(.3*t+6.3*hash1(h^5u));
+            color=mix(color,ink,(1.-exp(-2.5*WELL_INK*pulse*dt))*smoothstep(radius,.3*radius,d));
+        }
     }
     // word pigment lands where the lettering dissolves this frame; alpha marks it as fresh
     for(int i=NO_UNROLL;i<wordCount;i++){

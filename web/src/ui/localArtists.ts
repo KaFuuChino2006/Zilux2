@@ -2,6 +2,7 @@
 
 import type { OnlineTrack } from '../online/types';
 import { localLibrary, trackOf } from './local';
+import { resolveArtistRefs } from './artistLinks';
 
 export interface LocalArtist {
   name: string;
@@ -17,18 +18,24 @@ export function localTracks(): OnlineTrack[] {
   return lib.entries.map((entry) => trackOf(entry));
 }
 
-/** 按「歌手」把本地曲目聚合成艺术家列表；无歌手的归入「未知歌手」。 */
+/**
+ * 按「歌手」把本地曲目聚合成艺术家列表；多歌手曲目会分别计入每一位歌手
+ * （与歌曲行里逐个可点的歌手一致，点第 2/3 位本地歌手也能在本地曲库里找到自己的歌），
+ * 无歌手的归入「未知歌手」。
+ */
 export function localArtists(): LocalArtist[] {
   const map = new Map<string, LocalArtist>();
   for (const track of localTracks()) {
-    const name = (track.artist || '').trim() || '未知歌手';
-    let artist = map.get(name);
-    if (!artist) {
-      artist = { name, tracks: [], cover: '' };
-      map.set(name, artist);
+    const names = resolveArtistRefs(track).map((ref) => ref.name);
+    for (const name of names.length > 0 ? names : ['未知歌手']) {
+      let artist = map.get(name);
+      if (!artist) {
+        artist = { name, tracks: [], cover: '' };
+        map.set(name, artist);
+      }
+      artist.tracks.push(track);
+      if (!artist.cover && track.cover) artist.cover = track.cover;
     }
-    artist.tracks.push(track);
-    if (!artist.cover && track.cover) artist.cover = track.cover;
   }
   return [...map.values()].sort(
     (a, b) => b.tracks.length - a.tracks.length || a.name.localeCompare(b.name, 'zh'),

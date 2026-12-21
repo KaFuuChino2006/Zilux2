@@ -2,7 +2,7 @@ import type { LyricDoc, LyricLine } from './lyrics';
 import type { OnlineTrack } from '../online/types';
 import { cycleMode, moveQueueItem, next, onPlayer, playAtHard, playerState, prev, removeQueueItem, seek, setVolume, toggle, toggleLiked } from './player';
 import { coverColorsOf } from './coverColors';
-import { qualityForSource, streamUrl, type StreamInfo } from '../online/client';
+import { onOnlineChange, onlineReady, qualityForSource, streamUrl, type StreamInfo } from '../online/client';
 import { probeStreamSpec, type StreamSpec } from '../online/streamSpec';
 import { probeLiveBitrate } from '../online/streamBitrate';
 import { onlineArtwork } from '../online/artwork';
@@ -186,6 +186,7 @@ export class AmStage {
   private repeatBtn: HTMLButtonElement;
   private volBar!: HTMLDivElement;
   private offPlayer: (() => void) | null = null;
+  private offOnline: (() => void) | null = null;
   private progressEl: HTMLDivElement;
   private fillEl: HTMLDivElement;
   private knobEl: HTMLDivElement;
@@ -1030,6 +1031,7 @@ export class AmStage {
     style.setProperty('--am-glow', String(settings.glow));
     style.setProperty('--am-bg-blur', `${settings.bgBlur}px`);
     style.setProperty('--am-bg-sat', String(settings.bgSat));
+    style.setProperty('--am-bg-bright', String(settings.bgBright));
     style.setProperty('--am-bg-dim', String(settings.bgDim));
     style.setProperty('--am-bg-spin-dur', `${Math.max(0, settings.bgSpin)}s`);
     this.root.classList.toggle('is-bg-static', settings.bgSpin <= 0);
@@ -1053,7 +1055,7 @@ export class AmStage {
   ): void {
     if (this.disposed || !this.root.classList.contains('is-on')) return;
     this.offsetMs = offsetMs;
-    const badgeKey = track ? `${track.source}:${track.id}` : '';
+    const badgeKey = track ? `${track.source}:${track.id}:${qualityForSource(track.source)}` : '';
     if (badgeKey !== this.lastBadgeKey) {
       this.lastBadgeKey = badgeKey;
       this.currentTrack = track;
@@ -1082,7 +1084,7 @@ export class AmStage {
     this.sampleAt = now;
     this.clock = now;
 
-    const key = `${doc.trackKey}|${doc.lines.length}|${doc.lines[0]?.timeMs ?? 0}|${doc.lines[doc.lines.length - 1]?.timeMs ?? 0}`;
+    const key = `${doc.trackKey}|${doc.revision ?? ''}|${doc.lines.length}|${doc.lines[0]?.timeMs ?? 0}|${doc.lines[doc.lines.length - 1]?.timeMs ?? 0}`;
     if (key !== this.docKey) {
       this.docKey = key;
       this.build(doc);
@@ -1119,6 +1121,13 @@ export class AmStage {
         if (this.queueOn) this.syncQueue();
       });
     }
+    if (!this.offOnline) {
+      // 背景歌词窗口里 initOnline() 早于 host.ready()，第一次 ensureSpec 可能还没拿到
+      // 在线源端点。等宿主把 online 信息送到后清掉旧的失败缓存并重试，避免首帧只显示
+      // “无损 · FLAC”，要等切下一首才补齐位深、采样率和码率。
+      this.offOnline = onOnlineChange(() => this.retrySpecs());
+    }
+    this.retrySpecs();
     this.paintPlayer();
     this.root.classList.add('is-on');
     this.root.setAttribute('aria-hidden', 'false');
@@ -1131,6 +1140,8 @@ export class AmStage {
   deactivate(): void {
     this.offPlayer?.();
     this.offPlayer = null;
+    this.offOnline?.();
+    this.offOnline = null;
     document.removeEventListener('visibilitychange', this.onWindowVisible);
     this.hiddenPause = false;
     if (this.queueOn) this.setQueue(false);
@@ -2218,16 +2229,31 @@ export class AmStage {
     return `${track.source}:${track.id}:${qualityForSource(track.source)}`;
   }
 
+  /** online 端点就绪/切换后重试当前曲的流规格探测，补齐首次打开背景时缺的位深与码率。 */
+  private retrySpecs(): void {
+    for (const [key, spec] of this.specCache) {
+      if (!spec) this.specCache.delete(key);
+    }
+    if (this.disposed || !onlineReady()) return;
+    const track = this.currentTrack;
+    if (!track || track.source === 'local') return;
+    this.liveKey = '';
+    this.liveBps = 0;
+    this.ensureSpec(track);
+    this.badgeDirty = true;
+    this.paintBadge();
+  }
+
   /** 读一次流头部补齐采样率/位深；读不到就回落到宿主字段，不阻塞界面。 */
   private ensureSpec(track: OnlineTrack): void {
     const key = this.specKeyOf(track);
     if (this.specCache.has(key) || this.specPending.has(key)) return;
+    if (!onlineReady()) return;
     this.specPending.add(key);
     let url = '';
     try {
       url = streamUrl(track);
     } catch {
-      this.specCache.set(key, null);
       this.specPending.delete(key);
       return;
     }
@@ -2350,6 +2376,8 @@ export class AmStage {
     if (this.queueOn) this.setQueue(false);
     document.body.classList.remove('is-am-open', 'is-am-queue');
     this.disposed = true;
+    this.offOnline?.();
+    this.offOnline = null;
     if (this.progressGlideTimer) window.clearTimeout(this.progressGlideTimer);
     this.progressGlideTimer = 0;
     if (this.volumeGlideTimer) window.clearTimeout(this.volumeGlideTimer);

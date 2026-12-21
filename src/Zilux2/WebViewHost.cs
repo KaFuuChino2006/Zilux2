@@ -276,6 +276,7 @@ internal sealed class WebViewHost : IDisposable
     private const string EdgeResizeScript = """
 (() => {
     if (window.top !== window) return;
+    window.ziluxNativeSplash = true;
     // 8px 边 / 18px 角是窗口缩放的抓取范围（原来是 5/12，太窄，贴着屏幕边拖很难抓中）；
     // 页面满窗铺，热区只能由页面转发。
     const EDGE = 8;
@@ -559,8 +560,11 @@ internal sealed class WebViewHost : IDisposable
             // 且缩放会被 WebView2 按站点记住，误触后很难恢复，这里统一关掉并把缩放归位。
             core.Settings.IsPinchZoomEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
+            // 鼠标侧键 / 触摸板横扫的前进后退统一由页面自己的导航栈处理（app.ts navigateBack/navigateForward）；
+            // 关掉 WebView2 原生横扫历史导航，避免 Chromium 绕过应用页面栈翻到浏览器旧历史。
+            core.Settings.IsSwipeNavigationEnabled = false;
             _webView.ZoomFactor = 1.0;
-            HostLog.Info($"webview2 zoom disabled pinch={core.Settings.IsPinchZoomEnabled} control={core.Settings.IsZoomControlEnabled} factor={_webView.ZoomFactor:0.00}");
+            HostLog.Info($"webview2 zoom disabled pinch={core.Settings.IsPinchZoomEnabled} control={core.Settings.IsZoomControlEnabled} swipeNav={core.Settings.IsSwipeNavigationEnabled} factor={_webView.ZoomFactor:0.00}");
 
             core.WebMessageReceived += OnWebMessageReceived;
             core.ProcessFailed += OnProcessFailed;
@@ -982,11 +986,19 @@ internal sealed class WebViewHost : IDisposable
                     {
                         NotifyMiniMode(true);
                     }
+                    if (_window.IsFullscreen)
+                    {
+                        NotifyFullscreen(true);
+                    }
 
                     break;
 
                 case "startupPreview":
                     StartupPreviewReady?.Invoke();
+                    break;
+
+                case "previewSplash":
+                    _window.PreviewSplash();
                     break;
 
                 case "contentReady":
@@ -1164,6 +1176,11 @@ internal sealed class WebViewHost : IDisposable
                 _window.ToggleMaximize();
                 break;
 
+            case "toggleFullscreen":
+                HostLog.Info("window.action toggleFullscreen");
+                _window.ToggleFullscreen();
+                break;
+
             case "close":
                 HostLog.Info("window.action close");
                 _window.CloseFromPage();
@@ -1213,6 +1230,18 @@ internal sealed class WebViewHost : IDisposable
 
         PostJson("{\"v\":1,\"type\":\"window\",\"event\":\"miniCover\",\"expanded\":" +
                  (expanded ? "true" : "false") + "}");
+    }
+
+    /// <summary>真·全屏状态同步给页面：{v:1,type:'window',event:'fullscreen',enabled:bool}。</summary>
+    public void NotifyFullscreen(bool enabled)
+    {
+        if (!_pageReady)
+        {
+            return;
+        }
+
+        PostJson("{\"v\":1,\"type\":\"window\",\"event\":\"fullscreen\",\"enabled\":" +
+                 (enabled ? "true" : "false") + "}");
     }
 
     /// <summary>general 段变化：目录监控开关即时生效（开机自启在 App 里处理）。</summary>
@@ -2982,7 +3011,7 @@ internal sealed class WebViewHost : IDisposable
     public void NotifyDownloadedFile(string path) => _localMusic.NotifyFileAdded(path);
 
     /// <summary>桌面背景歌词的控制条点击：主页面已有 command 通道，这里只做动作白名单。</summary>
-    internal void SendPlaybackCommand(string action, double? positionMs, int? queueIndex = null)
+    internal void SendPlaybackCommand(string action, double? positionMs, int? queueIndex = null, double? volume = null)
     {
         var safe = action switch
         {
@@ -2991,6 +3020,7 @@ internal sealed class WebViewHost : IDisposable
             "next" => "next",
             "seek" => "seek",
             "playIndex" => "playIndex",
+            "volume" => "volume",
             _ => null,
         };
         if (safe is null)
@@ -3013,6 +3043,14 @@ internal sealed class WebViewHost : IDisposable
         {
             var ms = Math.Max(0, positionMs ?? 0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             PostJson($"{{\"v\":1,\"type\":\"command\",\"action\":\"seek\",\"positionMs\":{ms}}}");
+            return;
+        }
+
+        if (safe == "volume")
+        {
+            if (volume is null) return;
+            var value = Math.Clamp(volume.Value, 0, 1).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+            PostJson($"{{\"v\":1,\"type\":\"command\",\"action\":\"volume\",\"volume\":{value}}}");
             return;
         }
 

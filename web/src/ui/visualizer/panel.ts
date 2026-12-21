@@ -68,7 +68,7 @@ function shapeIcon(shape: VisualizerShapeId): string {
  * 以及透明度 / 比例 / 密度 / 粗细或光晕 / 流速等逐档独立的细节滑杆。
  * 三档各自记住外观；没有独立舞台、预览播放器或全屏入口。
  */
-export function mountVisualizerPanel(host: HTMLElement): void {
+export function mountVisualizerPanel(host: HTMLElement): () => void {
   let prefs = visualizerPrefs();
   let editingLayer: VisualizerLayerId = isVisualizerLayer(prefs.style) ? prefs.style : 'spectrum';
   const describedBy = 'vis-overlay-hint';
@@ -395,6 +395,5 @@ export function mountVisualizerPanel(host: HTMLElement): void {
   const unsubscribe = onVisualizerPrefs(() => paint(visualizerPrefs()));
   paint(prefs);
 
-  // 面板宿主在应用生命周期内常驻，无需手动解绑；这里保留引用避免被误判为泄漏。
-  void unsubscribe;
+  return unsubscribe;
 }

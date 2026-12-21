@@ -1,5 +1,6 @@
 /**
  * 收听统计：按曲目累计播放次数与时长，保留 90 天的按日汇总。
+ * 另可选记录 24 小时时段累计（hours，从加入该字段的版本起采集；旧档案不补算）。
  *
  * 数据示例（localStorage `zilux2.listeningStats`）：
  * {
@@ -37,6 +38,8 @@ export interface ListeningStats {
   updatedAt: number;
   days: Record<string, number>;
   tracks: Record<string, TrackListening>;
+  /** 24 个小时桶的累计收听毫秒数；旧数据没有该字段。 */
+  hours?: number[];
 }
 
 type Listener = () => void;
@@ -99,6 +102,10 @@ function read(): ListeningStats {
           lastAt: typeof row.lastAt === 'number' ? row.lastAt : 0,
         };
       }
+    }
+    if (Array.isArray(parsed.hours) && parsed.hours.length === 24) {
+      const hours = parsed.hours.map((value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0));
+      if (hours.some((value) => value > 0)) stats.hours = hours;
     }
     cache = stats;
     return stats;
@@ -209,6 +216,9 @@ export function recordListenTime(track: OnlineTrack, deltaMs: number): void {
   stats.totalMs += amount;
   const today = dayKey();
   stats.days[today] = (stats.days[today] ?? 0) + amount;
+  if (!Array.isArray(stats.hours) || stats.hours.length !== 24) stats.hours = new Array<number>(24).fill(0);
+  const hour = new Date().getHours();
+  stats.hours[hour] = (stats.hours[hour] ?? 0) + amount;
   stats.updatedAt = Date.now();
   queueFlush();
 }

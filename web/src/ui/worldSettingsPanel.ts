@@ -64,9 +64,11 @@ function controls(update: () => void) {
     read: () => number,
     write: (v: number) => void,
     format: (v: number) => string,
+    options?: { hint?: string; defaultValue?: number },
   ) {
     const value = h('span', { class: 'ts-value' });
     const input = h('input', { class: 'ts-range', type: 'range', min, max, step, 'aria-label': label });
+    if (options?.defaultValue !== undefined) input.dataset.fxDefault = String(options.defaultValue);
     const sync = () => {
       input.value = String(read());
       value.textContent = format(read());
@@ -78,14 +80,14 @@ function controls(update: () => void) {
       update();
     };
     bindings.push(sync);
-    box.append(
-      h(
-        'div',
-        { class: 'ts-row' },
-        h('div', { class: 'ts-row-head' }, h('span', { class: 'ts-label', text: label }), value),
-        input,
-      ),
+    const row = h(
+      'div',
+      { class: 'ts-row' },
+      h('div', { class: 'ts-row-head' }, h('span', { class: 'ts-label', text: label }), value),
+      input,
     );
+    if (options?.hint) row.append(h('div', { class: 'ts-hint', text: options.hint }));
+    box.append(row);
   }
   function refresh() {
     bindings.forEach((sync) => sync());
@@ -732,33 +734,53 @@ export function openPixelSettings() {
           grid.append(btn);
         });
       }
-      function select(field: keyof PixelOptions, title: string, names = ['关闭', '开启']) {
+      function select(field: keyof PixelOptions, title: string, names = ['关闭', '开启'], hint = '') {
         const box = ui.group(title);
         ui.choices(box, title, names, ids(0, names.length), () => draft[field], (v) => draft[field] = v);
         if (names.length === 4) box.lastElementChild?.classList.add('is-pair');
+        if (hint) box.append(h('div', { class: 'ts-hint', text: hint }));
       }
-      function slider(box: HTMLElement, field: keyof PixelOptions, label: string, min: number, max: number) {
-        ui.range(box, label, min, max, field === 'interval' ? 1 : 5, () => draft[field], (v) => draft[field] = v, (v) => v + (field === 'interval' ? ' 秒' : '%'));
+      function slider(box: HTMLElement, field: keyof PixelOptions, label: string, min: number, max: number, hint: string) {
+        ui.range(
+          box, label, min, max, field === 'interval' ? 1 : 5,
+          () => draft[field] as number,
+          (v) => draft[field] = v,
+          (v) => v + (field === 'interval' ? ' 秒' : '%'),
+          { hint, defaultValue: pixelDefaults[field] as number },
+        );
       }
       pool('acts', '演出方式', acts);
-      select('camera', '立体镜头', ['自动接力','侧向跟拍','斜后追逐','高空俯瞰']);
-      select('fox', '围巾小狐');
-      select('magic', '歌词触发星雨、花瓣与浪花');
+      select('camera', '立体镜头', ['自动接力','侧向跟拍','斜后追逐','高空俯瞰'],
+        '镜头跟拍歌词的机位：自动接力会随段落切换，其余为固定角度。');
+      select('fox', '围巾小狐', ['关闭', '开启'],
+        '是否让系围巾的小狐狸作为引导角色一路跟随场景。');
+      select('magic', '歌词触发星雨、花瓣与浪花', ['关闭', '开启'],
+        '每唱到歌词时是否触发星雨、花瓣或浪花等像素特效。');
       const camera = ui.group('旅途节奏');
-      slider(camera, 'motion', '跳跃与运镜', 0, 150);
-      slider(camera, 'depth', '透视深度', 0, 150);
-      slider(camera, 'speed', '景物移动速度', 0, 200);
-      slider(camera, 'sparks', '像素碎片', 0, 180);
+      slider(camera, 'motion', '跳跃与运镜', 0, 150,
+        '每次跨过地标时跳跃与运镜的幅度；0% 几乎不跳，越大越动感。');
+      slider(camera, 'depth', '透视深度', 0, 150,
+        '远景与近景被拉开的纵深；越大空间越立体，0% 接近平面。');
+      slider(camera, 'speed', '景物移动速度', 0, 200,
+        '地标与景物掠过镜头的快慢；越大越有飞驰感，0% 基本静止。');
+      slider(camera, 'sparks', '像素碎片', 0, 180,
+        '歌词与地标迸出的像素碎片数量；越大越热闹，0% 完全关闭。');
       pool('scenes', '沿途风景', journeys, ['125deg,#ffa468,#51cace,#653ab9','#633b91,#ff9970,#362151',
         '#062941,#42c598,#123540','#3366ba,#ffebe1,#50abbe','#17124a,#ce4ab1,#131330','#0c94b5,#1e4f95,#17193b','#100e42,#9b6ee0,#221139']);
       const duration = ui.group('换景');
-      slider(duration, 'interval', '每处停留', 10, 60);
-      select('detail', '像素密度', ['粗颗粒', '标准', '细腻']);
-      select('translation', '译文');
+      slider(duration, 'interval', '每处停留', 10, 60,
+        '每个地标或场景停驻的秒数；短一点换景更频繁，长一点更有停顿感。');
+      select('detail', '像素密度', ['粗颗粒', '标准', '细腻'],
+        '像素颗粒的精细程度：粗颗粒更复古，细腻更清晰但更吃性能。');
+      select('translation', '译文', ['关闭', '开启'],
+        '是否在歌词下方同时显示当前句的翻译。');
       const screen = ui.group('画面');
-      slider(screen, 'size', '歌词大小', 65, 140);
-      slider(screen, 'contrast', '背景压暗', 0, 75);
-      slider(screen, 'scan', '复古扫描线', 0, 60);
+      slider(screen, 'size', '歌词大小', 65, 140,
+        '歌词像素字的整体尺寸；越大越醒目，过小会不易读。');
+      slider(screen, 'contrast', '背景压暗', 0, 75,
+        '给背景叠加的压暗比例；越大歌词越突出，0% 保持原画亮度。');
+      slider(screen, 'scan', '复古扫描线', 0, 60,
+        '画面叠加的 CRT 扫描线强度；越大复古感越强，0% 关闭。');
       return [
         { id: 'act', label: '演出', titles: ['演出方式', '立体镜头', '围巾小狐', '歌词触发星雨、花瓣与浪花', '旅途节奏'] },
         { id: 'scenery', label: '风景', titles: ['沿途风景', '换景'] },

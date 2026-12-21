@@ -514,7 +514,9 @@ export function buildSleepTimerPanel(options: SleepTimerPanelOptions = {}): Slee
   }
 
   const unsubscribe = subscribeSleepTimer(refresh);
-  const unsubscribeSettings = onSettingsChange(() => refresh());
+  const unsubscribeSettings = onSettingsChange((next, { previous }) => {
+    if (next.playback.sleepAction !== previous.playback.sleepAction) refresh();
+  });
   refresh();
 
   return {

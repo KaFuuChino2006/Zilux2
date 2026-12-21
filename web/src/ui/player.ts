@@ -20,7 +20,8 @@ import {
 import { toast } from './dom';
 import { onlineArtwork } from '../online/artwork';
 import { registerAppAudioElement } from '../core/audioOutput';
-import { fetchStreamInfo, onlineInfo, qualityForSource, streamUrl, checkLiked, addLikedTrack, removeLikedTrack, recordRecent, type StreamInfo } from '../online/client';
+import { fetchStreamInfo, onlineInfo, onlineReady, onOnlineChange, qualityForSource, streamUrl, checkLiked, addLikedTrack, removeLikedTrack, recordRecent, type StreamInfo } from '../online/client';
+import { fetchSongInfo } from '../online/discover';
 import { analyzeTrack, cachedAnalysis, type AnalysisResult } from '../online/analysis';
 import type { OnlineTrack } from '../online/types';
 import { getSettings } from '../core/settings';
@@ -512,6 +513,9 @@ function setState(patch: Partial<PlayerState>): void {
   const previousTrack = state.track;
   const previousPlaying = state.playing;
   const previousQueue = state.queue;
+  const previousVolume = state.volume;
+  const previousStreamInfo = state.streamInfo;
+  const previousStreamQuality = state.streamQuality;
   state = { ...state, ...patch };
   emit();
   if (state.track) schedulePersist();
@@ -519,7 +523,10 @@ function setState(patch: Partial<PlayerState>): void {
   // 只有挂在这里才能保证「切歌 → 宿主立刻收到」。
   if ((patch.track && patch.track !== previousTrack)
     || state.playing !== previousPlaying
-    || (patch.queue && patch.queue !== previousQueue)) maybeReport(true);
+    || (patch.queue && patch.queue !== previousQueue)
+    || state.volume !== previousVolume
+    || state.streamInfo !== previousStreamInfo
+    || state.streamQuality !== previousStreamQuality) maybeReport(true);
 }
 
 /** 把当前 deck 的 buffered 进度同步到 state（加载中/暂停时靠 progress 事件驱动）。 */
@@ -530,9 +537,10 @@ function syncLoadedFromBuffer(force = false): void {
 }
 /** 桌面背景歌词场景没有播放引擎；控制按钮必须把命令送回主窗口，不能只改本地影子状态。 */
 export type ExternalPlaybackCommand = {
-  action: 'toggle' | 'prev' | 'next' | 'seek' | 'playIndex';
+  action: 'toggle' | 'prev' | 'next' | 'seek' | 'playIndex' | 'volume';
   positionMs?: number;
   index?: number;
+  volume?: number;
 };
 
 let externalPlaybackCommandSink: ((command: ExternalPlaybackCommand) => void) | null = null;
@@ -567,6 +575,12 @@ interface SavedPlayback {
   index: number;
   positionMs: number;
   mode?: PlayMode;
+  /** 播放器实测/解析出的曲目时长；在线曲目的 track.durationMs 在存档里常为 0。 */
+  durationMs?: number;
+}
+
+function savedDurationMs(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
 
 function persistNow(): void {
@@ -574,12 +588,14 @@ function persistNow(): void {
   if (!track) return;
   try {
     const queue = state.queue.length > 0 ? state.queue.slice(0, LAST_QUEUE_LIMIT) : [track];
+    const durationMs = savedDurationMs(state.durationMs) || savedDurationMs(track.durationMs);
     const saved: SavedPlayback = {
       track,
       queue,
       index: Math.max(0, state.index),
       positionMs: Math.round(state.positionMs),
       mode: state.mode,
+      durationMs,
     };
     localStorage.setItem(LAST_KEY, JSON.stringify(saved));
   } catch {
@@ -595,9 +611,125 @@ function schedulePersist(): void {
   }, 1200);
 }
 
+/**
+ * 旧版存档里没有总时长，而搜索结果/队列里的在线曲目 durationMs 又常为 0。
+ * 在线服务就绪后补查一次：只补 state.durationMs，不碰播放队列、进度锚点与 audio 元素，
+ * 因此恢复出来的歌仍停在原进度且保持暂停。
+ */
+let durationHydrationSeq = 0;
+let pendingDurationHydration: { key: string; token: number; started: boolean } | null = null;
+let stopDurationProbe: (() => void) | null = null;
+
+function cancelDurationHydration(): void {
+  durationHydrationSeq += 1;
+  pendingDurationHydration = null;
+  stopDurationProbe?.();
+  stopDurationProbe = null;
+}
+
+function applyHydratedDuration(token: number, trackKey: string, rawMs: number): void {
+  const pending = pendingDurationHydration;
+  if (!pending || token !== pending.token || trackKey !== pending.key) return;
+  const ms = savedDurationMs(rawMs);
+  if (ms <= 0) return;
+  const current = state.track;
+  if (!current || trackKeyOf(current) !== trackKey) {
+    pendingDurationHydration = null;
+    return;
+  }
+  // 用户已经点过播放时，主 audio 的 loadedmetadata 更具权威，不能拿接口值覆盖它。
+  if (state.durationMs > 0) {
+    pendingDurationHydration = null;
+    return;
+  }
+  pendingDurationHydration = null;
+  stopDurationProbe?.();
+  stopDurationProbe = null;
+  setState({ durationMs: ms });
+}
+
+function probeAudioDuration(track: OnlineTrack, onDuration: (ms: number) => void): () => void {
+  let url = '';
+  try {
+    url = streamUrl(track);
+  } catch {
+    return () => {};
+  }
+  // 独立于主 deck 的探针：只读 metadata，不 play、不挂音效图，避免影响暂停态和待恢复进度。
+  const probe = new Audio();
+  probe.preload = 'metadata';
+  let settled = false;
+  let timer = 0;
+  const cleanup = (): void => {
+    if (settled) return;
+    settled = true;
+    window.clearTimeout(timer);
+    probe.removeEventListener('loadedmetadata', onMeta);
+    probe.removeEventListener('durationchange', onMeta);
+    probe.removeEventListener('error', onError);
+    try {
+      probe.pause();
+      probe.removeAttribute('src');
+      probe.load();
+    } catch {
+      /* 忽略 */
+    }
+  };
+  const onMeta = (): void => {
+    if (settled) return;
+    const ms = Number.isFinite(probe.duration) ? probe.duration * 1000 : 0;
+    if (ms <= 0) return;
+    cleanup();
+    onDuration(ms);
+  };
+  const onError = (): void => cleanup();
+  probe.addEventListener('loadedmetadata', onMeta);
+  probe.addEventListener('durationchange', onMeta);
+  probe.addEventListener('error', onError);
+  timer = window.setTimeout(cleanup, 8000);
+  probe.src = url;
+  probe.load();
+  return cleanup;
+}
+
+function tryHydrateRestoredDuration(): void {
+  const pending = pendingDurationHydration;
+  if (!pending) return;
+  if (!onlineReady()) return;
+  const current = state.track;
+  if (!current || trackKeyOf(current) !== pending.key || state.durationMs > 0) {
+    pendingDurationHydration = null;
+    return;
+  }
+  if (pending.started) return;
+  pending.started = true;
+  const token = pending.token;
+  const key = pending.key;
+  const track = current;
+  let probeStarted = false;
+  const startProbe = (): void => {
+    if (probeStarted || token !== pendingDurationHydration?.token) return;
+    probeStarted = true;
+    stopDurationProbe = probeAudioDuration(track, (ms) => applyHydratedDuration(token, key, ms));
+  };
+  void fetchSongInfo(track.source, track.id)
+    .then((song) => {
+      if (savedDurationMs(song.durationMs) > 0) applyHydratedDuration(token, key, song.durationMs);
+      else startProbe();
+    })
+    .catch(() => startProbe());
+}
+
+onOnlineChange(() => {
+  // 端口/token 变化后让所有 onPlayer 订阅方用新地址重画当前曲（歌词页封面等不只 App 一处）。
+  if (state.track) emit();
+  tryHydrateRestoredDuration();
+});
+
 /** 启动时恢复上次播放的歌曲 / 队列 / 进度（保持暂停，等用户按播放）。 */
 export function restoreLastPlayback(): boolean {
   try {
+    cancelDurationHydration();
     const raw = localStorage.getItem(LAST_KEY);
     if (!raw) return false;
     const saved = JSON.parse(raw) as Partial<SavedPlayback> | null;
@@ -606,6 +738,11 @@ export function restoreLastPlayback(): boolean {
     const queue = Array.isArray(saved?.queue) && saved.queue.length > 0 ? saved.queue : [track];
     const index = Math.max(0, Math.min(saved?.index ?? 0, queue.length - 1));
     const resumeMs = Math.max(0, saved?.positionMs ?? 0);
+    const queuedTrack = queue[index];
+    const queuedDuration =
+      queuedTrack && trackKeyOf(queuedTrack) === trackKeyOf(track) ? savedDurationMs(queuedTrack.durationMs) : 0;
+    const restoredDurationMs =
+      savedDurationMs(saved?.durationMs) || savedDurationMs(track.durationMs) || queuedDuration;
     applyCue(track);
     state = {
       ...state,
@@ -616,7 +753,7 @@ export function restoreLastPlayback(): boolean {
       loading: false,
       positionMs: resumeMs,
       loadedMs: 0,
-      durationMs: track.durationMs ?? 0,
+      durationMs: restoredDurationMs,
       liked: false,
       mode: saved?.mode ?? state.mode,
     };
@@ -625,6 +762,11 @@ export function restoreLastPlayback(): boolean {
     // 宿主每次启动端口都变，这会儿在线端点往往还没推过来，拼出来的地址是坏的，
     // 之后点播放会一直失败。留到首次播放时再解析（见 ensureSource）。
     pendingResumeMs = resumeMs;
+    if (restoredDurationMs <= 0 && track.source !== 'local') {
+      const token = ++durationHydrationSeq;
+      pendingDurationHydration = { key: trackKeyOf(track), token, started: false };
+      tryHydrateRestoredDuration();
+    }
     setState({ durationMs: state.durationMs });
     emit();
     refreshLiked(track);
@@ -1118,6 +1260,9 @@ if (typeof document !== 'undefined') {
 }
 
 function maybeReport(force = false): void {
+  // 桌面背景歌词页运行的是外部播放影子状态：宿主通过 backgroundLyrics 的 media 通道注入主窗口快照，
+  // 这里的变化只回传给主窗口命令，不能反过来向背景宿主上报 media（会被当作未知消息丢弃）。
+  if (externalPlaybackCommandSink) return;
   const now = performance.now();
   // force：换曲时必须报一次。播放中的 tick 会每 200ms 报一次，但暂停时 tick 不在跑，
   // 只靠节流窗口内被吞掉就再也没有下一次了（后台切歌胶囊不弹就是这个原因）。
@@ -1163,6 +1308,11 @@ function maybeReport(force = false): void {
       queue: includeQueue ? state.queue : undefined,
       queueIndex: includeQueue ? reportIndex : undefined,
       spectrum,
+      // 背景歌词窗口没有播放引擎：流信息与音量必须随快照带过去，否则 AM 徽标会
+      // 一直停在「音源解析中」，桌面背景里的音量条也只改本地影子状态。
+      streamInfo: state.streamInfo ?? null,
+      streamQuality: state.streamQuality ?? '',
+      volume: state.volume,
     });
   }, 20);
 }
@@ -1501,18 +1651,7 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
   });
   refreshLiked(track);
   setState({ streamQuality: '', streamInfo: null });
-  if (track.source !== 'local') {
-    void fetchStreamInfo(track.source, track.id, qualityForSource(track.source))
-      .then((info) => {
-        if (state.track?.id !== track.id) return;
-        const parts = [info.quality, info.format ? info.format.toUpperCase() : ''];
-        if (info.bitrate >= 1000) parts.push(`${Math.round(info.bitrate / 1000)}k`);
-        setState({ streamQuality: parts.filter(Boolean).join(' · '), streamInfo: info });
-      })
-      .catch(() => {
-        if (state.track?.id === track.id) setState({ streamQuality: '', streamInfo: null });
-      });
-  }
+  refreshStreamInfo(track);
 
   let url = '';
   try {
@@ -1925,6 +2064,35 @@ function ensureSource(): boolean {
   return true;
 }
 
+let streamInfoPendingKey = '';
+
+/**
+ * 记住当前曲目实际下发的音质。启动时恢复的暂停曲目（以及任何直接恢复播放的路径）
+ * 不经过 load()/playViaDeck()，如果只在切歌时查询，桌面背景的 AM 徽标会一直停在
+ * 「音源解析中」直到切到下一首。这里统一发起查询，并用当前曲目防止异步结果串台。
+ */
+function refreshStreamInfo(track: OnlineTrack | null): void {
+  if (!track || track.source === 'local') return;
+  const key = trackKeyOf(track);
+  const existing = state.streamInfo;
+  if (existing && existing.source === track.source && existing.id === track.id) return;
+  if (streamInfoPendingKey === key) return;
+  streamInfoPendingKey = key;
+  void fetchStreamInfo(track.source, track.id, qualityForSource(track.source))
+    .then((info) => {
+      if (streamInfoPendingKey === key) streamInfoPendingKey = '';
+      if (!state.track || trackKeyOf(state.track) !== key) return;
+      const parts = [info.quality, info.format ? info.format.toUpperCase() : ''];
+      if (info.bitrate >= 1000) parts.push(`${Math.round(info.bitrate / 1000)}k`);
+      setState({ streamQuality: parts.filter(Boolean).join(' · '), streamInfo: info });
+    })
+    .catch(() => {
+      if (streamInfoPendingKey === key) streamInfoPendingKey = '';
+      if (!state.track || trackKeyOf(state.track) !== key) return;
+      setState({ streamQuality: '', streamInfo: null });
+    });
+}
+
 export function toggle(): void {
   if (externalPlaybackCommandSink) {
     externalPlaybackCommandSink({ action: 'toggle' });
@@ -1939,6 +2107,8 @@ export function toggle(): void {
       setState({ playing: false });
       return;
     }
+    // 暂停后直接恢复/启动时恢复的曲目也要补查音质；已在播放态换曲由 load() 负责。
+    refreshStreamInfo(state.track);
     void startPlayback();
   } else if (pauseFadePending && fadeRaf) {
     // 正在暂停淡出：按播放应撤销淡出直接恢复，而不是再排一次暂停（否则淡出结束后会被再按一次）。
@@ -2279,6 +2449,11 @@ export function seek(ms: number): void {
 
 export function setVolume(value: number): void {
   const volume = Math.max(0, Math.min(1, value));
+  if (externalPlaybackCommandSink) {
+    externalPlaybackCommandSink({ action: 'volume', volume });
+    setState({ volume });
+    return;
+  }
   setState({ volume });
   applyPlaybackVolume();
 }
@@ -2963,18 +3138,7 @@ function commitSeamless(
   });
   refreshLiked(track);
   setState({ streamQuality: '', streamInfo: null });
-  if (track.source !== 'local') {
-    void fetchStreamInfo(track.source, track.id, qualityForSource(track.source))
-      .then((info) => {
-        if (state.track !== track) return;
-        const parts = [info.quality, info.format ? info.format.toUpperCase() : ''];
-        if (info.bitrate >= 1000) parts.push(`${Math.round(info.bitrate / 1000)}k`);
-        setState({ streamQuality: parts.filter(Boolean).join(' · '), streamInfo: info });
-      })
-      .catch(() => {
-        if (state.track === track) setState({ streamQuality: '', streamInfo: null });
-      });
-  }
+  refreshStreamInfo(track);
   attachAudioTap(audio);
   applyPlaybackVolume(true);
   void recordRecent(track);

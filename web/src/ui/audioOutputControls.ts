@@ -20,6 +20,7 @@ import {
 export interface AppOutputControl {
   root: HTMLElement;
   refresh: () => void;
+  dispose: () => void;
 }
 
 /** 本软件输出：下拉里第一项是「跟随系统」，其余是全部播放设备。 */
@@ -45,6 +46,7 @@ export function createAppOutputControl(): AppOutputControl {
 
   let outputs: AppAudioOutput[] = [];
   let loading = true;
+  let disposed = false;
 
   const paint = (): void => {
     const { playback } = getSettings();
@@ -83,7 +85,7 @@ export function createAppOutputControl(): AppOutputControl {
       })
       .finally(() => {
         loading = false;
-        if (root.isConnected) paint();
+        if (!disposed && root.isConnected) paint();
       });
   };
 
@@ -96,16 +98,22 @@ export function createAppOutputControl(): AppOutputControl {
     refresh();
   });
   // 快捷键切换输出模式时，下拉要立刻反映新状态。
-  const stopSettings = onSettingsChange(() => {
+  const stopSettings = onSettingsChange(({ playback }, { previous }) => {
     if (!root.isConnected) {
       stopSettings();
       return;
     }
-    paint();
+    if (playback.appOutputMode !== previous.playback.appOutputMode ||
+        playback.appOutputDeviceId !== previous.playback.appOutputDeviceId) paint();
   });
 
   refresh();
-  return { root, refresh };
+  return { root, refresh, dispose: () => {
+    disposed = true;
+    unsubscribe();
+    stopSettings();
+    select.close();
+  } };
 }
 
 /** 系统默认输出轮换面板：勾选参与轮换的设备（全选 = 全部轮换）。 */

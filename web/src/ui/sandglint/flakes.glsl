@@ -12,7 +12,7 @@ uniform float APERTURE;
 uniform float flakeSize;
 const float CELL=10./512.;
 // a new generation of glitter is scattered every 3 s and rides the flow for 9 s; each flake shows for 6 of them, growing in and out over FADE seconds
-const float GENERATION=3.;
+
 const float FADE=.6;
 // GGX single-bounce energy by the cosine to the eye, at the lowest and highest roughness
 const vec2 BRDF_ENERGY[32]=vec2[32](vec2(.963485579,.935543537),vec2(.927107471,.856176674),vec2(.900337964,.797831237),vec2(.883154088,.749926031),vec2(.874827313,.709445238),vec2(.872618822,.674226046),vec2(.874337569,.643178701),vec2(.878454942,.61544776),vec2(.884102723,.59042716),vec2(.890457196,.567594469),vec2(.897530086,.546785951),vec2(.904364995,.527685225),vec2(.911172523,.509999931),vec2(.917560591,.49359557),vec2(.92333964,.478318483),vec2(.928835802,.464052081),vec2(.933787648,.45069164),vec2(.93809043,.438145876),vec2(.942026013,.426344514),vec2(.945628572,.415208369),vec2(.94875777,.40469411),vec2(.951823748,.394740194),vec2(.954590956,.385292202),vec2(.956919742,.37631771),vec2(.959003824,.367791981),vec2(.960959041,.359659016),vec2(.962808697,.351913631),vec2(.964451634,.344512403),vec2(.965854815,.337443024),vec2(.967271737,.330670536),vec2(.968507921,.324181944),vec2(.969594822,.317962229));
@@ -62,26 +62,25 @@ vec3 light(vec3 l,float power,vec3 v,vec3 n,vec3 albedo,float a2,float energy){
     float smith=.5/max(NoL*sqrt(NoV*NoV*(1.-a2)+a2)+NoV*sqrt(NoL*NoL*(1.-a2)+a2),.0001);
     return f*(1.+albedo*(1.-energy)/energy)*a2/(PI*d*d)*smith*NoL*power;
 }
-// where sheet point q sat when each of the three living generations was scattered, traced back six midpoint steps per generation
-void generationOrigins(vec2 q,float t,float aspect,out vec2 newest,out vec2 middle,out vec2 oldest){
-    ivec2 swirls=ivec2(vortexCount);
-    float born=floor(t/GENERATION)*GENERATION,tau=t,h=(t-born)/6.;
-    vec2 mid=q;
-    newest=middle=q;
-    // the half step and the whole step take turns, so the flow is written out once
-    for(int i=NO_UNROLL;i<36;i++){
-        bool midway=(i&1)==0;
-        vec2 v=sheetFlow(midway?q:mid,midway?tau:tau-.5*h,swirls);
-        if(midway)mid=q-.5*h*v;
-        else{
-            q-=h*v;
-            tau-=h;
-            if(i==11){newest=q;tau=born;h=GENERATION/6.;}
-            else if(i==23){middle=q;tau=born-GENERATION;}
-        }
-    }
-    oldest=q;
+
+#ifdef READ_GRID
+// Interpolate only the smooth inverse flow. The high-frequency flakes,
+// five coverage samples, lighting and depth are still evaluated per pixel.
+vec4 cubic(vec4 a,vec4 b,vec4 c,vec4 d,float t){
+    return b+.5*t*(c-a+t*(2.*a-5.*b+4.*c-d+t*(3.*(b-c)+d-a)));
 }
+vec4 sampleRow(sampler2D grid,ivec2 p,float t) {
+    return cubic(texelFetch(grid,p,0),texelFetch(grid,p+ivec2(1,0),0),
+                 texelFetch(grid,p+ivec2(2,0),0),texelFetch(grid,p+ivec2(3,0),0),t);
+}
+vec4 originAt(sampler2D grid,vec2 uv){
+    vec2 coord=uv*vec2(textureSize(grid,0)-3);
+    ivec2 p=min(ivec2(floor(coord)),textureSize(grid,0)-4);
+    vec2 f=coord-vec2(p);
+    return cubic(sampleRow(grid,p,f.x),sampleRow(grid,p+ivec2(0,1),f.x),
+                 sampleRow(grid,p+ivec2(0,2),f.x),sampleRow(grid,p+ivec2(0,3),f.x),f.y);
+}
+#endif
 // a flake is about a pixel wide, so its square projects to the screen as a parallelogram; the five sample points of the pixel at s keep it if they fall inside and it is the nearest yet
 void touch(vec3 oc,float dist,mat3 r,vec2 centre,float halfSize,uint seed,int layer,vec2 s,float quarter,inout Hit h0,inout Corners c){
     float z=dot(oc,CAM_FORWARD);
@@ -169,7 +168,15 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
     vec2 res=iResolution.xy*scale;
     vec2 s=screenPos(fragCoord,res),sheet=sheetPoint(s);
     vec2 newest,middle,oldest;
-    generationOrigins(sheet,iTime,res.x/res.y,newest,middle,oldest);
+#ifdef READ_GRID
+    vec2 uv=fragCoord/res;
+    vec4 recent=originAt(iChannel1,uv);
+    newest=recent.xy;
+    middle=recent.zw;
+    oldest=originAt(iChannel2,uv).xy;
+#else
+    generationOrigins(sheet,iTime,newest,middle,oldest);
+#endif
     // the flow is smooth across a pixel, so neighbouring pixels give the local map from the sheet to each generation's birth places
     mat2 fromSheet=inverse(mat2(dFdx(sheet),dFdy(sheet)));
     mat2 birth0=mat2(dFdx(newest),dFdy(newest))*fromSheet,birth1=mat2(dFdx(middle),dFdy(middle))*fromSheet,birth2=mat2(dFdx(oldest),dFdy(oldest))*fromSheet;

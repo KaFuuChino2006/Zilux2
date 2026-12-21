@@ -13,9 +13,11 @@ import { restoreLastPlayback, setVolume } from './ui/player';
 import { installGuides } from './ui/guides';
 import { startAutoPlayOnBoot } from './ui/autoPlay';
 import { h, toast } from './ui/dom';
+import { createWebSplash } from './ui/webSplash';
 import { currentBackground, getThemeState, initTheme, onThemeChange, setColorMode } from './ui/theme';
 import { installCoverFallback } from './ui/coverFallback';
 import { installAppTooltips } from './ui/tooltip';
+import { installEffectSettingsSkin } from './ui/effectSettingsSkin';
 import { installChorusPreview } from './ui/chorusPreview';
 import { refreshArtworkCovers } from './online/artwork';
 import { initUpdates, downloadUpdate, installUpdate, openReleasePage, onUpdateChange, updateSnapshot } from './ui/updates';
@@ -138,20 +140,6 @@ function handleUpdatePrompt(update: UpdateSnapshot): void {
 }
 
 
-function createSplash(title: string, subtitle: string): HTMLDivElement {
-  const el = h(
-    'div',
-    { class: 'splash' },
-    h(
-      'div',
-      { style: 'display:flex;flex-direction:column;align-items:center;gap:4px' },
-      h('div', { class: 'splash-mark', text: title }),
-      subtitle ? h('div', { class: 'splash-sub', text: subtitle }) : null,
-    ),
-  );
-  return el;
-}
-
 /** 等待在线服务就绪（宿主推送端口/token），超时返回 false。 */
 function waitOnline(timeoutMs: number): Promise<boolean> {
   if (onlineReady()) return Promise.resolve(true);
@@ -218,6 +206,7 @@ async function main(): Promise<void> {
 
   installCoverFallback();
   installAppTooltips();
+  installEffectSettingsSkin();
   installChorusPreview(document.body);
   // 宿主消息监听要先装好，再告诉宿主页面已就绪（宿主收到 ready 才会推送在线端口/账号）。
   initOnline();
@@ -231,8 +220,14 @@ async function main(): Promise<void> {
   initTheme(settings.appearance.colorMode, scheduleForTheme(settings.appearance));
   // 设置页切换模式、修改定时时段、日出日落预报更新、宿主回推或恢复默认时，都从同一份设置重新解析；
   // 实际明暗变化由主题模块负责整页过渡。
-  onSettingsChange((next) => {
-    setColorMode(next.appearance.colorMode, scheduleForTheme(next.appearance));
+  onSettingsChange(({ appearance }, { previous }) => {
+    if (previous.appearance === appearance) return;
+    const before = scheduleForTheme(previous.appearance);
+    const schedule = scheduleForTheme(appearance);
+    if (appearance.colorMode !== previous.appearance.colorMode ||
+        before.dayStartTime !== schedule.dayStartTime || before.nightStartTime !== schedule.nightStartTime) {
+      setColorMode(appearance.colorMode, schedule);
+    }
   });
   // 日出日落预报的联网刷新与设置/窗口唤醒同步；拿到新时间后经 patchSettings → 上面的回调自动应用过渡。
   initSunSchedule();
@@ -264,13 +259,15 @@ async function main(): Promise<void> {
 
   const splashTitle = settings.general.splashTitle.trim() || 'ZILUX2';
   const splashSubtitle = settings.general.splashSubtitle.trim();
-  const splash = settings.general.splash ? createSplash(splashTitle, splashSubtitle) : null;
-  if (splash) document.body.append(splash);
+  // 原生欢迎页直接交接到首页，避免短暂闪回旧版文字层。
+  const splash = settings.general.splash && !window.ziluxNativeSplash
+    ? createWebSplash(splashTitle, splashSubtitle)
+    : null;
+  if (splash) document.body.append(splash.el);
   // 首屏只等一小段字体时间：splash 期间完成主要字体替换即可，1.5s 上限太伤启动。
   await Promise.race([document.fonts.ready, sleep(600)]);
   bootMark('fonts');
   postMessage({ v: 1, type: 'startupPreview' });
-  const startedAt = performance.now();
 
   // 在线数据与首屏解耦：先把 shell 亮出来，首页/账号在后台填。
   // 最多再等 900ms 数据；网络慢时不把整页扣在 splash 上。
@@ -304,10 +301,9 @@ async function main(): Promise<void> {
 
   // 字体替换可能改标题度量：再给 250ms 收尾，不再阻塞 1.5s。
   await Promise.race([document.fonts.ready, sleep(250)]);
-  const elapsed = performance.now() - startedAt;
   if (splash) {
-    await sleep(Math.max(0, 800 - elapsed));
-
+    // 网页回退页自己会把输入法动画播完（减少动效时立即兑现）；兜底 4s 防止后台节流卡住交接。
+    await Promise.race([splash.settled, sleep(4000)]);
   }
 
   // The handshake above starts services; this separate signal reveals stable content.
@@ -320,8 +316,9 @@ async function main(): Promise<void> {
   postMessage({ v: 1, type: 'contentReady' });
   root.style.opacity = '1';
   if (splash) {
-    splash.classList.add('is-done');
-    window.setTimeout(() => splash.remove(), 520);
+    splash.finish();
+    splash.el.classList.add('is-done');
+    window.setTimeout(() => splash.el.remove(), 520);
   }
 
   // 首屏已经出来了才预载 Pixi：第一次进歌词页不用再等 900KB 的运行时块。

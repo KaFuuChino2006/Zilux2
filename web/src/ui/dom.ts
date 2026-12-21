@@ -99,6 +99,10 @@ const ICONS: Record<string, string> = {
   close: '<path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/>',
   minimize: '<path d="M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   maximize: '<rect x="5.5" y="5.5" width="13" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/>',
+  fullscreen:
+    '<path d="M5 9.4V5h4.4M14.6 5H19v4.4M19 14.6V19h-4.4M9.4 19H5v-4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  fullscreenExit:
+    '<path d="M9.4 5v4.4H5M19 9.4h-4.4V5M14.6 19v-4.4H19M5 14.6h4.4V19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
   chevron: '<path d="M8 10l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   chevronUp: '<path d="M8 14l4-4 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   chevronDown: '<path d="M8 10l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
@@ -106,6 +110,10 @@ const ICONS: Record<string, string> = {
     '<path d="M14.5 8V6.2c0-.9-.7-1.6-1.6-1.6H6.1c-.9 0-1.6.7-1.6 1.6v11.6c0 .9.7 1.6 1.6 1.6h6.8c.9 0 1.6-.7 1.6-1.6V16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/><path d="M11 12h9m0 0l-3-3m3 3l-3 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   refresh:
     '<path d="M19 12a7 7 0 11-2.2-5.1M19 4.6V9h-4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  undo:
+    '<path d="M9 14 4 9l5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10.2a5.6 5.6 0 0 1 0 11.2H10.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  redo:
+    '<path d="m15 14 5-5-5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 9H9.8a5.6 5.6 0 0 0 0 11.2h3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
   home:
     '<path d="M4.4 10.5 12 4.5l7.6 6v7.9c0 .8-.6 1.4-1.4 1.4h-3.9v-5.2H9.7v5.2H5.8c-.8 0-1.4-.6-1.4-1.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',
   clock:

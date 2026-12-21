@@ -9,12 +9,15 @@ import '../styles/shortcut-settings.css';
 import '../styles/local-library.css';
 import '../styles/polish-tools.css';
 import '../styles/settings-layout.css';
+import '../styles/source-probe.css';
 import '../styles/ui-template.css';
 import '../styles/responsive-layout.css';
 import '../styles/nav-guide.css';
 import '../styles/dev-tools.css';
 import '../styles/gpu-guard.css';
 import '../styles/recommend.css';
+import '../styles/stats-page.css';
+import { applyGlassBaseOpacity, applyGlassFrost, createGlassFrostField, installLiquidGlass } from './liquidGlass';
 import QRCode from 'qrcode';
 
 /** 迷你播放器状态记忆键：刷新/崩溃恢复后用来向宿主复核窗口态。 */
@@ -132,6 +135,7 @@ import {
 import type { SunPlace } from '../core/sunTimes';
 import { addLikedTrack, api, checkLikedMany, clearMvmp3Cache, fetchFeed, fetchHotPlaylists, fetchMvmp3Cache, fetchRecentMerged, onlineEndpoint, onlineReady, qualityForSource, removeLikedTrack, searchOnline, setQualityForSource, setStreamQuality } from '../online/client';
 import type { FeedKind } from '../online/client';
+import { lyricAlignEnabled, lyricAlignMode, lyricAlignTrustEnabled, setLyricAlignEnabled, setLyricAlignTrustEnabled } from '../online/lyricAlign';
 import type { OnlineSource, OnlineTrack, StreamQuality } from '../online/types';
 import { SOURCE_LABEL } from '../online/types';
 
@@ -154,6 +158,7 @@ import { resolveMixSources, saveMixSources, type MixKind } from './mixSources';
 import { fetchRecommendSections, RECOMMEND_PREVIEW_COUNT, RECOMMEND_SECTION_SPECS, type RecommendSection } from './recommend';
 import { buildAnalysisSection } from './analysisSection';
 import { buildStemsModelsSection } from './stemsModelsSection';
+import { createSourceProbePanel } from './sourceProbePanel';
 import { autoPlaySettings, listAutoPlayPlaylists, onAutoPlayChange, saveAutoPlaySettings, type AutoPlayPlaylistGroup, type AutoPlaySource } from './autoPlay';
 import {
   buildCrossfadeSection,
@@ -248,15 +253,12 @@ import {
   subscribeSmartPlaylists,
 } from './smartPlaylists';
 import {
-  dailyListening,
-  formatListening,
   readListeningStats,
   recordListenStart,
   recordListenTime,
   resetListeningStats,
-  topListenedArtists,
-  topListenedTracks,
 } from './listeningStats';
+import { createStatsPageView } from './statsPage';
 import { openTagEditor } from './tagEditor';
 import { buildEqPresetManager } from './eqPresets';
 import { buildSearchHistoryPanel, recordSearch, type SearchHistoryPanelHandle } from './searchHistory';
@@ -290,7 +292,7 @@ import {
   type BgLyricsBlurLevel,
   type BgLyricsFillMode,
 } from './bgLyricsCover';
-import { currentLyricDisplay, currentLyricSource, lyricGrowMode, lyricMatchMinScore, lyricOffsetOf, LYRIC_UNSUNG_PRESETS, lyricsBackgroundMode, lyricSolidColor, lyricTranslationEnabled, setLyricSolidColor, setLyricTranslationEnabled, lyricsLumiereMode, lyricUnsungColor, LyricsView, primeLyrics, setLyricGrowMode, setLyricsBackgroundMode, setLyricsLumiereMode, setLyricMatchMinScore, setLyricOffset, setLyricUnsungColor, updateCurrentLyricLine, lyricMatchText } from './lyrics';
+import { currentLyricDisplay, currentLyricSource, lyricGrowMode, lyricMatchMinScore, lyricOffsetOf, LYRIC_UNSUNG_PRESETS, lyricsBackgroundMode, lyricSolidColor, lyricTranslationEnabled, setLyricSolidColor, setLyricTranslationEnabled, lyricsLumiereMode, lyricUnsungColor, LyricsView, primeLyrics, setLyricGrowMode, setLyricsBackgroundMode, setLyricsLumiereMode, setLyricMatchMinScore, setLyricOffset, setLyricUnsungColor, updateCurrentLyricLine, lyricMatchText, applyLyricAlignToggle, applyLyricAlignMode, refreshLyricAlign } from './lyrics';
 import { sakuraOptions, sakuraOption, setSakuraOption, type SakuraOption } from './sakura';
 import { LUMIERE_MODES } from './lyricStage';
 import { onLyricMatch } from './lyrics';
@@ -306,7 +308,7 @@ import {
   writeChorusPreviewSettings,
 } from './chorusPreview';
 import { loudnessEnabled, nightModeEnabled, setLoudnessEnabled, setNightModeEnabled } from './loudness';
-import { MOOD_DEFS, matchMood, type MoodDef } from './moods';
+import { createSceneBoardView, type SceneBoardHandle } from './sceneBoard';
 import { orderUpcomingByMix } from './automix';
 import { installStagePulse } from './stagePulse';
 import { setVisiblePages } from './pageLifecycle';
@@ -350,7 +352,7 @@ import {
   setPauseAtTrackEnd,
   activeAudioElement,
 } from './player';
-import { host, hostAvailable, getSystemFonts, getWindowState, getShortcutsState, onMiniMode, onMiniCover, onShortcutsState, onSystemFonts, onWindowState, onScreens, reportAppVolume, updateDesktopLyrics, type HostScreen, type UpdateSnapshot } from '../core/bridge';
+import { host, hostAvailable, postMessage, getSystemFonts, getWindowState, getShortcutsState, onMiniMode, onMiniCover, onFullscreen, onShortcutsState, onSystemFonts, onWindowState, onScreens, reportAppVolume, updateDesktopLyrics, type HostScreen, type UpdateSnapshot } from '../core/bridge';
 import { BlockEntrance, MAX_TARGETS } from './blockEntrance';
 
 /*
@@ -384,7 +386,8 @@ function bindHostScreens(): void {
   // 设置变化（在另一处改了勾选）时，已挂载的选择器跟着回读。
   if (!screenSettingsBound) {
     screenSettingsBound = true;
-    onSettingsChange(() => {
+    onSettingsChange(({ general }, { previous }) => {
+      if (general.backgroundLyricsScreens.join('\n') === previous.general.backgroundLyricsScreens.join('\n')) return;
       for (const entry of Array.from(screenPickers)) {
         if (entry.el.isConnected) entry.paint();
       }
@@ -401,7 +404,7 @@ function requestScreensSoon(): void {
 }
 
 /** 屏幕多选框：设置页与便捷设置共用同一份宿主缓存。 */
-function createScreenPicker(): { el: HTMLElement; setVisible: (visible: boolean) => void } {
+function createScreenPicker(scope: Disposers | null): { el: HTMLElement; setVisible: (visible: boolean) => void } {
   // 旧面板整体重建后，它留下的注册已经脱离文档：这里顺手清掉，注册表不会越切越多。
   for (const entry of Array.from(screenPickers)) {
     if (!entry.el.isConnected) screenPickers.delete(entry);
@@ -462,7 +465,9 @@ function createScreenPicker(): { el: HTMLElement; setVisible: (visible: boolean)
       el.append(row);
     }
   };
-  screenPickers.add({ el, paint });
+  const entry = { el, paint };
+  screenPickers.add(entry);
+  scope?.add(() => screenPickers.delete(entry));
   bindHostScreens();
   paint();
   requestScreensSoon();
@@ -477,6 +482,7 @@ function createScreenPicker(): { el: HTMLElement; setVisible: (visible: boolean)
 import { navDockGuidePending, showNavDockGuide } from './navDockGuide';
 import { HomeView } from './home';
 import { DiscoverView } from './discover';
+import type { DiscoverNavState } from './discover';
 import { fetchRadio, fetchRecommendedPlaylists } from '../online/discover';
 import { clearDiskCache, fetchDiskCache, setDiskCacheLimit, setStemCacheLimit } from '../online/storage';
 import type { DiskCacheUsage } from '../online/storage';
@@ -484,6 +490,18 @@ import { heartRadioActive, startHeartRadio, stopHeartRadio } from './heartRadio'
 import { openSongInfo, setSongInfoView, songInfoView } from './songInfo';
 import { createUpNextToast, type UpNextToastHandle } from './upNextToast';
 import { MOTION, cancel as cancelMotion, enter as enterMotion, leave as leaveMotion, prefersReducedMotion } from './motion';
+import {
+  LOCAL_WALL_ITEMS,
+  captureLocalThumbOrigin,
+  encodeLocalThumbOrigin,
+  forgetLocalWallScroll,
+  readLocalWallScroll,
+  rememberLocalWallScroll,
+  restoreLocalWallScroll,
+  shouldKeepLocalScroll,
+  type LocalSwitchPlan,
+} from './localViewMotion';
+import { createSegmented, createSwitch, installSwitchControls, refreshSwitchControls, type SegmentedControl, type SwitchHub } from './switchControl';
 import { startStemMode, prefetchStemWindows, onStemWindowProgress, type StemModeHandle, type StemPlaybackMode } from '../core/stemsDeck';
 import { readMixTransitionMode, wantsStemSwap } from '../core/mixTransitionMode';
 import { ensureStemModel, type StemModelStatus } from '../core/stemsClient';
@@ -508,7 +526,9 @@ import { readPosterLayout, writePosterLayout, type PosterLayout } from './poster
 import { buildCommentsPanel } from './comments';
 import { ACCENT_PRESETS, applyAccentColor, readAccentColor, ui, writeAccentColor, readFollowTrackTheme, writeFollowTrackTheme } from './theme';
 import { initTrackAccent, refreshTrackAccent, restoreManualAccent } from './trackAccent';
-import { openArtistPage, closeArtistPage, isArtistPageOpen, isArtistAlbumOpen, closeArtistAlbum, keepArtistPageOpen } from './artist-page';
+import { openArtistPage, closeArtistPage, isArtistPageOpen, backFromArtist } from './artist-page';
+import { artistLine, paintArtistLine } from './artistLinksView';
+import { searchController, openSearchPage as openSearchOverlay } from './searchPage';
 import { APP_BG_BLUR, APP_BG_MODE_EVENT, APP_BG_POSITIONS, applyAppBgStyle, pickBackgroundImageFile, readAppBgBlur, readAppBgImage, readAppBgMode, readAppBgPosition, writeAppBgBlur, writeAppBgImage, writeAppBgMode, writeAppBgPosition, type AppBgMode } from './appBackground';
 import {
   UPDATE_STATE_TEXT,
@@ -533,6 +553,8 @@ interface WallData {
   title: string;
   subtitle: string;
   tracks: OnlineTrack[];
+  /** 每次搜索独立保存分页结果，返回历史搜索时继续用同一批数据。 */
+  search?: { pool: OnlineTrack[]; pending: boolean };
   /** 本地歌单墙关联的歌单 id（用于「添加歌曲」）。 */
   playlistId?: string;
   /** 歌单级过渡记忆的键（`local:<id>` / `online:<source>:<id>`）。 */
@@ -564,6 +586,13 @@ interface WallPager {
   pageSize: number;
 }
 
+/** 旧版兜底歌手浮层的启动参数：前进恢复时按原参数重新打开。 */
+interface LegacyArtistLaunch {
+  source: string;
+  name: string;
+  id: string | null;
+}
+
 /** 前进/后退用的界面快照：只记足以重建当前页面的状态，不缓存 DOM。 */
 interface NavSnapshot {
   homeVisible: boolean;
@@ -576,7 +605,26 @@ interface NavSnapshot {
   railActive: string | null;
   discover: boolean;
   settingsPane: string | null;
+  /** 设置打开前底层的 rail 高亮：前进重新打开设置弹窗时用它恢复底层页。 */
+  settingsRail: string | null;
   lyrics: boolean;
+  /** 发现页内部状态（标签、筛选、下钻层叠栈）。 */
+  discoverState: DiscoverNavState | null;
+  /** 今日推荐整页当前是哪一个（daily=今日推荐，radar=私人雷达）。 */
+  flowKind: 'daily' | 'radar' | null;
+  /** 整页数据是否还在加载：恢复时要重新拉取，并保持“加载中”的加载态。 */
+  flowLoading: boolean;
+  /** 墙页面数据是否还在加载；恢复时通过 reload 重新发起同一批数据。 */
+  wallLoading: boolean;
+  reload: (() => void) | null;
+  /** 影响墙/发现页显示内容的页内状态。 */
+  likedMode: 'all' | OnlineSource;
+  localMode: 'songs' | 'artists';
+  localQuery: string;
+  localArtistFilter: string | null;
+  feedRailKey: string | null;
+  /** 旧版兜底歌手浮层（打开时记下参数，前进可重新打开）。 */
+  legacyArtist: LegacyArtistLaunch | null;
 }
 
 interface SheetHandle {
@@ -706,7 +754,7 @@ const SETTINGS_SUBNAV: Record<string, SettingsSubGroupSpec[]> = {
     fallback: group.id === 'basic',
   })),
   general: [
-    { key: 'startup', label: '启动', labels: ['启动动画', '启动标题', '启动副标题', '启动时最大化', '开机自启', '自启动时不显示窗口', '关闭按钮'] },
+    { key: 'startup', label: '启动', labels: ['启动欢迎页', '欢迎称呼', '欢迎副标题', '启动时最大化', '开机自启', '自启动时不显示窗口', '关闭按钮'] },
     {
       key: 'desktop',
       label: '桌面歌词',
@@ -724,7 +772,7 @@ const SETTINGS_SUBNAV: Record<string, SettingsSubGroupSpec[]> = {
     {
       key: 'ui',
       label: '界面',
-      labels: ['歌曲信息样式', '歌词字号', '播放条常驻展开', '系统字体', '主题配色'],
+      labels: ['液态玻璃', '歌曲信息样式', '歌词字号', '播放条常驻展开', '系统字体', '主题配色'],
     },
     { key: 'mini', label: '迷你播放器', labels: ['迷你播放器尺寸', '迷你播放器置顶'] },
     { key: 'background', label: '页面背景', labels: ['页面背景'] },
@@ -818,26 +866,13 @@ function decorateSettingsSubnav(
 
   const bar = h('div', { class: 'settings-subtabs' });
   const track = h('div', { class: 'settings-subtabs-track', role: 'tablist', 'aria-label': '设置子选项' });
-  const thumb = h('div', { class: 'settings-subtabs-thumb' });
-  track.append(thumb);
+  // 滑块与键盘 / ARIA / 宽度补位统一由 switchControl.ts 接管（这里保留滑块占位供内核认领）。
+  track.append(h('div', { class: 'settings-subtabs-thumb' }));
   bar.append(track);
 
   const buttons = new Map<string, HTMLButtonElement>();
   const initial = specs.some((spec) => spec.key === initialKey) ? initialKey : specs[0].key;
   let current = initial;
-
-  const moveThumb = (button: HTMLButtonElement | undefined, animate: boolean): void => {
-    if (!button || !bar.isConnected) return;
-    bar.dataset.thumb = 'ready';
-    thumb.style.transition = animate ? '' : 'none';
-    thumb.style.width = `${button.offsetWidth}px`;
-    thumb.style.transform = `translateX(${button.offsetLeft}px)`;
-    if (!animate) {
-      window.requestAnimationFrame(() => {
-        thumb.style.transition = '';
-      });
-    }
-  };
 
   const activate = (key: string, animate = true): void => {
     const next = buttons.has(key) ? key : initial;
@@ -852,7 +887,7 @@ function decorateSettingsSubnav(
       const pane = subpanes.get(spec.key);
       if (pane) pane.hidden = spec.key !== next;
     }
-    moveThumb(buttons.get(next), animate);
+    refreshSwitchControls(track, animate);
     onSelect(next);
   };
 
@@ -869,20 +904,6 @@ function decorateSettingsSubnav(
     track.append(button);
   });
 
-  track.addEventListener('keydown', (event: KeyboardEvent) => {
-    const order = specs.map((spec) => spec.key);
-    const index = order.indexOf(current);
-    let next: string | null = null;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = order[(index + 1) % order.length];
-    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = order[(index - 1 + order.length) % order.length];
-    else if (event.key === 'Home') next = order[0];
-    else if (event.key === 'End') next = order[order.length - 1];
-    if (!next) return;
-    event.preventDefault();
-    activate(next);
-    buttons.get(next)?.focus();
-  });
-
   for (const spec of specs) {
     const pane = subpanes.get(spec.key);
     if (pane) root.append(pane);
@@ -892,11 +913,9 @@ function decorateSettingsSubnav(
 
   const remeasure = (): void => {
     if (!bar.isConnected) return;
-    // 面板刚切显示时 offsetWidth 还是 0：等一帧再量，隐藏分组也不会量出 0 宽滑块。
-    window.requestAnimationFrame(() => moveThumb(buttons.get(current), false));
+    // 面板刚切显示 / 字体变化 / 容器尺寸变化：内核 ResizeObserver 也会跟随，这里供外部主动触发。
+    refreshSwitchControls(track, false);
   };
-  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => remeasure());
-  observer?.observe(track);
 
   return {
     bar,
@@ -904,7 +923,6 @@ function decorateSettingsSubnav(
     activate,
     remeasure,
     dispose: () => {
-      observer?.disconnect();
       bar.remove();
     },
   };
@@ -953,7 +971,7 @@ const SPECIAL_LIMIT: Record<HomeSpecialKind, number> = {
  * 墙头、区块标题、歌单封面、海报、搜索行、本地歌单行、场景卡、统计卡。
  */
 const WALL_ITEMS =
-  '.poster, .ui-tile, .track-row, .row, .stats-card, .disc-track, .disc-tabs, .disc-bar, .disc-sub-title, .wall-daily-layout, .library-imprint, .library-display, .library-mark, .library-folio';
+  '.poster, .ui-tile, .track-row, .row, .stats-card, .disc-track, .disc-tabs, .disc-bar, .disc-sub-title, .wall-daily-layout, .library-imprint, .library-display, .library-mark, .library-folio, ' + LOCAL_WALL_ITEMS;
 /** 标题只走轻量款，别让一行字翻 58°。 */
 const WALL_HEADS = '.wall-head, .section-title, .disc-sub-title';
 /** 页面顶部的黑色大字：容器淡入 + 逐字上浮显影（见 ui/titleEntrance.ts）。 */
@@ -995,7 +1013,7 @@ const ARTIST_LINK_SELECTOR = [
   '.track-artist',
   '.poster-artist',
   '.quick-track-artist',
-  '.row-artist',
+  '.search-list .row-artist',
   '.upnext-artist',
   '.recent-artist',
   '.sd-artist-name',
@@ -1163,8 +1181,8 @@ export class App {
   /** 快捷设置「投送」页里的内嵌面板（懒创建，切页时挂载/停扫）。 */
   private airplayQuickPanel: AirplayPanelHandle | null = null;
   private airplayQuickActive = false;
-  /** 分段控件（.seg）滑动胶囊的增强观察器。 */
-  private segObserver?: MutationObserver;
+  /** 统一切换控件内核：分段 / 开关 / 页签的滑块、键盘、ARIA 都由它接管。 */
+  private switchHub: SwitchHub | null = null;
   private playerbar!: HTMLDivElement;
   /** 非默认歌词效果下，播放条空闲自动隐藏；鼠标一动就恢复。 */
   private playerbarAutoHideTimer = 0;
@@ -1187,9 +1205,6 @@ export class App {
   private searchSource: OnlineSource | 'all' = 'all';
   private searchSeq = 0;
   private searchTimer = 0;
-  /** 融合搜索的完整结果池；墙面只先铺前 N 条，滚到底再追加。 */
-  private searchPool: OnlineTrack[] = [];
-  private searchVisible = 0;
   private readonly searchPageSize = 30;
   /** 搜索历史面板（顶部搜索弹层里）。 */
   private searchHistory: SearchHistoryPanelHandle | null = null;
@@ -1206,16 +1221,22 @@ export class App {
   private mixPickerCleanup: (() => void) | null = null;
   /** 封面显示方式：网格卡片 / 横条列表（与首页热门歌单共用偏好） */
   private wallDaily: FxDailyStage | null = null;
+  /** 「场景」页四列歌单板（由真实听歌历史驱动）；离开该页时在 paintWall 里释放。 */
+  private sceneBoard: SceneBoardHandle | null = null;
   private wallLayout: PosterLayout = readPosterLayout();
   private localQuery = '';
   /** 本地曲库视图：歌曲列表 / 歌手（艺术家）网格。 */
   private localMode: 'songs' | 'artists' = 'songs';
+  /** 一次本地「歌曲 / 歌手」切换的目标屏滚动位置与旧滑块起点；仅当次 keepScroll 铺场消费。 */
+  private localSwitchPlan: LocalSwitchPlan | null = null;
   /** 当前打开的本地艺术家名；null 表示本地曲库总览。 */
   private localArtistFilter: string | null = null;
   private lyrics: LyricsView | null = null;
   /** 歌词页打开时拦住键盘焦点进入后台舞台（替代对整个 .stage 切换 inert：
    *  后者会让舞台里 5 万+ 卡片逐个重算样式，开/关各卡 200ms+）。 */
   private lyricsFocusGuard: ((event: FocusEvent) => void) | null = null;
+  /** 歌词页右上角收起按钮的液态玻璃清理器，按歌词视图单独回收。 */
+  private readonly lyricsGlassCleanups = new WeakMap<LyricsView, () => void>();
   /** 桌面背景歌词开着时，歌词条第一次点击的时间（连续第二次才切回软件内歌词）。 */
   private backgroundLyricsClickAt = 0;
   private sheet: SheetHandle | null = null;
@@ -1227,13 +1248,26 @@ export class App {
   private guideReady = false;
   /** 当前设置弹窗的根节点（用来判断「设置页」是否开着）；其它弹窗不算页面。 */
   private settingsSheetRoot: HTMLElement | null = null;
+  /** 打开设置弹窗前的 rail 高亮（换页签重建时沿用第一次的值，关闭时恢复）。 */
+  private settingsRailBefore: string | null = null;
+  /** 设置弹窗正在被新面板替换：旧面板的关闭回调此时不能恢复 rail。 */
+  private settingsReplacing = false;
   /** 当前 rail 高亮项（恢复历史时直接重绘，不重新推导）。 */
   private railActiveKey: string | null = null;
   /** 前进/后退：页面级动作前把当前界面快照压栈。 */
   private navBackStack: NavSnapshot[] = [];
   private navForwardStack: NavSnapshot[] = [];
   private navApplying = false;
-  private navLastSignature = '';
+  /** 墙页面加载令牌：每次换页/恢复自增，迟到的异步结果不得覆写新页面。 */
+  private pageToken = 0;
+  private pageLoading = false;
+  private pageReload: (() => void) | null = null;
+  /** 整页（今日推荐 / 私人雷达）加载令牌与当前视图种类。 */
+  private flowViewToken = 0;
+  private flowKind: 'daily' | 'radar' | null = null;
+  private flowLoading = false;
+  /** 旧版兜底歌手浮层打开时记下的参数（关闭后清空）。 */
+  private legacyArtistLaunch: LegacyArtistLaunch | null = null;
   /** 每个主分类上次停留的子选项（重开弹窗时恢复）。 */
   private settingsSubKeys: Record<string, string> = {};
   /** 开发者选项：FPS 浮层 / 布局描边（本机偏好，存 localStorage）。 */
@@ -1256,8 +1290,6 @@ export class App {
   private settingsPaneRefreshers: Array<() => void> = [];
   /** 常驻定时器 id，destroy 时统一清理。 */
   private intervalIds: number[] = [];
-  /** 分段控件增强的清理函数（控件从 DOM 移除时断开观察者）。 */
-  private segCleanups = new Map<HTMLElement, () => void>();
   /** 「推荐」整页的四平台分区缓存（重渲染时同步使用）。 */
   private recommendSections: RecommendSection[] = [];
   private recommendLoading = false;
@@ -1316,7 +1348,7 @@ export class App {
   private settingsDispose: (() => void) | null = null;
   private windowStateDispose: (() => void) | null = null;
   private fontDispose: (() => void) | null = null;
-  private quickFontDispose: (() => void) | null = null;
+  private readonly quickScope = new Disposers();
   private readonly airplayUnsubscribers: Array<() => void> = [];
   /** 桌面背景歌词开启时被自动关掉的软件内歌词页；关闭开关后恢复。 */
   private backgroundLyricsSuppressedLyrics = false;
@@ -1324,8 +1356,6 @@ export class App {
   private sleepFadeVolume: number | null = null;
   /** 渐弱令牌：取消/重新触发时自增，用于中止上一次循环。 */
   private sleepFadeToken = 0;
-  /** 设置页「更新」分区的快照订阅（同一时间只保留一份）。 */
-  private updatesDispose: (() => void) | null = null;
 
   private pbCover!: HTMLImageElement;
   private pbCoverWrap!: HTMLDivElement;
@@ -1379,11 +1409,15 @@ export class App {
   private pbMiniNext!: HTMLSpanElement;
   private pbMiniLine!: HTMLDivElement;
   private volumeInput!: HTMLInputElement;
+  private volumeFill!: HTMLSpanElement;
   private volumeIcon!: HTMLSpanElement;
+  private volumeValue!: HTMLSpanElement;
+  /** 最近一次真正画到播放条上的音量百分比：首次同步/外部同步也要刷新数字与填充。 */
+  private volumeShownPct = -1;
 
   private playerbarWrap!: HTMLDivElement;
   private upnextRoot!: HTMLDivElement;
-  private upnextSummary!: HTMLButtonElement;
+  private upnextSummary!: HTMLElement;
   private upnextKicker!: HTMLDivElement;
   private upnextCover!: HTMLImageElement;
   private upnextTitle!: HTMLDivElement;
@@ -1410,7 +1444,6 @@ export class App {
   private upnextDragFrom = -1;
   private quickRoot!: HTMLDivElement;
   private quickPanelEl!: HTMLDivElement;
-  private quickTabsObserver: ResizeObserver | null = null;
   private quickCloseCleanup: (() => void) | null = null;
   private quickHeightTimer = 0;
   private quickWidthBusyTimer = 0;
@@ -1419,7 +1452,6 @@ export class App {
   private quickResizeObserver: ResizeObserver | null = null;
   private quickPanelOpen = false;
   private quickModeBtn!: HTMLButtonElement;
-  private quickThumb!: HTMLDivElement;
   private quickTabBtns: Record<string, HTMLButtonElement> = {};
   private quickTab: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download' = 'cover';
   private quickBody!: HTMLDivElement;
@@ -1484,14 +1516,13 @@ export class App {
     applyAccentColor(readAccentColor());
     // 背景模糊度/取景位置也走 CSS 变量，先写入再挂载，避免首帧跳变。
     applyAppBgStyle();
+    applyGlassFrost();
+    applyGlassBaseOpacity();
     this.root = h('div', { class: 'app' });
-    this.syncMotionBlur();
     // 歌曲行/卡片/播放条里的歌手名统一走这里：捕获阶段拦下，避免同时触发播放行。
     this.root.addEventListener('click', this.onArtistLinkClick, true);
-    document.addEventListener('click', this.onArtistDockLeave, true);
     this.disposers.add(() => {
       this.root.removeEventListener('click', this.onArtistLinkClick, true);
-      document.removeEventListener('click', this.onArtistDockLeave, true);
       closeArtistPage();
     });
     // 别处（壁零散「应用到软件内」）会把背景模式改成 none 让壁纸露出来，
@@ -1543,6 +1574,7 @@ export class App {
     this.buildUpNext();
     this.upNextToast = createUpNextToast(() => next());
     this.root.append(this.upNextToast.element);
+    this.disposers.add(installLiquidGlass(this.root));
     // 自定义图片背景不依赖正在播放的歌曲，构造完成即可铺上。
     if (this.appBgMode === 'image') this.paintAppBg(null);
     // 本机调试开关（FPS / 布局描边）与缓存上限属于前端偏好：启动时按 localStorage 恢复。
@@ -1606,8 +1638,6 @@ export class App {
     this.disposers.add(() => this.clearMiniFallback());
     this.playerDispose = onPlayer((state) => {
       this.syncPlayer(state);
-      // 播放引发的全局重排不能把正在浏览的歌手/专辑页带走。
-      window.requestAnimationFrame(keepArtistPageOpen);
       this.pushDesktopLyrics();
       void this.refreshStemPlayback();
       // FX 今日推荐：封面跟着当前曲目走（没在播时回到自动轮换）。
@@ -1619,9 +1649,16 @@ export class App {
         this.pushDesktopLyrics();
         // 在线源刚就绪时补拉一次今日推荐（页面起来早于宿主推 online 的常见时序）。
         this.dailyFx?.reload();
+        if (onlineReady()) this.refreshCurrentTrackMedia();
       }),
     );
-    this.disposers.add(onLyricMatch(() => this.pushDesktopLyrics()));
+    this.disposers.add(
+      onLyricMatch(() => {
+        this.pushDesktopLyrics();
+        // 手动选源 / 自定义歌词改动后，快捷面板里的歌词来源与匹配说明要跟着刷新。
+        this.syncQuickBody();
+      }),
+    );
     // 人声分离模式：恢复上次选择，并定时复核（过渡开始/暂停/seek 时平滑停用或接续）。
     try {
       const stored = localStorage.getItem('zilux2.stemMode');
@@ -1674,7 +1711,7 @@ export class App {
     this.disposers.add(() => window.removeEventListener('zilux:native-output-fallback', onNativeOutputFallback));
     this.localDispose = onLocalLibraryChange(() => {
       if (this.wall.kind === 'local' && this.stageLayer === this.wallHost) {
-        if (localLibrary()) this.showLocal();
+        if (localLibrary()) this.showLocal(true);
         else this.renderWall(true, true);
       }
       this.updateRailBadges();
@@ -1683,7 +1720,7 @@ export class App {
     // 本地收藏变化：如果正停在「我喜欢的音乐」墙，就地刷新（融合墙要重新拼本地收藏）。
     this.disposers.add(
       subscribeLocalLikes(() => {
-        if (this.wall.kind === 'liked' && this.stageLayer === this.wallHost) void this.showLiked();
+        if (this.wall.kind === 'liked' && this.stageLayer === this.wallHost) void this.showLiked(undefined, true);
       }),
     );
     onLocalResult((result) => {
@@ -1737,7 +1774,7 @@ export class App {
     });
     this.settingsDispose = onSettingsChange((_next, meta) => {
       // 界面模板可能来自设置页、单曲右键或宿主回推，统一在这里落类（幂等）。
-      this.syncSettingsUi();
+      this.syncSettingsUi(meta.previous);
       this.refreshOpenSettingsFromSettings(meta);
     });
     // 睡眠定时：模块触发时先渐弱、再暂停，最后按设置收尾（不依赖设置弹窗是否还开着）。
@@ -1780,7 +1817,8 @@ export class App {
 
   private async bootData(): Promise<void> {
     this.syncAccount();
-    await this.showHome();
+    // 启动/在线就绪后的首页刷新不是用户导航：不压栈、不清前进栈。
+    await this.showHome({ inPlace: true });
   }
 
   /**
@@ -1823,6 +1861,11 @@ export class App {
       else if (action === 'seek') {
         const positionMs = typeof message.positionMs === 'number' ? message.positionMs : NaN;
         if (Number.isFinite(positionMs)) seek(positionMs);
+      }
+      else if (action === 'volume') {
+        // 桌面背景歌词的 AM 音量条：把 0..1 音量写回真实播放器、设置与系统音量提示。
+        const volume = typeof message.volume === 'number' && Number.isFinite(message.volume) ? message.volume : NaN;
+        if (Number.isFinite(volume)) this.applyVolumeValue(Math.round(Math.max(0, Math.min(1, volume)) * 100));
       }
       else if (action === 'openQuickSettings') this.openQuick();
       else if (action === 'volumeUp' || action === 'volumeDown') {
@@ -1899,7 +1942,7 @@ export class App {
     this.searchInput = h('input', {
       class: 'search-dock-input',
       type: 'text',
-      placeholder: '搜索歌曲、歌手（边打边搜）',
+      placeholder: '搜索歌曲、歌手、歌单…',
       spellcheck: 'false',
       autocomplete: 'off',
     });
@@ -1916,6 +1959,24 @@ export class App {
         this.closeSearchDock();
       }
     });
+    // 分类搜索/详情页只使用顶栏这一个搜索框：浮层通过自定义事件请求展开、聚焦与回填查询。
+    const onGlobalSearchFocus = (event: Event): void => {
+      const detail = (event as CustomEvent<{ select?: boolean; focus?: boolean }>).detail;
+      this.openSearchDock({ select: detail?.select === true, focus: detail?.focus !== false });
+    };
+    const onSearchQuerySync = (event: Event): void => {
+      const detail = (event as CustomEvent<{ query?: unknown }>).detail;
+      if (typeof detail?.query === 'string' && this.searchInput.value !== detail.query) {
+        this.searchInput.value = detail.query;
+      }
+    };
+    document.addEventListener('zilux:focus-global-search', onGlobalSearchFocus);
+    document.addEventListener('zilux:search-query-sync', onSearchQuerySync);
+    this.disposers.add(() => {
+      document.removeEventListener('zilux:focus-global-search', onGlobalSearchFocus);
+      document.removeEventListener('zilux:search-query-sync', onSearchQuerySync);
+    });
+    if (searchController.getRouteKind() === 'search') this.searchInput.value = searchController.getQuery();
 
     this.searchDock = h('div', { class: 'search-dock', 'data-open': 'false' });
     const dockIcon = h('span', { class: 'search-dock-icon' }, icon('search', 17));
@@ -1925,8 +1986,8 @@ export class App {
 
     this.searchTabs = h('div', { class: 'search-tabs' });
     this.searchList = h('div', { class: 'search-list' });
-    this.searchNote = h('div', { class: 'search-note', text: '输入关键词，边打边搜' });
-    const searchAllBtn = h('button', { class: 'pill search-all', title: '查看全部结果（Enter）' }, icon('search', 15), h('span', { text: '查看全部' }));
+    this.searchNote = h('div', { class: 'search-note', text: '输入关键词，边打边搜歌曲' });
+    const searchAllBtn = h('button', { class: 'pill search-all', title: '进入分类搜索（歌曲 / 歌手 / 歌单，Enter）' }, icon('search', 15), h('span', { text: '分类搜索' }));
     this.searchHistory = buildSearchHistoryPanel({
       onPick: (query: string) => {
         this.searchInput.value = query;
@@ -1947,17 +2008,36 @@ export class App {
     this.searchDock.addEventListener('click', () => this.openSearchDock());
     dockClear.addEventListener('click', (event) => {
       event.stopPropagation();
+      window.clearTimeout(this.searchTimer);
+      this.searchSeq += 1;
+      if (searchController.isOverlayOpen()) {
+        // 搜索/详情页上清空即回到未输入状态，保留当前分类，顶栏输入框仍是唯一输入入口。
+        this.searchInput.value = '';
+        searchController.submitSearch('');
+        this.openSearchDock({ select: true });
+        return;
+      }
       this.searchInput.value = '';
       this.closeSearchDock();
     });
     const onSearchDockOutside = (event: PointerEvent): void => {
-      if (!this.searchDockOpen) return;
+      if (!this.searchDockOpen || searchController.isOverlayOpen()) return;
       const target = event.target;
       if (target instanceof Node && searchWrap.contains(target)) return;
       this.closeSearchDock();
     };
     document.addEventListener('pointerdown', onSearchDockOutside);
     this.disposers.add(() => document.removeEventListener('pointerdown', onSearchDockOutside));
+    // 分类搜索浮层 / 独立歌手页 / 歌单页接管导航时，同步收起速览搜索并复位其状态与焦点。
+    const onSearchOverlayTakeover = (): void => this.closeSearchDock();
+    document.addEventListener('zilux:close-search-dock', onSearchOverlayTakeover);
+    this.disposers.add(() => document.removeEventListener('zilux:close-search-dock', onSearchOverlayTakeover));
+    // 搜索页的「回主页」：退出搜索层后直接回到主内容并恢复导航栏。
+    const onSearchGoHome = (): void => {
+      void this.showHome();
+    };
+    document.addEventListener('zilux:search-go-home', onSearchGoHome);
+    this.disposers.add(() => document.removeEventListener('zilux:search-go-home', onSearchGoHome));
 
     this.accountBtn = h('button', { class: 'account-btn account-stack', title: '账号', type: 'button' });
     this.accountBtn.addEventListener('click', (event) => {
@@ -1977,21 +2057,41 @@ export class App {
     this.disposers.add(() => document.removeEventListener('pointerdown', onAccountOutside));
 
     let maximizeBtn: HTMLButtonElement | null = null;
+    let fullscreenBtn: HTMLButtonElement | null = null;
+    const toggleFullscreen = (): void => {
+      if (hostAvailable()) {
+        host.toggleFullscreen();
+        return;
+      }
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else void document.documentElement.requestFullscreen();
+    };
+    const paintFullscreenBtn = (enabled: boolean): void => {
+      this.root.classList.toggle('is-fullscreen', enabled);
+      if (!fullscreenBtn) return;
+      fullscreenBtn.title = enabled ? '退出全屏' : '全屏';
+      fullscreenBtn.dataset.state = enabled ? 'fullscreen' : 'normal';
+      fullscreenBtn.setAttribute('aria-label', fullscreenBtn.title);
+      fullscreenBtn.replaceChildren(icon(enabled ? 'fullscreenExit' : 'fullscreen', 14));
+    };
     const winBtns = h(
       'div',
       { class: 'win-btns' },
-      ...(['minimize', 'maximize', 'close'] as const).map((kind) => {
+      ...(['fullscreen', 'minimize', 'maximize', 'close'] as const).map((kind) => {
+        const title = kind === 'fullscreen' ? '全屏' : kind === 'minimize' ? '最小化' : kind === 'maximize' ? '最大化' : '关闭';
         const btn = h('button', {
-          class: `win-btn${kind === 'close' ? ' is-close' : ''}`,
-          title: kind === 'minimize' ? '最小化' : kind === 'maximize' ? '最大化' : '关闭',
+          class: `win-btn${kind === 'close' ? ' is-close' : ''}${kind === 'fullscreen' ? ' is-fullscreen' : ''}`,
+          title,
         });
-        btn.append(icon(WINDOW_ICON[kind], 14));
+        btn.append(icon(kind === 'fullscreen' ? 'fullscreen' : WINDOW_ICON[kind], 14));
         btn.addEventListener('click', () => {
-          if (kind === 'minimize') host.minimize();
+          if (kind === 'fullscreen') toggleFullscreen();
+          else if (kind === 'minimize') host.minimize();
           else if (kind === 'maximize') host.toggleMaximize();
           else host.close();
         });
-        if (kind === 'maximize') maximizeBtn = btn;
+        if (kind === 'fullscreen') fullscreenBtn = btn;
+        else if (kind === 'maximize') maximizeBtn = btn;
         return btn;
       }),
     );
@@ -2011,6 +2111,24 @@ export class App {
       this.windowStateDispose?.();
       this.windowStateDispose = null;
     });
+    paintFullscreenBtn(false);
+    const fullscreenDispose = onFullscreen(paintFullscreenBtn);
+    const onBrowserFullscreen = (): void => {
+      if (!hostAvailable()) paintFullscreenBtn(Boolean(document.fullscreenElement));
+    };
+    const onFullscreenKey = (event: KeyboardEvent): void => {
+      if (event.key === 'F11' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        event.preventDefault();
+        toggleFullscreen();
+      }
+    };
+    document.addEventListener('fullscreenchange', onBrowserFullscreen);
+    window.addEventListener('keydown', onFullscreenKey);
+    this.disposers.add(() => {
+      fullscreenDispose();
+      document.removeEventListener('fullscreenchange', onBrowserFullscreen);
+      window.removeEventListener('keydown', onFullscreenKey);
+    });
 
     const topbar = h(
       'header',
@@ -2024,6 +2142,7 @@ export class App {
     const peekBar = h(
       'div',
       { class: 'topbar-peekbar' },
+      h('div', { class: 'peek-glass', 'aria-hidden': 'true' }),
       h('span', { class: 'peek-brand', text: 'ZILUX' }),
       h('div', { class: 'peek-right' }, this.accountWrap, winBtns),
     );
@@ -2192,7 +2311,6 @@ export class App {
       { key: 'playlists', label: '我的歌单', iconName: 'list', onClick: () => this.openPlaylistsPage() },
       { key: 'local', label: '本地曲库', iconName: 'folder', onClick: () => this.showLocal() },
       { key: 'wallpapers', label: '动态壁纸', iconName: 'picture', onClick: () => void this.openWallpaperPage() },
-      { key: 'stats', label: '收听统计', iconName: 'chart', onClick: () => this.openStatsPage() },
       { key: 'airplay', label: '投送', iconName: 'airplay', onClick: () => this.toggleAirplayPop() },
     ];
     this.railThumb = h('span', { class: 'rail-thumb', 'aria-hidden': 'true' });
@@ -2209,6 +2327,7 @@ export class App {
         // 快捷设置是播放条旁的一次性浮层；一旦去别的页面，就把它收掉，
         // 避免新页面上还压着一块“上一页的设置”。
         if (this.quickPanelOpen) this.closeQuick();
+        if (item.key !== 'airplay') closeArtistPage();
         item.onClick();
       });
       // 「我喜欢的音乐」与「最近播放」支持双击直接开播：单击仍然只是进入页面。
@@ -2278,12 +2397,13 @@ export class App {
     // 整树失效边界：喜欢墙 5 万节点在场时，光是把歌词页 append 到 .app 就要重算
     // 200~300ms。这里把首页状态镜像成 .app 上的普通 class，CSS 只做低成本选择。
     const syncHomeLayerFlags = (): void => {
-      const show = !this.homeHost.classList.contains('is-hidden');
+      const show = !isArtistPageOpen() && !this.homeHost.classList.contains('is-hidden');
       this.root.classList.toggle('is-home-layer', show);
       this.root.classList.toggle('is-home-scrolled', show && homePage.classList.contains('home-scrolled'));
       this.root.classList.toggle('is-home-search-away', show && homePage.classList.contains('home-search-away'));
     };
     const homeFlagsObserver = new MutationObserver(syncHomeLayerFlags);
+    homeFlagsObserver.observe(this.stage, { childList: true });
     homeFlagsObserver.observe(this.homeHost, { attributes: true, attributeFilter: ['class'] });
     homeFlagsObserver.observe(homePage, { attributes: true, attributeFilter: ['class'] });
     syncHomeLayerFlags();
@@ -2303,6 +2423,8 @@ export class App {
     this.wallpaperHost = h('div', { class: 'wallpaper-host is-hidden' });
     this.dailyView = h('div', { class: 'daily-view is-hidden' });
     this.dailyFx = createFxDailyStage({
+      // 私人雷达只在右侧网格内部滚动，今日推荐保留封面带收起动效。
+      collapseOnScroll: () => this.flowKind === 'daily',
       load: () => this.loadFxDailyTracks(),
       play: (list, index) => this.playWithPreviewHandoff(list, index),
     });
@@ -2888,7 +3010,7 @@ export class App {
         void hideDock(false);
         return;
       }
-      this.dockSetPinned?.(this.homeView);
+      this.dockSetPinned?.(this.homeView && !isArtistPageOpen());
     };
 
     // 非首页：指针靠近就展开，离开就收；召唤出来的条不跟指针（移开也留着，直到点别处 / 5 秒闲置 / 换页）。
@@ -2967,7 +3089,15 @@ export class App {
     if (this.wallpaperOpening) return;
     this.wallpaperOpening = true;
     try {
+      closeArtistPage();
+      this.legacyArtistLaunch = null;
       this.navBefore();
+      this.pageToken += 1;
+      this.flowViewToken += 1;
+      this.pageLoading = false;
+      this.pageReload = null;
+      this.flowLoading = false;
+      this.flowPending = false;
       // 进动态壁纸也是一次整页导航：导航条必须先退出常驻态，
       // 否则它会一直按「首页常驻」处理（右键只退场、不随光标召唤）。
       this.homeView = false;
@@ -3073,6 +3203,8 @@ export class App {
   /* ------------------------------------------------------------------ */
 
   private captureNavSnapshot(): NavSnapshot {
+    const wall = this.wall;
+    const pager = this.wallPager;
     return {
       // 以「当前舞台层」为准，不看 is-hidden：交叉淡入期间上一层还亮着，
       // 用 DOM 状态会把那一层也记成可见，返回时就多出一层空页面盖在上面。
@@ -3080,29 +3212,69 @@ export class App {
       dailyVisible: this.stageLayer === this.dailyView,
       wallVisible: this.stageLayer === this.wallHost,
       wallpaperVisible: this.wallpaperHost !== null && this.stageLayer === this.wallpaperHost,
-      wall: this.wall,
-      wallPager: this.wallPager,
+      // 冻结页面数据：离开后后台加载/收藏同步可能改写 this.wall，不能让历史快照跟着变。
+      wall: {
+        ...wall,
+        tracks: wall.tracks.slice(),
+        search: wall.search ? { pool: wall.search.pool.slice(), pending: wall.search.pending } : undefined,
+      },
+      wallPager: pager ? { pageSize: pager.pageSize, entries: pager.entries.map((entry) => ({ ...entry })) } : null,
       railActive: this.railActiveKey,
       discover: this.railActiveKey === 'discover',
       settingsPane:
         this.sheet && this.settingsSheetRoot && this.sheet.root === this.settingsSheetRoot
           ? this.settingsPaneKey
           : null,
+      settingsRail: this.settingsRailBefore,
       lyrics: this.lyrics !== null,
+      discoverState: this.discover && this.discoverStateRelevant() ? this.discover.captureNavState() : null,
+      flowKind: this.flowKind,
+      flowLoading: this.flowLoading,
+      wallLoading: this.pageLoading,
+      reload: this.pageReload,
+      likedMode: this.likedMode,
+      localMode: this.localMode,
+      localQuery: this.localQuery,
+      localArtistFilter: this.localArtistFilter,
+      feedRailKey: this.feedRailKey,
+      legacyArtist: isArtistPageOpen() && this.legacyArtistLaunch ? { ...this.legacyArtistLaunch } : null,
     };
   }
 
+  private discoverStateRelevant(): boolean {
+    return this.stageLayer === this.wallHost && this.railActiveKey === 'discover';
+  }
+
   private navSignature(snapshot: NavSnapshot): string {
+    const wall = snapshot.wall;
+    const wallKey = [
+      wall.kind,
+      wall.title,
+      wall.playlistKey ?? '',
+      wall.playlistId ?? '',
+      wall.smartPlaylistId ?? '',
+      wall.feedSource ?? '',
+      wall.feedKind ?? '',
+      wall.feedSeedId ?? '',
+    ].join(':');
+    const discoverKey = snapshot.discover && snapshot.discoverState && this.discover
+      ? this.discover.navStateSignature(snapshot.discoverState)
+      : '';
     return [
       snapshot.homeVisible ? 'home' : '',
       snapshot.dailyVisible ? 'daily' : '',
       snapshot.wallVisible ? 'wall' : '',
-      snapshot.wall.kind,
-      snapshot.wall.title,
+      snapshot.wallpaperVisible ? 'wallpaper' : '',
+      snapshot.wallVisible && !snapshot.discover ? wallKey : '',
       snapshot.railActive ?? '',
-      snapshot.discover ? 'discover' : '',
-      snapshot.settingsPane ?? '',
+      snapshot.discover ? `discover:${discoverKey}` : '',
+      snapshot.dailyVisible ? `flow:${snapshot.flowKind ?? ''}` : '',
+      snapshot.settingsPane ? `settings:${snapshot.settingsPane}` : '',
       snapshot.lyrics ? 'lyrics' : '',
+      snapshot.legacyArtist ? 'artist' : '',
+      snapshot.wallVisible && !snapshot.discover
+        ? `state:${snapshot.likedMode}|${snapshot.localMode}|${snapshot.localQuery}|${snapshot.localArtistFilter ?? ''}|${snapshot.feedRailKey ?? ''}`
+        : '',
     ].join('|');
   }
 
@@ -3112,12 +3284,79 @@ export class App {
     // 任何一次真正的导航都先离开首页常驻态；首页会在 showHome() 里重新钉住。
     this.dockSetPinned?.(false);
     const snapshot = this.captureNavSnapshot();
-    const signature = this.navSignature(snapshot);
-    if (signature === this.navLastSignature) return;
-    this.navLastSignature = signature;
+    // 每次导航动作都把「出发前」的界面压栈：后退回到某页后再从该页出发，也要能再退回它。
+    // （去重由返回/前进时的同签名跳过处理；若在这里按上次签名吞掉压栈，后退后就丢了一页。）
     this.navBackStack.push(snapshot);
     if (this.navBackStack.length > 80) this.navBackStack.shift();
     this.navForwardStack.length = 0;
+  }
+
+  private flowLoaderFor(kind: 'daily' | 'radar'): () => Promise<OnlineTrack[]> {
+    return kind === 'radar'
+      ? async () => (await fetchFeed('netease', 'radar', 120)).tracks
+      : () => this.loadFxDailyTracks();
+  }
+
+  private ensureDiscover(): DiscoverView {
+    if (!this.discover) {
+      this.discover = new DiscoverView(this.wallHost, {
+        play: (tracks, index) => playQueue(tracks, index, true),
+        playRadio: (tracks) => this.playRadio(tracks),
+        openPlaylist: (item) => void this.showPlaylist(item),
+        openSheet: (title, build) => this.openSheet(title, build),
+        search: (query) => void this.runDiscoverSearch(query),
+        onRendered: () => this.wallMotion().play(),
+        onBeforeNavigate: () => this.navBefore(),
+        onBack: () => this.navigateBack(),
+      });
+    }
+    return this.discover;
+  }
+
+  /** 作废仍在飞的页面加载（换页 / 原地刷新都会调用）。 */
+  private resetPageRequests(): void {
+    this.pageToken += 1;
+    this.flowViewToken += 1;
+    this.pageLoading = false;
+    this.pageReload = null;
+    this.flowLoading = false;
+    this.flowPending = false;
+  }
+
+  /** 原地刷新当前墙（数据/账号变化触发）：不计入历史，只作废旧请求并复用当前页。 */
+  private quietWallRefresh(): number {
+    this.resetPageRequests();
+    return this.pageToken;
+  }
+
+  /** 进入海报墙类页面前的统一收尾：关旧歌手浮层 → 压栈 → 作废旧页仍在飞的加载。返回本次墙加载令牌。 */
+  private beginWallPage(): number {
+    closeArtistPage();
+    this.legacyArtistLaunch = null;
+    this.navBefore();
+    this.resetPageRequests();
+    return this.pageToken;
+  }
+
+  private openLegacyArtist(launch: LegacyArtistLaunch): void {
+    closeArtistPage();
+    this.legacyArtistLaunch = { ...launch };
+    void openArtistPage(
+      this.stage,
+      () => {
+        this.root.classList.toggle('is-content-scrolled', (this.stageLayer?.scrollTop ?? 0) > 0);
+        this.root.classList.remove('is-search-away');
+        this.dockSetPinned?.(this.homeView && !this.lyrics);
+        this.syncVisiblePages();
+        this.refreshWallShortcuts();
+        if (!isArtistPageOpen() && !this.navApplying) this.legacyArtistLaunch = null;
+      },
+      launch.source,
+      launch.name,
+      launch.id,
+    );
+    this.syncVisiblePages();
+    this.refreshWallShortcuts();
   }
 
   private applyNavSnapshot(target: NavSnapshot): void {
@@ -3128,49 +3367,97 @@ export class App {
       layer?.style.removeProperty('pointer-events');
     }
     try {
+      // 当前开着的旧版歌手浮层先关掉；若目标也在歌手浮层里，底层页面恢复完后再按参数重开。
+      if (isArtistPageOpen()) closeArtistPage();
+      this.legacyArtistLaunch = null;
       const settingsOpen = this.sheet !== null
         && this.settingsSheetRoot !== null
         && this.sheet.root === this.settingsSheetRoot;
-      if (target.settingsPane) {
-        if (!settingsOpen || this.settingsPaneKey !== target.settingsPane) {
-          this.openSettingsSheet(target.settingsPane);
-        }
-      } else if (settingsOpen) {
-        this.sheet?.close();
-      }
-
-      if (target.lyrics && !this.lyrics) this.openLyrics();
-      else if (!target.lyrics && this.lyrics) this.closeLyrics();
+      if (settingsOpen && !target.settingsPane) this.sheet?.close();
+      if (this.lyrics && !target.lyrics) this.closeLyrics();
+      // 作废上一页仍在飞的所有加载。
+      this.pageToken += 1;
+      this.flowViewToken += 1;
+      this.pageLoading = false;
+      this.pageReload = null;
+      this.flowLoading = false;
+      this.flowPending = false;
 
       if (target.wallpaperVisible) {
         void this.openWallpaperPage();
       } else if (target.discover) {
-        void this.showDiscover();
-      } else {
-        if (target.dailyVisible) {
+        this.ensureDiscover();
+        this.wallPager = null;
+        this.flowPending = false;
+        this.hideDailyView();
+        this.wallShortcuts?.classList.remove('is-visible');
+        if (target.discoverState) this.discover?.restoreNavState(target.discoverState);
+        else void this.discover?.show();
+        void this.switchStageLayer(this.wallHost);
+        this.railActiveKey = target.railActive ?? 'discover';
+        this.paintRailActive();
+      } else if (target.dailyVisible) {
+        const kind = target.flowKind ?? 'daily';
+        if (target.flowLoading || this.flowKind !== kind) {
+          void this.showFlowView(
+            kind === 'radar' ? '私人雷达' : '今日推荐',
+            this.flowLoaderFor(kind),
+            target.railActive === 'daily30' ? 'daily30' : 'daily',
+            kind,
+          );
+        } else {
           // 回到「今日推荐」这一层：先让整页可量（FX 需要尺寸），换层本身仍然交给 switchStageLayer——
           // 侧键返回和点击导航必须是同一套动画，这里不许自己动 home/wall 的显隐。
           this.dailyView.classList.remove('is-hidden');
           this.dailyFx.show('daily');
           this.dailyFx.syncCurrent(playerState().track, !playerState().playing);
           void this.switchStageLayer(this.dailyView);
+        }
+        this.railActiveKey = target.railActive;
+        this.paintRailActive();
+      } else if (target.wallVisible) {
+        this.flowPending = false;
+        this.hideDailyView();
+        // 先还原影响墙面显示内容的页内状态，再铺内容。
+        this.likedMode = target.likedMode;
+        this.localMode = target.localMode;
+        this.localQuery = target.localQuery;
+        this.localArtistFilter = target.localArtistFilter;
+        this.feedRailKey = target.feedRailKey;
+        this.wall = target.wall;
+        this.wallPager = target.wallPager;
+        if (target.wallLoading && target.reload) {
+          // 离开时页面数据还在加载：重走该页面的加载入口，恢复“同步中…”态并继续取数。
+          this.pageLoading = false;
+          this.pageReload = null;
+          target.reload();
         } else {
-          // 快照说不在整页：强制解除进门标记再收，避免残留整页盖住首页。
-          this.flowPending = false;
-          this.hideDailyView();
-          this.wall = target.wall;
-          this.wallPager = target.wallPager;
-          if (target.wallVisible) {
-            // 铺内容与接层都由 renderWall() 负责（含「先收旧内容再铺」与铺完发入场）。
-            this.renderWall();
-          } else {
-            // 回首页：旧一屏照常逐块退场，首页逐块入场，和点击导航完全一致。
-            void this.switchStageLayer(this.homeHost);
-          }
+          this.renderWall();
+        }
+        this.railActiveKey = target.railActive;
+        this.paintRailActive();
+      } else {
+        this.flowPending = false;
+        this.hideDailyView();
+        this.wallShortcuts?.classList.remove('is-visible');
+        void this.switchStageLayer(this.homeHost);
+        this.railActiveKey = target.railActive;
+        this.paintRailActive();
+      }
+      // 覆盖层在底层页面恢复之后重新打开，避免被 renderWall/切层过程顺手关掉。
+      if (target.legacyArtist) this.openLegacyArtist(target.legacyArtist);
+      if (target.settingsPane) {
+        const nowSettingsOpen = this.sheet !== null
+          && this.settingsSheetRoot !== null
+          && this.sheet.root === this.settingsSheetRoot;
+        if (!nowSettingsOpen || this.settingsPaneKey !== target.settingsPane) {
+          this.settingsRailBefore = target.settingsRail ?? target.railActive;
+          this.openSettingsSheet(target.settingsPane);
         }
         this.railActiveKey = target.railActive;
         this.paintRailActive();
       }
+      if (target.lyrics && !this.lyrics) this.openLyrics();
       // 返回/前进恢复到首页时，导航条也要回到首页的常驻态（其余页面保持隐藏待悬停）。
       this.homeView = !target.dailyVisible && !target.wallVisible && !target.wallpaperVisible && !target.discover;
       this.dockSetPinned?.(this.homeView);
@@ -3180,6 +3467,13 @@ export class App {
   }
 
   private navigateBack(): void {
+    // 搜索/歌手/歌单浮层自管 history：在栈内时交给它后退，退到底后再由这里接管后续页面。
+    // typeof：本类的方法单测会脱离模块独立编译，此时没有注入 searchController。
+    if (typeof searchController !== 'undefined' && searchController.navigateBack()) return;
+    if (this.searchDockOpen) {
+      this.closeSearchDock();
+      return;
+    }
     // 浮层优先：登录 / 设置 / 歌词都是盖在页面上的临时层。侧键返回先关它们，
     // 否则用户按下返回看到画面没变化，会以为「返回不了」。
     // 只认「还挂在文档里」的浮层：登录层可能在别处被移除但字段没清，
@@ -3190,48 +3484,81 @@ export class App {
     }
     if (this.loginOverlay) this.loginOverlay = null;
     if (this.sheet?.root.isConnected) {
-      this.sheet.close();
-      return;
+      const isSettings = this.settingsSheetRoot !== null && this.sheet.root === this.settingsSheetRoot;
+      if (!isSettings) {
+        // 普通弹层（歌曲操作 / 评论等）不属于页面历史：返回只收起它，不记历史。
+        this.sheet.close();
+        return;
+      }
+      // 设置是历史里的一层（打开设置时已把底层页面压栈）：走下面的通用返回，
+      // 把“设置开着”的快照存进前进栈，再恢复它下面那一页。
+    } else if (this.sheet) {
+      this.sheet = null;
     }
-    if (this.sheet) this.sheet = null;
-    if (this.lyrics) {
-      this.closeLyrics();
-      return;
-    }
-    if (isArtistAlbumOpen()) {
-      closeArtistAlbum();
-      return;
-    }
-    if (isArtistPageOpen()) {
-      closeArtistPage();
-      return;
-    }
+    // 旧版歌手浮层里的专辑页是浮层内部的一级：返回先退到歌手页本身，但不把它丢掉。
     // 栈里可能积着「视觉上跟当前一模一样」的快照（同一页面被重复压栈），
     // 以前直接 pop 一条会让侧键看起来没反应，连按几次就「返回不了」。
     // 这里跳过与当前界面同签名的条目；整栈都跳过完就退回首页兜底。
+    // 歌词 / 设置 / 旧歌手浮层同样作为历史中的一层：打开时底层页面已经入栈，
+    // 返回时自然弹回底层；刚才是“浮层开着”的快照进入前进栈，前进可原样重开。
+    if (isArtistPageOpen() && this.stage.querySelector('.artist-page--album')) {
+      backFromArtist();
+      return;
+    }
     const current = this.navSignature(this.captureNavSnapshot());
     let target = this.navBackStack.pop();
     let hops = 0;
-    while (target && this.navSignature(target) === current && hops < 40) {
+    while (target && this.navSignature(target) === current && hops < 80) {
       hops += 1;
       target = this.navBackStack.pop();
     }
     if (!target) {
-      this.showHome();
-      this.navLastSignature = this.navSignature(this.captureNavSnapshot());
+      // 已经在首页且没有更早历史：无效方向必须原地不动。
+      const homeSnapshot: NavSnapshot = {
+        ...this.captureNavSnapshot(),
+        homeVisible: true,
+        dailyVisible: false,
+        wallVisible: false,
+        wallpaperVisible: false,
+        railActive: 'home',
+        discover: false,
+        discoverState: null,
+        flowKind: null,
+        flowLoading: false,
+        wallLoading: false,
+        reload: null,
+        settingsPane: null,
+        settingsRail: null,
+        lyrics: false,
+        legacyArtist: null,
+      };
+      if (current === this.navSignature(homeSnapshot)) return;
+      // 无历史可退时静默兜底回首页：不能触发 navBefore 把当前页又压回后退栈。
+      this.navApplying = true;
+      try {
+        void this.showHome();
+      } finally {
+        this.navApplying = false;
+      }
       return;
     }
     this.navForwardStack.push(this.captureNavSnapshot());
     this.applyNavSnapshot(target);
-    this.navLastSignature = this.navSignature(target);
   }
 
   private navigateForward(): void {
-    const target = this.navForwardStack.pop();
+    if (typeof searchController !== 'undefined' && searchController.navigateForward()) return;
+    const current = this.navSignature(this.captureNavSnapshot());
+    let target = this.navForwardStack.pop();
+    let hops = 0;
+    while (target && this.navSignature(target) === current && hops < 80) {
+      hops += 1;
+      target = this.navForwardStack.pop();
+    }
     if (!target) return;
     this.navBackStack.push(this.captureNavSnapshot());
+    if (this.navBackStack.length > 80) this.navBackStack.shift();
     this.applyNavSnapshot(target);
-    this.navLastSignature = this.navSignature(target);
   }
 
   private updateRailBadges(): void {
@@ -3253,8 +3580,7 @@ export class App {
 
   /** 舞台上当前露着的那一层（home / wall / daily / wallpaper 之一）。 */
   private stageLayer: HTMLElement | null = null;
-  /** 页面级运动模糊的连击序号：连续切页时只让最后一次收尾。 */
-  private stageMotionSeq = 0;
+  private stageMotion: Animation | null = null;
   /** 正在进入「今日推荐 / 私人雷达」整页：期间别的渲染不要把它收起来。 */
   private flowPending = false;
 
@@ -3288,7 +3614,14 @@ export class App {
     return 'home';
   }
 
-  private async switchStageLayer(next: HTMLElement | null): Promise<void> {    // 换页时先把「内容页滚过顶」的表现复位：新页面还没滚，顶栏得完整露出来。
+  private syncVisiblePages(): void {
+    if (this.lyrics) setVisiblePages(['lyrics']);
+    else if (isArtistPageOpen()) setVisiblePages([]);
+    else setVisiblePages([this.pageNameOf(this.stageLayer)]);
+  }
+
+  private async switchStageLayer(next: HTMLElement | null): Promise<void> {
+    // 换页时先把「内容页滚过顶」的表现复位：新页面还没滚，顶栏得完整露出来。
     // （同一层内部换内容会在这里早退，所以放在早退之前。）
     this.root.classList.remove('is-content-scrolled', 'is-search-away');
     // 舞台目标不是整页时，说明用户已经离开那一页：解除进门标记，
@@ -3306,11 +3639,13 @@ export class App {
     // 台下的页面才有机会把自己的 rAF / 定时器 / 视频解码停下来。
     // 交叉淡入期间只报「新上台的那一层」——旧层正在 260ms 内退场，
     // 它的内容在退场途中不该被冻住（会看出卡顿），交给它自己的 is-hidden 处理。
-    setVisiblePages([this.pageNameOf(next)]);
+    this.syncVisiblePages();
     // 其余层直接收起来，只留「正在退场」和「正在进场」两层同场。
     for (const layer of [this.homeHost, this.wallHost, this.dailyView, this.wallpaperHost]) {
       if (layer && layer !== next && layer !== prev) layer.classList.add('is-hidden');
     }
+    this.stageMotion?.cancel();
+    this.stageMotion = null;
     if (prefersReducedMotion()) {
       if (prev) prev.classList.add('is-hidden');
       if (next) {
@@ -3319,16 +3654,17 @@ export class App {
       }
       return;
     }
-    // 页面级运动模糊：整块舞台在换页的位移里轻微失焦再收回。
-    // 只影响舞台内容，顶栏、播放条和导航保持清晰；连续切页时重新起一段，
-    // 旧延时用序号作废，不会把新一段的模糊提前摘掉。
-    const motionSeq = ++this.stageMotionSeq;
-    this.stage.classList.remove('is-page-motion');
-    void this.stage.offsetWidth;
-    this.stage.classList.add('is-page-motion');
-    window.setTimeout(() => {
-      if (motionSeq === this.stageMotionSeq) this.stage.classList.remove('is-page-motion');
-    }, 460);
+    // 直接打断上一段动画，避免切页时为了重启 CSS 动画强制布局整棵舞台。
+    const { motionBlur, reduceMotion } = getSettings().appearance;
+    if (motionBlur > 0 && !reduceMotion) {
+      const easing = 'cubic-bezier(.2,.7,.2,1)';
+      this.stageMotion = this.stage.animate([
+        { filter: 'blur(0)', easing },
+        { filter: `blur(${motionBlur}px)`, offset: 0.18, easing },
+        { filter: `blur(${motionBlur * 0.58}px)`, offset: 0.62, easing },
+        { filter: 'blur(0)' },
+      ], 460);
+    }
     // 交叉：新层立刻显形并开始入场，旧层同时退场——两段动画重叠，看起来是一层里的内容在换，而不是两个页面。
     const jobs: Promise<void>[] = [];
     if (next) {
@@ -3339,7 +3675,9 @@ export class App {
       if (next === this.homeHost) this.classicHome?.reveal();
       else if (next === this.wallHost) this.wallEntrance?.reveal();
       else if (next === this.wallpaperHost) this.wallpaperView?.reveal();
-      else jobs.push(enterMotion(next, { duration: MOTION.base }));
+      // 整层视图是成百上千节点的整屏表面：带 filter blur 的关键帧会逐帧把整层重新栅格化（实测单帧 80–240ms）。
+      // 只保留淡入 + 上移（合成层属性），观感仍是「同一层里浮上来」，但不再拖垮每一切换。
+      else jobs.push(enterMotion(next, { duration: MOTION.base, blur: 0 }));
     }
     if (prev) {
       prev.style.pointerEvents = 'none';
@@ -3351,7 +3689,7 @@ export class App {
             ? this.wallEntrance.leave()
             : prev === this.wallpaperHost && this.wallpaperView
               ? this.wallpaperView.leave()
-              : leaveMotion(prev, { duration: MOTION.fast, rise: 8 });
+              : leaveMotion(prev, { duration: MOTION.fast, rise: 8, blur: 0 });
       jobs.push(
         leaving.then(() => {
           if (this.stageLayer !== prev) prev.classList.add('is-hidden');
@@ -3378,7 +3716,11 @@ export class App {
     word: string,
     load: () => Promise<OnlineTrack[]>,
     railKey: "daily" | "daily30",
+    kind: 'daily' | 'radar' = word === '私人雷达' ? 'radar' : 'daily',
   ): Promise<void> {
+    const token = ++this.flowViewToken;
+    this.flowKind = kind;
+    this.flowLoading = true;
     // 整页视图要让封面带越过顶栏顶到窗口沿：放行 .main/.stage 的裁剪。
     this.root.classList.add('is-flow-view');
     this.homeView = false;
@@ -3398,26 +3740,26 @@ export class App {
     try {
       await load();
     } catch (err) {
+      if (token !== this.flowViewToken) return;
       console.warn('[app] flow view load failed', err);
       toast('内容读取失败，稍后重试', 'error');
     }
+    // 迟到的整页结果不得盖住后来切到的页面。
+    if (token !== this.flowViewToken || this.stageLayer !== this.dailyView || !this.root.classList.contains('is-flow-view')) return;
     this.dailyFx.show('daily');
     this.dailyFx.syncCurrent(playerState().track, !playerState().playing);
     this.flowPending = false;
+    this.flowLoading = false;
   }
 
   /** rail「今日推荐」：大封面 + 卡片网格的整页。 */
   private async showDailyView(): Promise<void> {
-    await this.showFlowView('今日推荐', () => this.loadFxDailyTracks(), 'daily');
+    await this.showFlowView('今日推荐', this.flowLoaderFor('daily'), 'daily', 'daily');
   }
 
   /** 私人雷达：同一套整页，换成雷达数据。 */
   private async showRadarView(): Promise<void> {
-    await this.showFlowView(
-      '私人雷达',
-      async () => (await fetchFeed('netease', 'radar', 120)).tracks,
-      'daily',
-    );
+    await this.showFlowView('私人雷达', this.flowLoaderFor('radar'), 'daily', 'radar');
   }
 
   /**
@@ -3425,10 +3767,14 @@ export class App {
    * 默认走缓存（2 分钟内切回来直接显示，不重排）；
    * `force: true` 用于「登录状态变了 / 网络刚就绪」这类必须重新取数的时机。
    */
-  private async showHome(options: { force?: boolean } = {}): Promise<void> {
+  private async showHome(options: { force?: boolean; inPlace?: boolean } = {}): Promise<void> {
+    if (!options.inPlace) {
+      closeArtistPage();
+      this.legacyArtistLaunch = null;
+      this.navBefore();
+    }
     this.homeView = true;
-    this.flowPending = false;
-    this.navBefore();
+    this.resetPageRequests();
     this.wallPager = null;
     this.hideDailyView();
     this.closeLyrics();
@@ -3453,24 +3799,23 @@ export class App {
 
   /** rail「发现」：在 wallHost 里渲染发现页（排行榜 / 歌单广场 / 漫游 / 播客 / 收藏）。 */
   private async showDiscover(chart?: { kind: 'chart'; source: string; id: string }): Promise<void> {
+    closeArtistPage();
+    this.legacyArtistLaunch = null;
     this.homeView = false;
     this.dockSetPinned?.(false);
     this.navBefore();
+    this.pageToken += 1;
+    this.flowViewToken += 1;
+    this.pageLoading = false;
+    this.pageReload = null;
+    this.flowLoading = false;
+    this.flowPending = false;
     this.wallPager = null;
     this.hideDailyView();
     this.closeLyrics();
     this.wallShortcuts?.classList.remove('is-visible');
     this.setRailActive('discover');
-    if (!this.discover) {
-      this.discover = new DiscoverView(this.wallHost, {
-        play: (tracks, index) => playQueue(tracks, index, true),
-        playRadio: (tracks) => this.playRadio(tracks),
-        openPlaylist: (item) => void this.showPlaylist(item),
-        openSheet: (title, build) => this.openSheet(title, build),
-        search: (query) => void this.runDiscoverSearch(query),
-        onRendered: () => this.wallMotion().play(),
-      });
-    }
+    const discover = this.ensureDiscover();
     // 同一宿主里从别的一屏（海报墙 / 歌单详情）切进发现：先把旧内容收回去，再换发现页。
     // 直接换就是「啪」一下整屏置换，前面那屏连退场都没有。
     const sameHost =
@@ -3480,7 +3825,7 @@ export class App {
     }
     // 顺序：先让发现页把骨架铺进（此时墙还是藏着的），再亮层。
     // 反过来会让 reveal() 先对着上一屏旧节点开一遍入场，紧接着又被换掉。
-    const rendering = this.discover.show(chart);
+    const rendering = discover.show(chart);
     await this.switchStageLayer(this.wallHost);
     await rendering;
   }
@@ -3939,14 +4284,17 @@ export class App {
     return [];
   }
 
-  private async showRecentWall(): Promise<void> {
-    this.navBefore();
+  private async showRecentWall(inPlace = false): Promise<void> {
+    const token = inPlace ? this.quietWallRefresh() : this.beginWallPage();
     this.wallPager = null;
     this.setRailActive('recent');
     this.wall = { kind: 'recent', title: '最近播放', subtitle: '多平台融合 · 同步中…', tracks: [] };
     this.renderWall();
+    this.pageLoading = true;
+    this.pageReload = () => void this.showRecentWall();
     try {
       const merged = await fetchRecentMerged(300);
+      if (token !== this.pageToken) return;
       if (merged.length > 0) {
         this.wall = {
           kind: 'recent',
@@ -3954,24 +4302,34 @@ export class App {
           subtitle: `多平台融合 · ${merged.length} 首`,
           tracks: merged,
         };
+        this.pageLoading = false;
+        this.pageReload = null;
         this.renderWall();
         return;
       }
       const source = this.preferredSource();
       if (!source) {
+        this.pageLoading = false;
+        this.pageReload = null;
         toast('登录后才有最近播放');
         this.openLogin();
         return;
       }
       const feed = await fetchFeed(source, 'recent', 100);
+      if (token !== this.pageToken) return;
       this.wall = {
         kind: 'recent',
         title: '最近播放',
         subtitle: `${SOURCE_LABEL[source]} · ${feed.tracks.length} 首`,
         tracks: feed.tracks,
       };
+      this.pageLoading = false;
+      this.pageReload = null;
       this.renderWall();
     } catch (err) {
+      if (token !== this.pageToken) return;
+      this.pageLoading = false;
+      this.pageReload = null;
       console.warn('[app] recent wall failed', err);
       toast('最近播放读取失败', 'error');
     }
@@ -4112,11 +4470,7 @@ export class App {
 
   private async showDailyWall(qqDaily = false): Promise<void> {
     this.flowPending = false;
-    this.navBefore();
-    this.wallPager = null;
     const title = qqDaily ? '每日 30 首' : '今日推荐';
-    this.feedRailKey = qqDaily ? 'daily30' : '';
-    this.setRailActive(qqDaily ? 'daily30' : 'daily');
 
     if (qqDaily) {
       const source: OnlineSource = ((sourceIds() as OnlineSource[]).find((item) => sourceHasDaily30(item)) ??
@@ -4127,13 +4481,25 @@ export class App {
         this.openLogin(source as AccountSource);
         return;
       }
+      const token = this.beginWallPage();
+      this.wallPager = null;
+      this.feedRailKey = 'daily30';
+      this.setRailActive('daily30');
       this.wall = { kind: 'feed', title, subtitle: `${SOURCE_LABEL[source]} · 同步中…`, tracks: [] };
       this.renderWall();
+      this.pageLoading = true;
+      this.pageReload = () => void this.showDailyWall(true);
       try {
         const feed = await fetchFeed(source, 'daily', 30);
+        if (token !== this.pageToken) return;
         this.wall = { kind: 'feed', title, subtitle: `${SOURCE_LABEL[source]} · ${feed.tracks.length} 首`, tracks: feed.tracks };
+        this.pageLoading = false;
+        this.pageReload = null;
         this.renderWall();
       } catch (err) {
+        if (token !== this.pageToken) return;
+        this.pageLoading = false;
+        this.pageReload = null;
         console.warn('[app] daily failed', err);
         toast('每日推荐读取失败', 'error');
       }
@@ -4149,6 +4515,10 @@ export class App {
     }
 
     // 今日推荐现在是独立整页（大封面 + 卡片网格），不再走海报墙。
+    this.beginWallPage();
+    this.wallPager = null;
+    this.feedRailKey = '';
+    this.setRailActive('daily');
     await this.showDailyView();
   }
 
@@ -4164,8 +4534,6 @@ export class App {
       return;
     }
     this.flowPending = false;
-    this.navBefore();
-    this.wallPager = null;
     const label = SPECIAL_LABEL[kind];
     const source = SPECIAL_SOURCE[kind];
     const platform = source === 'netease' ? '网易云音乐' : source === 'qq' ? 'QQ 音乐' : '酷狗音乐';
@@ -4174,12 +4542,17 @@ export class App {
       this.openLogin(source as AccountSource);
       return;
     }
+    const token = this.beginWallPage();
+    this.wallPager = null;
     this.feedRailKey = '';
     this.setRailActive(null);
     this.wall = { kind: 'feed', title: label, subtitle: `${platform} · 同步中…`, tracks: [], feedSource: source, feedKind: kind };
     this.renderWall();
+    this.pageLoading = true;
+    this.pageReload = () => void this.showSpecialWall(kind);
     try {
       const feed = await fetchFeed(source, kind, SPECIAL_LIMIT[kind]);
+      if (token !== this.pageToken) return;
       this.wall = {
         kind: 'feed',
         title: label,
@@ -4188,8 +4561,13 @@ export class App {
         feedSource: source,
         feedKind: kind,
       };
+      this.pageLoading = false;
+      this.pageReload = null;
       this.renderWall();
     } catch (err) {
+      if (token !== this.pageToken) return;
+      this.pageLoading = false;
+      this.pageReload = null;
       console.warn('[app] special wall failed', kind, err);
       toast(`${label}读取失败`, 'error');
     }
@@ -4202,15 +4580,15 @@ export class App {
    */
   private async showSimilarWall(seedId?: string, seedTitle?: string): Promise<void> {
     this.flowPending = false;
-    this.navBefore();
-    this.wallPager = null;
-    this.feedRailKey = '';
-    this.setRailActive(null);
     if (!getAccounts().some((item) => item.loggedIn && item.source === 'netease')) {
       toast('登录网易云后才能看相似歌曲');
       this.openLogin('netease' as AccountSource);
       return;
     }
+    const token = this.beginWallPage();
+    this.wallPager = null;
+    this.feedRailKey = '';
+    this.setRailActive(null);
     let seed = seedId ?? '';
     let seedName = seedTitle ?? '';
     if (seed.length === 0) {
@@ -4232,8 +4610,11 @@ export class App {
       feedSeedId: seed,
     };
     this.renderWall();
+    this.pageLoading = true;
+    this.pageReload = () => void this.showSimilarWall(seed, seedName);
     try {
       const feed = await fetchFeed('netease', 'similar', SPECIAL_LIMIT.similar, seed || undefined);
+      if (token !== this.pageToken) return;
       this.wall = {
         kind: 'feed',
         title: '相似歌曲',
@@ -4244,8 +4625,13 @@ export class App {
         feedSeedTitle: seedName,
         feedSeedId: seed,
       };
+      this.pageLoading = false;
+      this.pageReload = null;
       this.renderWall();
     } catch (err) {
+      if (token !== this.pageToken) return;
+      this.pageLoading = false;
+      this.pageReload = null;
       console.warn('[app] similar wall failed', err);
       toast('相似歌曲读取失败', 'error');
     }
@@ -4343,20 +4729,20 @@ export class App {
   }
 
   private async showRadarWall(): Promise<void> {
-    this.navBefore();
-    this.wallPager = null;
     // 私人雷达也走「大封面 + 卡片网格」那套整页；没登录网易云时先要登录。
     if (!getAccounts().some((item) => item.loggedIn && item.source === 'netease')) {
       toast('登录网易云后才有私人雷达');
       this.openLogin('netease' as AccountSource);
       return;
     }
+    this.beginWallPage();
+    this.wallPager = null;
     await this.showRadarView();
   }
 
   /** 「推荐」整页：QQ 音乐、网易云、酷狗的热门歌单与汽水推荐歌单，分区展示。 */
   private async openRecommendPage(): Promise<void> {
-    this.navBefore();
+    const token = this.beginWallPage();
     this.wallPager = null;
     this.setRailActive('recommend');
     const request = ++this.recommendRequest;
@@ -4365,8 +4751,12 @@ export class App {
     this.wall = { kind: 'recommend', title: '推荐歌单', subtitle: 'QQ、网易云、酷狗、汽水 · 加载中…', tracks: [] };
     // 换层交给 renderWall：它先铺内容再切层，不会出现「旧一屏先亮出来又被抹掉」的双段。
     this.renderWall();
+    this.pageLoading = true;
+    this.pageReload = () => void this.openRecommendPage();
     const sections = await fetchRecommendSections();
-    if (request !== this.recommendRequest || this.wall.kind !== 'recommend') return;
+    if (request !== this.recommendRequest || token !== this.pageToken || this.wall.kind !== 'recommend') return;
+    this.pageLoading = false;
+    this.pageReload = null;
     this.recommendSections = sections;
     this.recommendLoading = false;
     const failedCount = sections.filter((section) => section.failed).length;
@@ -4582,22 +4972,8 @@ export class App {
       const needle = (current.title ?? '').trim();
       const host = this.wallScrollHost();
 
-      // 1) 推荐式把第一首抽成左侧大封面（.fx-hero-cover），它不在 .fx-cards 里。
-      //    这首歌正在播时，定位目标就是它：滚到顶 + 光环 + 明确提示。
-      const hero = this.wallHost.querySelector<HTMLElement>('.fx-hero-cover');
-      if (hero && needle && (hero.title ?? '').startsWith(needle)) {
-        host.scrollTo({ top: 0, behavior: 'smooth' });
-        this.wallToTopBtn.classList.add('is-idle');
-        hero.classList.remove('is-located');
-        void hero.offsetWidth;
-        hero.classList.add('is-located');
-        window.clearTimeout(this.wallLocateTimer);
-        this.wallLocateTimer = window.setTimeout(() => hero.classList.remove('is-located'), 3500);
-        toast(`已定位到当前播放：${needle}`, 'info');
-        return;
-      }
-
-      // 2) 普通卡片：推荐式卡片真实 key 在 data-key（data-track-key 是预览 id）。
+      // 1) 优先定位卡片本身：推荐式里点击/播放都不再把歌换到左侧大封面，
+      //    正在播放的那首歌始终留在原来的卡片位置（真实 key 在 data-key）。
       const wantKey = `${current.source}:${current.id}`;
       const scope: ParentNode = host;
       let nodes = Array.from(
@@ -4608,6 +4984,20 @@ export class App {
           .filter((node) => (node.textContent ?? '').includes(needle));
       }
       if (!nodes.length) {
+        // 2) 兜底：虚拟化的长列表还没渲染出那张卡时，若当前播放的正是左侧大封面
+        //    显示的歌（固定为歌单第一首），就定位到大封面。
+        const hero = this.wallHost.querySelector<HTMLElement>('.fx-hero-cover');
+        if (hero && needle && (hero.title ?? '').startsWith(needle)) {
+          window.clearTimeout(this.wallLocateTimer);
+          host.scrollTo({ top: 0, behavior: 'smooth' });
+          this.wallToTopBtn.classList.add('is-idle');
+          hero.classList.remove('is-located');
+          void hero.offsetWidth;
+          hero.classList.add('is-located');
+          this.wallLocateTimer = window.setTimeout(() => hero.classList.remove('is-located'), 3500);
+          toast(`已定位到当前播放：${needle}`, 'info');
+          return;
+        }
         toast('当前播放歌曲不在这个列表里', 'info');
         return;
       }
@@ -4672,10 +5062,13 @@ export class App {
   /** 同步右下角两个按钮的可见/可用状态；滚动、换歌、换墙、开歌词都会调用。 */
   private refreshWallShortcuts(): void {
     if (!this.wallShortcuts) return;
+    if (isArtistPageOpen() || this.lyrics) {
+      this.wallShortcuts.classList.remove('is-visible');
+      this.wallShortcuts.setAttribute('aria-hidden', 'true');
+      return;
+    }
     const dailyOn = this.stageLayer === this.dailyView && !this.dailyView.classList.contains('is-hidden');
-    const hasWall =
-      !this.root.classList.contains('is-lyrics-open') &&
-      (dailyOn || !this.wallHost.classList.contains('is-hidden'));
+    const hasWall = dailyOn || !this.wallHost.classList.contains('is-hidden');
     const hasTracks = this.wall.tracks.length > 0 && !['recommend', 'moods', 'stats', 'playlists'].includes(this.wall.kind);
     const visible = hasWall && hasTracks;
     this.wallShortcuts.classList.toggle('is-visible', visible);
@@ -4704,7 +5097,15 @@ export class App {
    * 从别的页面切过来（墙还藏着）、后台刷新、流式搜索的追加渲染都直接画，不空等。
    * 打断：每次渲染领一个号，只有最新那次允许落地，连着点几个 rail 不会排队播出好几段。
    */
-  private renderWall(skipEnter = false, showStage = true): void {
+  private renderWall(skipEnter = false, showStage = true, keepScroll = false): void {
+    // 本地「歌曲 / 歌手」同层切换：离场开始前已按旧屏保存滚动位置，这里只消费目标屏的位置与
+    // 旧滑块起点；其它任何重铺都忘掉这份计划，免得后台刷新/从别页返回误用上一次切换。
+    const sameLayer = this.stageLayer === this.wallHost;
+    const localPlan = keepScroll && sameLayer ? this.localSwitchPlan : null;
+    this.localSwitchPlan = null;
+    if (!keepScroll) forgetLocalWallScroll(this.wallHost);
+    const restoreTop = keepScroll && sameLayer ? localPlan?.scrollTop ?? 0 : null;
+    const segOrigin = localPlan?.mode === this.localMode ? localPlan.segOrigin : null;
     const swapping =
       !skipEnter
       && this.stageLayer === this.wallHost
@@ -4713,32 +5114,53 @@ export class App {
       && this.wallEntrance.hasTargets()
       && !prefersReducedMotion();
     if (!swapping) {
-      this.paintWall(skipEnter, showStage);
+      this.paintWall(skipEnter, showStage, undefined, restoreTop, segOrigin);
       return;
     }
     const token = ++this.wallSwapToken;
     void this.wallMotion().leave().then(() => {
-      if (token === this.wallSwapToken) this.paintWall(skipEnter, showStage);
+      if (token === this.wallSwapToken) this.paintWall(skipEnter, showStage, undefined, restoreTop, segOrigin);
     });
   }
 
   /** 真正铺内容的那一半：显隐、清场、按 wall.kind 建节点、发逐块入场。 */
-  private paintWall(skipEnter = false, showStage = true, animateFrom?: number): void {
+  private paintWall(
+    skipEnter = false,
+    showStage = true,
+    animateFrom?: number,
+    restoreScrollTop: number | null = null,
+    localSegOrigin: LocalSwitchPlan['segOrigin'] = null,
+  ): void {
     // 任何一次真正铺内容都作废「还在等旧内容出场」的那一次：
     // 否则「推荐歌单」这类先铺空壳、再等接口的页面会被两次铺场叠在一起——
     // 空壳那一次排在 leave 之后，等接口把内容铺完它才落地，看起来就是「内容全出来后过零点几秒又重新入场」。
     this.wallSwapToken += 1;
+    const paintToken = this.wallSwapToken;
+    let wallPosterGrid: HTMLElement | null = null;
     // 静默重铺（续页 / 后台刷新）一张都不许入场：整页重播就是这个「过了零点几秒又动一次」的来源。
     // 只有明确传了 animateFrom 的调用方（合并本地收藏）能指定「从第几首开始落地」。
     const revealFrom = animateFrom ?? (skipEnter ? Number.POSITIVE_INFINITY : 0);
-    this.hideDailyView();
-    this.closeLyrics();
+    // 后台刷新只能更新列表，不能关闭用户刚打开的歌词或抢走当前页面。
+    if (showStage) {
+      this.hideDailyView();
+      this.closeLyrics();
+    }
     // 先把上一屏清掉再切层：切层时宿主里还留着旧 DOM，reveal() 会先在那批旧节点上开一遍入场，
     // 紧接着又被抹掉重开——看起来就是「亮一下、抖一下、再重来」。
     if (!skipEnter) this.wallHost.scrollTop = 0;
     this.wallDaily?.dispose();
     this.wallDaily = null;
+    this.sceneBoard?.dispose();
+    this.sceneBoard = null;
     this.wallHost.textContent = '';
+    if (restoreScrollTop !== null) {
+      restoreLocalWallScroll(this.wallHost, restoreScrollTop, {
+        token: paintToken,
+        currentToken: () => this.wallSwapToken,
+        isVisible: () => this.stageLayer === this.wallHost,
+        isPending: () => wallPosterGrid !== null && this.pendingPosters.has(wallPosterGrid),
+      });
+    }
     // 后台刷新（本地曲库/收藏变化）也会走这里；那种情况绝不能把海报墙抢到台上，
     // 否则用户明明在首页，导航栈里却会记下「喜欢墙」，侧键返回就跳回「我喜欢的音乐」。
     if (showStage) void this.switchStageLayer(this.wallHost);
@@ -4866,6 +5288,7 @@ export class App {
         actions.push(back);
       } else {
         const modes = h('div', { class: 'seg seg-sm local-modes' });
+        const paintedMode = this.localMode;
         ([['songs', '歌曲'], ['artists', '歌手']] as Array<['songs' | 'artists', string]>).forEach(([id, label]) => {
           const btn = h('button', {
             class: `seg-btn${this.localMode === id ? ' is-on' : ''}`,
@@ -4874,11 +5297,29 @@ export class App {
           });
           btn.addEventListener('click', () => {
             if (this.localMode === id) return;
+            if (paintedMode === id) {
+              // 离场还在演、新屏尚未铺出时点回当前仍可见的模式：撤回换场，不重播、不动滚动。
+              this.wallSwapToken += 1;
+              this.localMode = id;
+              this.localSwitchPlan = null;
+              this.wallMotion().finishNow();
+              return;
+            }
+            // 老一屏还留在台上等离场，滚动位置必须记在「当前可见」的模式名下。
+            rememberLocalWallScroll(this.wallHost, paintedMode, this.wallHost.scrollTop);
+            const keepScroll = shouldKeepLocalScroll(paintedMode, id);
+            const segOrigin = captureLocalThumbOrigin(modes);
             this.localMode = id;
-            this.renderWall(true);
+            this.localSwitchPlan = {
+              mode: id,
+              scrollTop: readLocalWallScroll(this.wallHost, id),
+              segOrigin,
+            };
+            this.renderWall(false, true, keepScroll);
           });
           modes.append(btn);
         });
+        if (localSegOrigin) encodeLocalThumbOrigin(modes, localSegOrigin);
         actions.push(modes);
       }
       const folder = h('button', { class: 'pill', title: '在资源管理器中打开当前本地歌曲文件夹' }, icon('folder', 16), h('span', { text: '打开文件夹' }));
@@ -5013,9 +5454,16 @@ export class App {
       return;
     }
 
-    // 「场景」整页：按节拍/能量/调性分桶的智能歌单。
+    // 「场景」整页：按本机真实听歌历史排序的四列实用歌单板（常听 / 最近常听 / 久未重听 / 最爱的歌手）。
     if (this.wall.kind === 'moods') {
-      this.wallHost.append(this.buildMoodGrid());
+      this.sceneBoard = createSceneBoardView({
+        readRows: () => Object.values(readListeningStats().tracks),
+        play: (queue, index) => this.playWithPreviewHandoff(queue, index),
+        openLibrary: () => this.showLocal(),
+        openStats: () => this.openStatsPage(),
+        openMenu: (x, y, track, queue, index) => this.openTrackContextMenu(x, y, track, queue, index),
+      });
+      this.wallHost.append(this.sceneBoard.root);
       return;
     }
 
@@ -5050,7 +5498,7 @@ export class App {
 
     // 本地曲库「歌手」视图：圆形头像网格，点进去看该歌手的本地歌曲。
     if (this.wall.kind === 'local' && this.isLocalArtistGrid()) {
-      this.wallHost.append(this.buildLocalArtistGrid(skipEnter));
+      this.wallHost.append(this.buildLocalArtistGrid());
       return;
     }
     // 本地艺术家详情页：顶部头像 + 简介式信息，下面照常渲染歌曲。
@@ -5061,14 +5509,15 @@ export class App {
 
     // 搜索结果：一行一首（封面/歌名/作者/VIP/平台/收藏），不再用大海报网格。
     if (this.wall.kind === 'search') {
+      const pool = this.wall.search?.pool ?? tracks;
       this.wallHost.append(
         tracks.length === 0
-          ? h('div', { class: 'search-empty', text: skipEnter ? '正在搜索…' : '没有找到相关歌曲' })
+          ? h('div', { class: 'search-empty', text: this.wall.search?.pending ? '正在搜索…' : '没有找到相关歌曲' })
           : this.buildSearchList(tracks),
       );
-      if (tracks.length > 0 && this.searchPool.length > tracks.length) {
-        this.wallHost.append(h('div', { class: 'search-end', text: `继续下滑加载更多 · 已显示 ${tracks.length}/${this.searchPool.length} 首` }));
-      } else if (tracks.length > 0 && this.searchPool.length === tracks.length && tracks.length > this.searchPageSize) {
+      if (tracks.length > 0 && pool.length > tracks.length) {
+        this.wallHost.append(h('div', { class: 'search-end', text: `继续下滑加载更多 · 已显示 ${tracks.length}/${pool.length} 首` }));
+      } else if (tracks.length > 0 && pool.length === tracks.length && tracks.length > this.searchPageSize) {
         this.wallHost.append(h('div', { class: 'search-end', text: `已显示全部 ${tracks.length} 首` }));
       }
       if (tracks.length > 0) void this.prefetchSearchLiked(tracks);
@@ -5123,6 +5572,7 @@ export class App {
     const grid = h('div', { class: 'wall-grid' });
     if (this.wall.kind === 'liked') grid.classList.add('is-liked-wall');
     this.wallHost.append(grid);
+    wallPosterGrid = grid;
     this.appendPosters(grid, tracks, 0, tracks, revealFrom);
   }
 
@@ -5155,7 +5605,7 @@ export class App {
             text: sourceMeta(track.source).short,
           })
         : null,
-      h('div', { class: 'poster-foot' }, h('div', { class: 'poster-name', text: track.title }), h('div', { class: 'poster-artist', text: track.artist || '未知歌手' })),
+      h('div', { class: 'poster-foot' }, h('div', { class: 'poster-name', text: track.title }), artistLine('div', 'poster-artist', track)),
     );
     const playBtn = h('button', { class: 'poster-play', title: '播放' }, icon('play', 18));
     playBtn.addEventListener('click', (event) => {
@@ -5265,23 +5715,23 @@ export class App {
   /** 搜索结果只先渲染前 30 条；滚到底继续追加，不重新请求、不重建已铺的行。 */
   private loadMoreSearch(): void {
     if (this.wall.kind !== 'search') return;
-    if (this.searchVisible >= this.searchPool.length) return;
-    const next = this.searchPool.slice(this.searchVisible, this.searchVisible + this.searchPageSize);
-    if (next.length === 0) return;
-    this.searchVisible += next.length;
+    const pool = this.wall.search?.pool;
+    const offset = this.wall.tracks.length;
+    if (!pool || offset >= pool.length) return;
+    const next = pool.slice(offset, offset + this.searchPageSize);
     this.wall.tracks.push(...next);
     const list = this.wallHost.querySelector<HTMLElement>('.track-list');
     const end = this.wallHost.querySelector<HTMLElement>('.search-end');
     if (list) this.appendTrackRows(list, this.wall.tracks);
     const shown = this.wall.tracks.length;
-    this.wall.subtitle = shown < this.searchPool.length
-      ? this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `已显示 ${shown}/${this.searchPool.length} 首`)
-      : this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `${this.searchPool.length} 首`);
+    this.wall.subtitle = shown < pool.length
+      ? this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `已显示 ${shown}/${pool.length} 首`)
+      : this.wall.subtitle.replace(/已显示 \d+\/\d+ 首/, `${pool.length} 首`);
     const sub = this.wallHost.querySelector<HTMLElement>('.wall-sub');
     if (sub) sub.textContent = this.wall.subtitle;
     if (end) {
-      end.textContent = shown < this.searchPool.length
-        ? `继续下滑加载更多 · 已显示 ${shown}/${this.searchPool.length} 首`
+      end.textContent = shown < pool.length
+        ? `继续下滑加载更多 · 已显示 ${shown}/${pool.length} 首`
         : `已显示全部 ${shown} 首`;
     }
     void this.prefetchSearchLiked(next);
@@ -5401,8 +5851,8 @@ export class App {
     return resolveMixSources('daily', this.dailyAllSources()) as OnlineSource[];
   }
 
-  private async showLiked(mode?: 'all' | OnlineSource): Promise<void> {
-    this.navBefore();
+  private async showLiked(mode?: 'all' | OnlineSource, inPlace = false): Promise<void> {
+    const token = inPlace ? this.quietWallRefresh() : this.beginWallPage();
     this.wallPager = null;
     if (mode) this.likedMode = mode;
     this.setRailActive('liked');
@@ -5429,8 +5879,13 @@ export class App {
     // 离线时本地收藏就是最终内容，照常入场。
     this.renderWall(anyOnline, !anyOnline);
     if (!anyOnline) return;
-    if (this.likedMode === 'all') await this.loadLikedMerged();
-    else await this.loadLiked(this.likedMode);
+    this.pageLoading = true;
+    this.pageReload = () => void this.showLiked(this.likedMode);
+    if (this.likedMode === 'all') await this.loadLikedMerged(token);
+    else await this.loadLiked(this.likedMode, token);
+    if (token !== this.pageToken) return;
+    this.pageLoading = false;
+    this.pageReload = null;
   }
 
   /** 把本地收藏并进当前「我喜欢的音乐」墙，只改数据，不重铺 DOM。 */
@@ -5490,7 +5945,7 @@ export class App {
   }
 
   /** 融合显示：各登录平台轮流取一首，按平台交错排列。 */
-  private async loadLikedMerged(): Promise<void> {
+  private async loadLikedMerged(token: number): Promise<void> {
     const allSources = this.likedAllSources();
     const sources = resolveMixSources('liked', allSources) as OnlineSource[];
     if (allSources.length === 0) {
@@ -5511,6 +5966,7 @@ export class App {
     }
 
     const lists = await Promise.all(sources.map((source) => this.fetchLikedTracks(source)));
+    if (token !== this.pageToken) return;
     const available = sources
       .map((source, index) => ({ source, tracks: lists[index] ?? [] }))
       .filter((item) => item.tracks.length > 0);
@@ -5538,7 +5994,7 @@ export class App {
     this.renderWall();
   }
 
-  private async loadLiked(source: OnlineSource): Promise<void> {
+  private async loadLiked(source: OnlineSource, token: number): Promise<void> {
     const cached = this.likedCache.get(source);
     if (cached?.tracks.length) {
       this.primeLikedPager([source]);
@@ -5553,6 +6009,7 @@ export class App {
     }
     try {
       const overview = await fetchLibraryOverview();
+      if (token !== this.pageToken) return;
       const state = overview.sources.find((item) => item.source === source);
       if (!state?.loggedIn || !state.liked) {
         this.wall = {
@@ -5565,6 +6022,7 @@ export class App {
         return;
       }
       const detail = await fetchPlaylist(source, state.liked.id, 0, 200, 'liked');
+      if (token !== this.pageToken) return;
       this.likedCache.set(source, {
         tracks: detail.tracks, id: state.liked.id, hasMore: detail.hasMore || detail.count > detail.tracks.length,
       });
@@ -5577,6 +6035,7 @@ export class App {
       };
       this.renderWall();
     } catch (err) {
+      if (token !== this.pageToken) return;
       console.warn('[app] load liked failed', err);
       this.wall = {
         kind: 'liked',
@@ -5588,8 +6047,9 @@ export class App {
     }
   }
 
-  private showLocal(): void {
-    this.navBefore();
+  private showLocal(inPlace = false): void {
+    if (inPlace) this.quietWallRefresh();
+    else this.beginWallPage();
     this.wallPager = null;
     this.localArtistFilter = null;
     this.setRailActive('local');
@@ -5692,6 +6152,8 @@ export class App {
       toast('本地曲库中找不到这位歌手');
       return;
     }
+    // 进入某位本地歌手是列表页内的一次下钻，算一步历史，侧键可退回歌手网格。
+    this.navBefore();
     this.localArtistFilter = normalized;
     this.wall = {
       kind: 'local',
@@ -5699,7 +6161,7 @@ export class App {
       subtitle: `本地 · ${artist.tracks.length} 首`,
       tracks: artist.tracks,
     };
-    this.renderWall(true);
+    this.renderWall();
   }
 
   /** 本地艺术家圆形头像：有内嵌封面用封面，否则用首字母渐变占位。 */
@@ -5731,9 +6193,9 @@ export class App {
   }
 
   /** 本地曲库「歌手」网格。 */
-  private buildLocalArtistGrid(skipEnter: boolean): HTMLElement {
+  private buildLocalArtistGrid(): HTMLElement {
     const artists = localArtists();
-    const grid = h('div', { class: `artist-grid${skipEnter ? '' : ' is-reveal'}` });
+    const grid = h('div', { class: 'artist-grid' });
     if (artists.length === 0) {
       grid.append(h('div', { class: 'wall-empty', text: '本地曲库还没有歌曲，先选择文件夹或下载歌曲' }));
       return grid;
@@ -5776,8 +6238,9 @@ export class App {
   /* ------------------------------------------------------------------ */
 
   /** 「我的歌单」整页：本地歌单（新建 / 重命名 / 删除）+ 各平台在线歌单。 */
-  private openPlaylistsPage(): void {
-    this.navBefore();
+  private openPlaylistsPage(inPlace = false): void {
+    if (inPlace) this.quietWallRefresh();
+    else this.beginWallPage();
     this.wallPager = null;
     this.setRailActive('playlists');
     // 换层交给 renderWall：它先把内容铺好再切层，不会出现「旧一屏先亮出来又被抹掉」。
@@ -5859,6 +6322,7 @@ export class App {
       toast('这个智能歌单已不存在');
       return;
     }
+    this.beginWallPage();
     this.wallPager = null;
     this.wall = {
       kind: 'smart',
@@ -6089,7 +6553,8 @@ export class App {
   }
 
   private async showPlaylist(item: LibraryPlaylist): Promise<void> {
-    this.navBefore();
+    const token = this.beginWallPage();
+    this.wallPager = null;
     this.setRailActive('playlist');
     this.wall = {
       kind: 'playlist',
@@ -6099,9 +6564,14 @@ export class App {
       playlistKey: `online:${item.source}:${item.id}`,
     };
     this.renderWall();
+    this.pageLoading = true;
+    this.pageReload = () => void this.showPlaylist(item);
     const special = item.special === 'liked' ? 'liked' : undefined;
     try {
       const detail = await fetchPlaylist(item.source, item.id, 0, 200, special);
+      if (token !== this.pageToken) return;
+      this.pageLoading = false;
+      this.pageReload = null;
       this.wallPager = { entries: [{ source: item.source as OnlineSource, id: item.id, special: special ?? null, offset: detail.tracks.length }], pageSize: 200 };
       if (!detail.hasMore && detail.count <= detail.tracks.length) this.wallPager = null;
       this.wall = {
@@ -6112,6 +6582,9 @@ export class App {
       };
       this.renderWall();
     } catch (err) {
+      if (token !== this.pageToken) return;
+      this.pageLoading = false;
+      this.pageReload = null;
       console.warn('[app] playlist failed', err);
       toast('歌单加载失败', 'error');
     }
@@ -6129,13 +6602,18 @@ export class App {
     if (!track.cover) observePosterCover(coverImg, track);
     const row = h(
       'div',
-      { class: 'row', title: `${track.title} — ${track.artist}` },
+      {
+        class: 'row',
+        title: `${track.title} — ${track.artist}`,
+        'data-track-key': `${track.source}:${track.id}`,
+        ...(track.artistId ? { 'data-artist-id': track.artistId } : {}),
+      },
       h('div', { class: 'row-cover' }, coverImg),
       h(
         'div',
         { class: 'row-meta' },
         h('div', { class: 'row-name', text: track.title }),
-        h('div', { class: 'row-artist', text: track.artist || '未知歌手' }),
+        artistLine('div', 'row-artist', track),
       ),
       options?.badge ? this.sourceTag(track.source) : null,
       h('div', { class: 'row-dur', text: track.durationMs > 0 ? fmtTime(track.durationMs) : '--:--' }),
@@ -6531,8 +7009,9 @@ export class App {
       root.style.pointerEvents = 'none';
       cancelMotion(root);
       const panel = root.querySelector<HTMLElement>('.sheet-panel');
-      if (panel) void leaveMotion(panel, { duration: MOTION.fast, rise: MOTION.riseOut + 8 });
-      void leaveMotion(root, { duration: MOTION.fast, rise: 0 }).then(() => root.remove());
+  // 大面板 / 整层遮罩退场不带 blur：带 filter 的 WAAPI 动画每帧整块重栅格化，关窗会比开窗还卡。
+  if (panel) void leaveMotion(panel, { duration: MOTION.fast, rise: MOTION.riseOut + 8, blur: 0 });
+  void leaveMotion(root, { duration: MOTION.fast, rise: 0, blur: 0 }).then(() => root.remove());
     };
     closeBtn.addEventListener('click', close);
     root.addEventListener('pointerdown', (event) => {
@@ -6541,7 +7020,8 @@ export class App {
     document.body.append(root);
     {
       const panel = root.querySelector<HTMLElement>('.sheet-panel');
-      if (panel) void enterMotion(panel, { duration: MOTION.base, rise: MOTION.riseIn + 10 });
+  // 面板开场同理不带 blur：先 append 再 build 的高节点面板在 420ms 内逐帧重绘 blur 是「点开设置卡一下」的主因。
+  if (panel) void enterMotion(panel, { duration: MOTION.base, rise: MOTION.riseIn + 10, blur: 0 });
     }
     this.sheet = { root, body, close };
     build(body);
@@ -6566,23 +7046,44 @@ export class App {
 
   /* ------------------------ 搜索：药丸展开 + 边打边搜 + 展开成墙 ------------------------ */
 
-  private openSearchDock(): void {
+  private openSearchDock(options: { select?: boolean; focus?: boolean } = {}): void {
+    const overlayOpen = searchController.isOverlayOpen();
     if (!this.searchDockOpen) {
       if (this.quickPanelOpen) this.closeQuick();
       this.searchDockOpen = true;
       this.searchDock.dataset.open = 'true';
-      this.root.classList.add('is-search-open');
-      this.searchPop.classList.add('is-open');
-      this.renderSearchTabs();
-      if (!this.searchInput.value.trim()) {
-        this.searchList.textContent = '';
-        this.searchNote.textContent = '输入关键词，边打边搜（前 10 首）';
+      if (!overlayOpen) {
+        this.root.classList.add('is-search-open');
+        this.searchPop.classList.add('is-open');
+        this.renderSearchTabs();
+        if (!this.searchInput.value.trim()) {
+          this.searchList.textContent = '';
+          this.searchNote.textContent = '输入关键词，边打边搜（前 10 首）';
+        }
       }
     }
-    window.setTimeout(() => this.searchInput.focus(), 60);
+    if (overlayOpen) {
+      // 搜索页内不弹速览浮层：顶栏保持展开，只保留搜索框与关闭按钮。
+      this.root.classList.add('is-search-open');
+      this.root.classList.remove('is-search-away');
+      this.searchPop.classList.remove('is-open');
+    }
+    if (options.focus === false) return;
+    window.setTimeout(() => {
+      if (!this.searchDockOpen) return;
+      this.searchInput.focus();
+      if (options.select === true) this.searchInput.select();
+    }, 60);
   }
 
   private closeSearchDock(): void {
+    // 搜索/歌手/歌单层占用主内容区时，全局搜索条必须保持展开可用；
+    // 播放歌曲等壳层流程会请求收起速览面板，此时只收起速览，不折叠全局搜索。
+    if (searchController.isOverlayOpen()) {
+      this.root.classList.add('is-search-open');
+      this.searchPop.classList.remove('is-open');
+      return;
+    }
     this.searchDockOpen = false;
     this.searchDock.dataset.open = 'false';
     this.root.classList.remove('is-search-open');
@@ -6600,7 +7101,8 @@ export class App {
     all.addEventListener('click', () => {
       this.searchSource = 'all';
       this.renderSearchTabs();
-      void this.runSearchPreview();
+      if (typeof searchController !== 'undefined' && searchController.isOverlayOpen()) searchController.setSource('all');
+      else void this.runSearchPreview();
     });
     this.searchTabs.append(all);
     sourceDescriptors()
@@ -6614,15 +7116,26 @@ export class App {
       tab.addEventListener('click', () => {
         this.searchSource = item.id as OnlineSource;
         this.renderSearchTabs();
-        void this.runSearchPreview();
+        if (typeof searchController !== 'undefined' && searchController.isOverlayOpen()) searchController.setSource(item.id);
+        else void this.runSearchPreview();
       });
       this.searchTabs.append(tab);
     });
   }
 
   private scheduleSearchPreview(): void {
+    this.searchSeq += 1;
     window.clearTimeout(this.searchTimer);
     const keyword = this.searchInput.value.trim();
+    if (searchController.isOverlayOpen()) {
+      // 搜索页/详情页打开时，顶栏是唯一输入框：停顿后直接在当前分类更新结果，不弹速览浮层。
+      this.searchTimer = window.setTimeout(() => {
+        if (!searchController.isOverlayOpen()) return;
+        if (this.searchInput.value.trim() !== keyword) return;
+        searchController.submitSearch(keyword);
+      }, 220);
+      return;
+    }
     if (!keyword) {
       this.searchList.textContent = '';
       this.searchNote.textContent = '输入关键词，边打边搜（前 10 首）';
@@ -6664,7 +7177,7 @@ export class App {
     const lists: OnlineTrack[][] = targets.map(() => []);
     if (targets.length === 0) return Promise.resolve([]);
     const mergedNow = (): OnlineTrack[] =>
-      this.searchSource === 'all' ? this.mergeByPriority(lists) : (lists[0] ?? []);
+      targets.length > 1 ? this.mergeByPriority(lists) : (lists[0] ?? []);
     return new Promise<OnlineTrack[]>((resolve) => {
       let done = 0;
       let settled = false;
@@ -6676,7 +7189,6 @@ export class App {
       // 某个平台卡住时最多等 4.5 秒，先把已回来的结果给出去
       const timer = window.setTimeout(() => {
         if (settled) return;
-        onUpdate(mergedNow(), targets.length - done);
         finish();
       }, 4500);
       targets.forEach((source, index) => {
@@ -6690,7 +7202,7 @@ export class App {
           .finally(() => {
             done += 1;
             if (settled) return;
-            onUpdate(mergedNow(), targets.length - done);
+            if (done < targets.length) onUpdate(mergedNow(), targets.length - done);
             if (done === targets.length) {
               window.clearTimeout(timer);
               finish();
@@ -6702,6 +7214,7 @@ export class App {
 
   /** 边打边搜：无需确认，按优先级展示前 10 首。 */
   private async runSearchPreview(): Promise<void> {
+    if (searchController.isOverlayOpen()) return;
     const keyword = this.searchInput.value.trim();
     if (!keyword) return;
     const seq = ++this.searchSeq;
@@ -6719,14 +7232,14 @@ export class App {
   private renderSearchPreview(preview: OnlineTrack[], pending: number): void {
     this.searchList.textContent = '';
     if (preview.length === 0) {
-      this.searchNote.textContent = pending > 0 ? '搜索中…' : '没有找到相关歌曲';
-      if (pending === 0) this.searchList.append(h('div', { class: 'search-empty', text: '换关键词试试，或切换平台' }));
+      this.searchNote.textContent = pending > 0 ? '搜索中…' : '歌曲速览为空 · 按 Enter 分类搜索';
+      if (pending === 0) this.searchList.append(h('div', { class: 'search-empty', text: '换关键词，或按 Enter 搜索歌手与歌单' }));
       return;
     }
     this.searchNote.textContent =
       pending > 0
         ? `已显示 ${preview.length} 首 · 其余平台加载中…`
-        : `按优先级展示前 ${preview.length} 首 · Enter 展开全部`;
+        : `歌曲速览前 ${preview.length} 首 · Enter 分类搜索`;
     preview.forEach((track, index) => {
       this.searchList.append(
         this.trackRow(track, preview, index, {
@@ -6737,64 +7250,27 @@ export class App {
     });
   }
 
-  /** 确认（Enter / 查看全部）：渐变过渡成普通墙面列表。 */
+  /** 确认（Enter / 分类搜索）：打开可自由切换歌曲 / 歌手 / 歌单的搜索页。 */
   private async commitSearch(): Promise<void> {
-    this.wallPager = null;
-    // 取消尚未触发的「边打边搜」预览：否则它会在本方法 ++searchSeq 之后才执行并再 ++searchSeq，
-    // 把本次提交的流式 onUpdate / 最终结果全部判为过期丢弃，墙面会永久停在「加载中…」。
-    window.clearTimeout(this.searchTimer);
-    this.searchTimer = 0;
     const keyword = this.searchInput.value.trim();
     if (!keyword) {
-      toast('先输入要搜索的歌曲或歌手');
+      toast('先输入要搜索的歌曲、歌手或歌单');
       return;
     }
+    window.clearTimeout(this.searchTimer);
+    this.searchSeq += 1;
     recordSearch(keyword);
-    const seq = ++this.searchSeq;
-    const label =
-      this.searchSource === 'all' ? '融合搜索' : sourceMeta(this.searchSource as string).label;
-    this.searchLiked.clear();
-    this.closeSearchDock();
-    this.setRailActive('search');
-    // 先进入结果页并显示「正在搜索」，第一批结果回来就立刻铺上去
-    this.wall = {
-      kind: 'search',
-      title: `搜索「${keyword}」`,
-      subtitle: `${label} · 搜索中…`,
-      tracks: [],
-    };
-    this.renderWall(true);
-    this.searchPool = [];
-    this.searchVisible = 0;
-    const merged = await this.searchStream(keyword, 50, (partial, pending) => {
-      if (seq !== this.searchSeq) return;
-      this.searchPool = partial;
-      this.searchVisible = Math.min(partial.length, Math.max(this.searchVisible, this.searchPageSize));
-      const shown = partial.slice(0, this.searchVisible);
-      this.wall = {
-        kind: 'search',
-        title: `搜索「${keyword}」`,
-        subtitle: pending > 0
-          ? `${label} · 已找到 ${partial.length} 首 · 加载中…`
-          : `${label} · 已显示 ${shown.length}/${partial.length} 首`,
-        tracks: shown,
-      };
-      this.renderWall(true);
-    });
-    if (seq !== this.searchSeq) return;
-    this.searchPool = merged;
-    this.searchVisible = Math.min(merged.length, Math.max(this.searchVisible, this.searchPageSize));
-    const shown = merged.slice(0, this.searchVisible);
-    this.wall = {
-      kind: 'search',
-      title: `搜索「${keyword}」`,
-      subtitle: merged.length > shown.length
-        ? `${label} · 已显示 ${shown.length}/${merged.length} 首`
-        : `${label} · ${merged.length} 首`,
-      tracks: shown,
-    };
-    this.renderWall(true);
-    if (merged.length === 0) toast('没有找到相关歌曲');
+    if (typeof searchController !== 'undefined' && searchController.isOverlayOpen()) {
+      // 搜索页或详情页已打开：就地更新当前分类，保留用户所在 tab。
+      searchController.setSource(this.searchSource);
+      searchController.submitSearch(keyword);
+    } else {
+      // 独立单测会脱离模块编译此方法，此时没有注入 searchController，保留旧的速览开合契约。
+      if (typeof searchController === 'undefined') this.closeSearchDock();
+      openSearchOverlay(keyword, 'songs', this.searchSource);
+    }
+    // 浮层接管时保持顶栏搜索框展开并聚焦；页面内不再绘制第二个搜索框。
+    if (typeof searchController !== 'undefined') this.openSearchDock();
   }
 
   /** 搜索结果收藏状态预取（各平台合并成一次批量请求）。 */
@@ -6976,6 +7452,7 @@ export class App {
         class: `track-row${isCurrent ? ' is-current' : ''}`,
         title: `${track.title} — ${track.artist}`,
         'data-track-key': key,
+        ...(track.artistId ? { 'data-artist-id': track.artistId } : {}),
       },
       h('div', { class: 'track-index', text: String(index + 1).padStart(2, '0') }),
       h('div', { class: 'track-cover' }, coverImg),
@@ -6991,7 +7468,7 @@ export class App {
             ? h('span', { class: 'track-vip is-muted', text: '暂不可播' })
             : null,
         ),
-        h('div', { class: 'track-artist', text: track.artist || '未知歌手' }),
+        artistLine('div', 'track-artist', track),
       ),
       this.sourceTag(track.source),
       h('div', { class: 'track-dur', text: track.durationMs > 0 ? fmtTime(track.durationMs) : '--:--' }),
@@ -7000,17 +7477,6 @@ export class App {
       localRow ? action : likeBtn,
     );
     row.addEventListener('click', () => this.playWithPreviewHandoff(tracks, index));
-    if (localRow) {
-      const artistEl = row.querySelector<HTMLElement>('.track-artist');
-      if (artistEl) {
-        artistEl.classList.add('is-linkable');
-        artistEl.title = `查看 ${track.artist || '未知歌手'} 的本地歌曲`;
-        artistEl.addEventListener('click', (event) => {
-          event.stopPropagation();
-          this.openLocalArtist(track.artist || '未知歌手');
-        });
-      }
-    }
     return row;
   }
 
@@ -7184,6 +7650,7 @@ export class App {
       toast('歌单不存在', 'error');
       return;
     }
+    this.beginWallPage();
     const tracks = tracksOfKeys(playlist.trackKeys);
     this.setRailActive('playlist');
     this.localArtistFilter = null;
@@ -7360,26 +7827,11 @@ export class App {
     value: boolean,
     onChange: (next: boolean) => void,
   ): { root: HTMLDivElement; setValue: (next: boolean) => void } {
-    const root = h('div', { class: `pill-switch${value ? ' is-on' : ''}` });
-    const offBtn = h('button', { class: `pill-switch-btn${value ? '' : ' is-on'}`, type: 'button', text: '关' });
-    const onBtn = h('button', { class: `pill-switch-btn${value ? ' is-on' : ''}`, type: 'button', text: '开' });
-    const setValue = (next: boolean): void => {
-      root.classList.toggle('is-on', next);
-      offBtn.classList.toggle('is-on', !next);
-      onBtn.classList.toggle('is-on', next);
-    };
-    offBtn.addEventListener('click', () => {
-      if (!root.classList.contains('is-on')) return;
-      setValue(false);
-      onChange(false);
-    });
-    onBtn.addEventListener('click', () => {
-      if (root.classList.contains('is-on')) return;
-      setValue(true);
-      onChange(true);
-    });
-    root.append(h('div', { class: 'pill-switch-thumb' }), offBtn, onBtn);
-    return { root, setValue };
+    // 统一开关内核（switchControl.ts）：结构仍是 .pill-switch + 两枚 .pill-switch-btn + 滑块，
+    // 滑块动画 / aria-pressed / 禁用 / 键盘全部交给共享实现。
+    const control = createSwitch({ value, onChange });
+    // 旧签名里的 setValue 只负责回显状态、不触发 onChange（避免程序化同步时又写一次设置）。
+    return { root: control.root, setValue: (next: boolean) => control.setValue(next, { silent: true }) };
   }
 
   /* ------------------------------------------------------------------ */
@@ -7857,6 +8309,7 @@ export class App {
       layoutRow,
       mixHudRow,
       v3LabRow,
+      createSourceProbePanel(this.sheetScope),
       h(
         'div',
         { class: 'field is-stacked set-row' },
@@ -8139,13 +8592,24 @@ export class App {
   }
 
   private openSettingsSheet(paneKey = 'general'): void {
-    this.navBefore();
-    // 记住进来之前停在哪 —— 关掉设置要回到那一页，而不是留在「设置」这个空 rail 上。
-    const railBefore = this.railActiveKey;
+    // 设置已开着时只是换页签/宿主推送重建面板：属于同一层内部变化，不能再压历史。
+    const settingsAlreadyOpen = this.sheet !== null
+      && this.settingsSheetRoot !== null
+      && this.sheet.root === this.settingsSheetRoot;
+    if (!settingsAlreadyOpen) {
+      this.navBefore();
+      // 记住进来之前停在哪 —— 关掉设置要回到那一页，而不是留在「设置」这个空 rail 上。
+      if (this.railActiveKey !== 'settings') this.settingsRailBefore = this.railActiveKey;
+    }
+    const railBefore = this.settingsRailBefore;
+    // 旧面板在 openSheet 里被关掉时，别让它把 rail 提前恢复到设置前的页面。
+    if (settingsAlreadyOpen) this.settingsReplacing = true;
     this.setRailActive('settings');
     // 设置改用居中大弹窗（和效果设置一致的观感），其他 sheet 仍是右侧滑出。
     this.centerNextSheet = true;
     const restoreRail = (): void => {
+      if (this.settingsReplacing) return;
+      this.settingsRailBefore = null;
       dismissGuidePageTip();
       if (railBefore === 'wallpapers' && this.wallpaperHost) {
         this.setRailActive('wallpapers');
@@ -8358,7 +8822,9 @@ export class App {
         dayInput.addEventListener('input', livePreview('day'));
         nightInput.addEventListener('input', livePreview('night'));
         paintSchedule();
-        this.sheetScope?.add(onSettingsChange(paintSchedule));
+        this.sheetScope?.add(onSettingsChange((next, { previous }) => {
+          if (next.appearance !== previous.appearance) paintSchedule();
+        }));
         const scheduleTicker = window.setInterval(paintSchedule, 15_000);
         this.sheetScope?.add(() => window.clearInterval(scheduleTicker));
         return scheduleFieldNode;
@@ -8591,7 +9057,9 @@ export class App {
           }
         });
         paintSun();
-        this.sheetScope?.add(onSettingsChange(paintSun));
+        this.sheetScope?.add(onSettingsChange((next, { previous }) => {
+          if (next.appearance !== previous.appearance) paintSun();
+        }));
         this.sheetScope?.add(onSunScheduleState(paintSun));
         this.sheetScope?.add(() => { searchSeq += 1; });
         const sunTicker = window.setInterval(paintSun, 15_000);
@@ -8656,16 +9124,23 @@ export class App {
       let desktopLyricsSwitch: { root: HTMLDivElement; setValue: (next: boolean) => void } | null = null;
       let backgroundLyricsSwitch: { root: HTMLDivElement; setValue: (next: boolean) => void } | null = null;
 
+      const welcomeField = toggleField('启动欢迎页', '打开软件时按本地时间问候你', settings.general.splash, (value) => {
+        patchSettings({ general: { splash: value } });
+      });
+      if (window.ziluxNativeSplash) {
+        const preview = h('button', { class: 'btn btn-sm', type: 'button', text: '预览欢迎页' });
+        preview.addEventListener('click', () => postMessage({ v: 1, type: 'previewSplash' }));
+        welcomeField.querySelector('.set-row-control')?.prepend(preview);
+      }
+
       // 通用
       const general = section(
         '通用',
-        toggleField('启动动画', '打开软件时播放启动画面', settings.general.splash, (value) => {
-          patchSettings({ general: { splash: value } });
-        }),
-        textField('启动标题', '启动画面的大标题，留空则使用 ZILUX2', settings.general.splashTitle, (value) => {
+        welcomeField,
+        textField('欢迎称呼', '显示在问候语后，留空或使用 ZILUX2 时只显示问候语', settings.general.splashTitle, (value) => {
           patchSettings({ general: { splashTitle: value } });
         }),
-        textField('启动副标题', '启动画面标题下的一行小字，留空则不显示', settings.general.splashSubtitle, (value) => {
+        textField('欢迎副标题', '问候语下方的小字，留空则隐藏', settings.general.splashSubtitle, (value) => {
           patchSettings({ general: { splashSubtitle: value } });
         }),
         toggleField('启动时最大化', '下次启动直接铺满屏幕', settings.general.startMaximized, (value) => {
@@ -8846,7 +9321,7 @@ export class App {
           (value) => patchSettings({ general: { desktopLyricsTopmost: value } }),
         ),
         (() => {
-          const picker = createScreenPicker();
+          const picker = createScreenPicker(this.sheetScope);
           const sw = this.pillSwitch(settings.general.backgroundLyrics, (value) => {
             patchSettings({ general: { backgroundLyrics: value, ...(value ? { desktopLyrics: false } : {}) } });
             toast(value ? '已开启桌面背景歌词：歌词效果显示在壁纸层' : '已关闭桌面背景歌词：软件内歌词恢复');
@@ -8991,6 +9466,8 @@ export class App {
       );
 
       // 外观
+      const glassFrost = createGlassFrostField();
+      this.sheetScope?.add(glassFrost.dispose);
       const appearance = section(
         '外观',
         segField(
@@ -9002,6 +9479,7 @@ export class App {
         ),
         scheduleField(),
         sunField(),
+        glassFrost.field,
         segField(
           '歌曲信息样式',
           [
@@ -9152,22 +9630,23 @@ export class App {
       };
 
       // 播放（基础）
-      const playback = section(
+      const playback = () => section(
         '播放',
         segField(
           '默认平台',
           [
             ...sourceIds().map((id) => ({ value: id, label: sourceMeta(id).label })),
           ],
-          settings.playback.defaultSource,
+          getSettings().playback.defaultSource,
           (value) => patchSettings({ playback: { defaultSource: value } }),
         ),
-        sliderField('音量', 0, 100, 1, Math.round(settings.playback.volume * 100), (value) => {
+        sliderField('音量', 0, 100, 1, Math.round(getSettings().playback.volume * 100), (value) => {
           setVolume(value / 100);
           patchSettings({ playback: { volume: value / 100 } });
         }, (value) => `${value}%`),
         (() => {
           const control = createAppOutputControl();
+          this.sheetScope?.add(control.dispose);
           return h(
             'div',
             { class: 'field is-stacked' },
@@ -9178,7 +9657,7 @@ export class App {
         toggleField(
           '原生音频输出',
           '开启后由 Zilux2.exe 直接输出声音，OBS、录音等采集软件即可在应用程序列表里选择「Zilux2」；关闭时仍走 WebView2 默认输出。音量、均衡器、淡入淡出与歌词舞台效果保持一致。',
-          settings.playback.appOutputNative,
+          getSettings().playback.appOutputNative,
           (value) => patchSettings({ playback: { appOutputNative: value } }),
         ),
         (() => {
@@ -9214,7 +9693,7 @@ export class App {
             { value: 'high', label: '高品质' },
             { value: 'lossless', label: '无损' },
           ],
-          settings.playback.quality,
+          getSettings().playback.quality,
           (value) => {
             setStreamQuality(value);
             patchSettings({ playback: { quality: value } });
@@ -9222,7 +9701,7 @@ export class App {
           '没有单独在快捷设置里选过音质的平台都用这个；平台/账号不支持时宿主自动降级。',
         ),
         ...autoPlayFields(),
-        sliderField('搜索结果条数', 10, 30, 10, settings.playback.searchLimit, (value) => {
+        sliderField('搜索结果条数', 10, 30, 10, getSettings().playback.searchLimit, (value) => {
           patchSettings({ playback: { searchLimit: value } });
         }, (value) => `${value} 条`),
         (() => {
@@ -9242,7 +9721,7 @@ export class App {
             value: String(seconds),
             label: seconds === 0 ? '不渐弱' : `${seconds} 秒`,
           })),
-          String(settings.playback.sleepFadeSeconds ?? 15),
+          String(getSettings().playback.sleepFadeSeconds ?? 15),
           (value) => {
             patchSettings({ playback: { sleepFadeSeconds: Number(value) } });
           },
@@ -9251,7 +9730,7 @@ export class App {
         segField<SleepTimerAction>(
           '到点后',
           SLEEP_TIMER_ACTIONS.map((item) => ({ value: item.value, label: item.label })),
-          settings.playback.sleepAction ?? 'pause',
+          getSettings().playback.sleepAction ?? 'pause',
           (value) => {
             patchSettings({ playback: { sleepAction: value } });
           },
@@ -9259,7 +9738,7 @@ export class App {
       );
 
       // 系统音频：切换 Windows 默认播放设备（只在设置页出现，快捷设置里没有）。
-      const systemAudio = section(
+      const systemAudio = () => section(
         '系统音频',
         (() => {
           const panel = createSystemAudioPanel();
@@ -9280,7 +9759,7 @@ export class App {
       );
 
       // 麦克风混音：把本软件音乐 + 物理麦克风送到虚拟音频线，语音软件选 CABLE Output。
-      const micMix = section(
+      const micMix = () => section(
         '麦克风混音',
         (() => {
           const panel = createMicMixPanel();
@@ -9402,26 +9881,30 @@ export class App {
         ),
       );
 
-      const transitionSection = buildCrossfadeSection(this.sheetScope);
-      const labButton = h('button', { class: 'btn', text: '打开试放台' });
-      labButton.addEventListener('click', () => this.openCrossfadeLab());
-      const labRow = h(
-        'div',
-        { class: 'field is-stacked' },
-        h(
+      const buildTransition = (): HTMLElement => {
+        const transitionSection = buildCrossfadeSection(this.sheetScope);
+        const labButton = h('button', { class: 'btn', text: '打开试放台' });
+        labButton.addEventListener('click', () => this.openCrossfadeLab());
+        const labRow = h(
           'div',
-          {},
-          h('div', { class: 'field-label', text: '过渡试放台' }),
-          h('div', {
-            class: 'field-hint',
-            text: '把当前曲与下一首这次的过渡画成时间轴和两条增益曲线，并按真实时长模拟播放一遍（不出声），用来检查接点、时长与低频交接。',
-          }),
-        ),
-        labButton,
-      );
-      const transitionPage = h('div', { class: 'crossfade-page' }, transitionSection, labRow);
-      const analysisSection = buildAnalysisSection(this.sheetScope);
-      const stemsModelsSection = buildStemsModelsSection(this.sheetScope);
+          { class: 'field is-stacked' },
+          h(
+            'div',
+            {},
+            h('div', { class: 'field-label', text: '过渡试放台' }),
+            h('div', {
+              class: 'field-hint',
+              text: '把当前曲与下一首这次的过渡画成时间轴和两条增益曲线，并按真实时长模拟播放一遍（不出声），用来检查接点、时长与低频交接。',
+            }),
+          ),
+          labButton,
+        );
+        const transitionPage = h('div', { class: 'crossfade-page' }, transitionSection, labRow);
+        return transitionPage;
+      };
+
+      const analysisSection = () => buildAnalysisSection(this.sheetScope);
+      const stemsModelsSection = () => buildStemsModelsSection(this.sheetScope);
 
 
       // 账号
@@ -9519,477 +10002,485 @@ export class App {
       );
 
       // 刷新与本地库
-      const tools = section(
-        '存储',
-        (() => {
-          const btn = h('button', { class: 'btn', title: '刷新个人库' }, icon('refresh', 16), h('span', { text: '刷新个人库' }));
-          btn.addEventListener('click', () => {
-            void refreshLibrary().then(() => {
-              this.likedCache.clear();
-              toast('个人库已刷新');
+      const buildStorage = (): HTMLElement => {
+        const tools = section(
+          '存储',
+          (() => {
+            const btn = h('button', { class: 'btn', title: '刷新个人库' }, icon('refresh', 16), h('span', { text: '刷新个人库' }));
+            btn.addEventListener('click', () => {
+              void refreshLibrary().then(() => {
+                this.likedCache.clear();
+                toast('个人库已刷新');
+                this.sheet?.close();
+                void this.showLiked();
+              });
+            });
+            return h('div', { class: 'field' }, h('div', { class: 'field-label', text: '重新同步收藏与歌单' }), btn);
+          })(),
+          (() => {
+            const btn = h('button', { class: 'btn' }, icon('folder', 16), h('span', { text: '选择文件夹' }));
+            btn.addEventListener('click', () => {
               this.sheet?.close();
-              void this.showLiked();
+              pickLocalFolder();
             });
-          });
-          return h('div', { class: 'field' }, h('div', { class: 'field-label', text: '重新同步收藏与歌单' }), btn);
-        })(),
-        (() => {
-          const btn = h('button', { class: 'btn' }, icon('folder', 16), h('span', { text: '选择文件夹' }));
-          btn.addEventListener('click', () => {
-            this.sheet?.close();
-            pickLocalFolder();
-          });
-          return h('div', { class: 'field' }, h('div', { class: 'field-label', text: '本地歌曲文件夹' }), btn);
-        })(),
-        (() => {
-          const presets = buildSettingsPresetPanel({
-            getSettings,
-            getAppVersion: () => updateSnapshot().currentVersion || '未知',
-          });
-          this.sheetScope?.add(() => presets.dispose());
-          return h(
-            'div',
-            { class: 'field is-stacked' },
-            h('div', { class: 'field-label', text: '设置预设' }),
-            h('div', {
-              class: 'field-hint',
-              text: '保存当前全部设置、歌词与文字效果；可导出、导入，也能加载以前版本保存的预设。',
-            }),
-            presets.element,
-          );
-        })(),
-        (() => {
-          const fileInput = h('input', {
-            class: 'playlist-io-file',
-            type: 'file',
-            accept: '.json,.m3u,.m3u8,application/json,audio/x-mpegurl,audio/mpegurl',
-          });
-          const downloadText = (fileName: string, content: string, mime: string): void => {
-            const url = URL.createObjectURL(new Blob([content], { type: mime }));
-            const link = h('a', { href: url, download: fileName });
-            document.body.append(link);
-            link.click();
-            link.remove();
-            window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-          };
-          const exportJsonBtn = h('button', { class: 'btn', type: 'button' }, icon('download', 16), h('span', { text: '导出队列 JSON' }));
-          exportJsonBtn.addEventListener('click', () => {
-            const state = playerState();
-            if (state.queue.length === 0) {
-              toast('当前播放队列为空', 'info');
-              return;
-            }
-            const name = state.track?.title ? `${state.track.title} 队列` : 'Zilux2 播放队列';
-            const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim();
-            downloadText(`${safe}.zilux2-playlist.json`, exportPlaylistJson(name, state.queue), 'application/json');
-            toast(`已导出 ${state.queue.length} 首歌的队列`);
-          });
-          const exportM3uBtn = h('button', { class: 'btn', type: 'button' }, icon('download', 16), h('span', { text: '导出 M3U' }));
-          exportM3uBtn.addEventListener('click', () => {
-            const state = playerState();
-            if (state.queue.length === 0) {
-              toast('当前播放队列为空', 'info');
-              return;
-            }
-            const name = state.track?.title ? `${state.track.title} 队列` : 'Zilux2 播放队列';
-            const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim();
-            downloadText(`${safe}.m3u8`, exportPlaylistM3u(name, state.queue), 'audio/x-mpegurl');
-            toast(`已导出 ${state.queue.length} 首歌的 M3U 歌单`);
-          });
-          const importBtn = h('button', { class: 'btn', type: 'button' }, icon('folder', 16), h('span', { text: '导入歌单' }));
-          importBtn.addEventListener('click', () => {
-            fileInput.value = '';
-            fileInput.click();
-          });
-          fileInput.addEventListener('change', () => {
-            const file = fileInput.files && fileInput.files.length > 0 ? fileInput.files[0] : null;
-            if (!file) return;
-            void (async () => {
-              importBtn.disabled = true;
-              try {
-                const parsed: ParsedPlaylist = parsePlaylist(await file.text(), file.name);
-                const resolved: OnlineTrack[] = [];
-                let unresolved = 0;
-                for (const entry of parsed.entries) {
-                  if ('track' in entry) {
-                    resolved.push(entry.track);
-                    continue;
-                  }
-                  const query = playlistQuery(entry);
-                  if (!query) {
-                    unresolved += 1;
-                    continue;
-                  }
-                  const key = (value: string): string => value.toLowerCase().replace(/[\s\-_·・'’()（）[\]【】]/g, '');
-                  const wantTitle = key(entry.query.title);
-                  const wantArtist = key(entry.query.artist);
-                  const sources = sourceIds().filter((source) => source !== 'local');
-                  if (sources.length === 0) sources.push('netease', 'qq', 'kugou');
-                  let found: OnlineTrack | null = null;
-                  for (const source of sources) {
-                    try {
-                      const result = await searchOnline(source as OnlineSource, query, 5);
-                      found =
-                        result.tracks.find((track) => {
-                          const title = key(track.title);
-                          const artist = key(track.artist);
-                          const titleOk = title === wantTitle || title.includes(wantTitle) || wantTitle.includes(title);
-                          const artistOk = !wantArtist || artist.includes(wantArtist) || wantArtist.includes(artist);
-                          return titleOk && artistOk;
-                        }) ?? null;
-                    } catch {
-                      /* 单个平台搜索失败时继续尝试下一个平台 */
-                    }
-                    if (found) break;
-                  }
-                  if (found) resolved.push(found);
-                  else unresolved += 1;
-                }
-                const state = playerState();
-                const merged = mergePlaylist(state.queue, resolved);
-                if (merged.added === 0) {
-                  toast(
-                    `没有新增歌曲：${merged.duplicates} 首已在队列中${unresolved > 0 ? `，${unresolved} 首未找到匹配` : ''}`,
-                    'info',
-                  );
-                  return;
-                }
-                if (state.queue.length === 0 || !state.track) {
-                  replaceQueue(merged.tracks);
-                } else {
-                  for (const track of merged.tracks.slice(state.queue.length)) queueAppend(track);
-                }
-                const missingNote = unresolved > 0 ? `，${unresolved} 首未找到匹配` : '';
-                toast(`已导入「${parsed.name}」：新增 ${merged.added} 首，跳过 ${merged.duplicates} 首重复${missingNote}`);
-              } catch (error) {
-                toast(error instanceof Error ? error.message : '歌单导入失败', 'error');
-              } finally {
-                importBtn.disabled = false;
-                fileInput.value = '';
+            return h('div', { class: 'field' }, h('div', { class: 'field-label', text: '本地歌曲文件夹' }), btn);
+          })(),
+          (() => {
+            const presets = buildSettingsPresetPanel({
+              getSettings,
+              getAppVersion: () => updateSnapshot().currentVersion || '未知',
+            });
+            this.sheetScope?.add(() => presets.dispose());
+            return h(
+              'div',
+              { class: 'field is-stacked' },
+              h('div', { class: 'field-label', text: '设置预设' }),
+              h('div', {
+                class: 'field-hint',
+                text: '保存当前全部设置、歌词与文字效果；可导出、导入，也能加载以前版本保存的预设。',
+              }),
+              presets.element,
+            );
+          })(),
+          (() => {
+            const fileInput = h('input', {
+              class: 'playlist-io-file',
+              type: 'file',
+              accept: '.json,.m3u,.m3u8,application/json,audio/x-mpegurl,audio/mpegurl',
+            });
+            const downloadText = (fileName: string, content: string, mime: string): void => {
+              const url = URL.createObjectURL(new Blob([content], { type: mime }));
+              const link = h('a', { href: url, download: fileName });
+              document.body.append(link);
+              link.click();
+              link.remove();
+              window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+            };
+            const exportJsonBtn = h('button', { class: 'btn', type: 'button' }, icon('download', 16), h('span', { text: '导出队列 JSON' }));
+            exportJsonBtn.addEventListener('click', () => {
+              const state = playerState();
+              if (state.queue.length === 0) {
+                toast('当前播放队列为空', 'info');
+                return;
               }
-            })();
-          });
-          return h(
-            'div',
-            { class: 'field is-stacked' },
-            h('div', { class: 'field-label', text: '歌单导入导出' }),
-            h('div', {
-              class: 'field-hint',
-              text: '导出当前播放队列为 Zilux2 JSON 或通用 M3U；导入时按平台 ID 与歌名歌手跨平台去重，普通 M3U 会自动搜索匹配并追加到当前队列。',
-            }),
-            h('div', { class: 'playlist-io-actions' }, exportJsonBtn, exportM3uBtn, importBtn, fileInput),
-          );
-        })(),
-      );
-
-      // 缓存三项（占用 / 上限 / 位置）跟在「数据」字段后面，实验功能再往后。
-      tools.append(...this.buildCacheFields());
-
-      // 实验功能：实验来源默认关闭，只有在这里显式开启后，搜索等页面才会出现。
-      const experimental = section('实验功能');
-      for (const info of Object.values(EXPERIMENTAL_SOURCES)) {
-        const on = experimentalSourceEnabled(info.id);
-        const apply = (next: boolean): void => {
-          sw.setValue(next);
-          setExperimentalSourceEnabled(info.id, next);
-          if (!next && this.searchSource === (info.id as OnlineSource)) this.searchSource = 'all';
-          this.renderSearchTabs();
-          toast(next ? `已开启实验来源「${info.label}」，搜索页可见` : `已关闭实验来源「${info.label}」`);
-        };
-        // 确认弹窗放在 pillSwitch 的 onChange 内：避免"自带 handler + 额外 click"两条路径各改一次状态。
-        const sw = this.pillSwitch(on, (next) => {
-          if (!next) {
-            apply(false);
-            return;
-          }
-          if (experimentalSourceEnabled(info.id)) return;
-          void confirmDialog({
-            title: `启用「${info.label}」`,
-            message: '这是一个来自第三方站点的实验来源，接口可能随时失效、改动或被封禁。',
-            detail: info.confirm,
-            confirmText: '我已了解，开启',
-            tone: 'default',
-          }).then((ok) => {
-            if (!ok) sw.setValue(false);
-            else apply(true);
-          });
-        });
-        const head = h(
-          'div',
-          { class: 'field' },
-          h(
-            'div',
-            {},
-            h('div', { class: 'field-label', text: `${info.label}（实验来源）` }),
-            h('div', { class: 'field-hint', text: info.summary }),
-          ),
-          sw.root,
+              const name = state.track?.title ? `${state.track.title} 队列` : 'Zilux2 播放队列';
+              const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim();
+              downloadText(`${safe}.zilux2-playlist.json`, exportPlaylistJson(name, state.queue), 'application/json');
+              toast(`已导出 ${state.queue.length} 首歌的队列`);
+            });
+            const exportM3uBtn = h('button', { class: 'btn', type: 'button' }, icon('download', 16), h('span', { text: '导出 M3U' }));
+            exportM3uBtn.addEventListener('click', () => {
+              const state = playerState();
+              if (state.queue.length === 0) {
+                toast('当前播放队列为空', 'info');
+                return;
+              }
+              const name = state.track?.title ? `${state.track.title} 队列` : 'Zilux2 播放队列';
+              const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim();
+              downloadText(`${safe}.m3u8`, exportPlaylistM3u(name, state.queue), 'audio/x-mpegurl');
+              toast(`已导出 ${state.queue.length} 首歌的 M3U 歌单`);
+            });
+            const importBtn = h('button', { class: 'btn', type: 'button' }, icon('folder', 16), h('span', { text: '导入歌单' }));
+            importBtn.addEventListener('click', () => {
+              fileInput.value = '';
+              fileInput.click();
+            });
+            fileInput.addEventListener('change', () => {
+              const file = fileInput.files && fileInput.files.length > 0 ? fileInput.files[0] : null;
+              if (!file) return;
+              void (async () => {
+                importBtn.disabled = true;
+                try {
+                  const parsed: ParsedPlaylist = parsePlaylist(await file.text(), file.name);
+                  const resolved: OnlineTrack[] = [];
+                  let unresolved = 0;
+                  for (const entry of parsed.entries) {
+                    if ('track' in entry) {
+                      resolved.push(entry.track);
+                      continue;
+                    }
+                    const query = playlistQuery(entry);
+                    if (!query) {
+                      unresolved += 1;
+                      continue;
+                    }
+                    const key = (value: string): string => value.toLowerCase().replace(/[\s\-_·・'’()（）[\]【】]/g, '');
+                    const wantTitle = key(entry.query.title);
+                    const wantArtist = key(entry.query.artist);
+                    const sources = sourceIds().filter((source) => source !== 'local');
+                    if (sources.length === 0) sources.push('netease', 'qq', 'kugou');
+                    let found: OnlineTrack | null = null;
+                    for (const source of sources) {
+                      try {
+                        const result = await searchOnline(source as OnlineSource, query, 5);
+                        found =
+                          result.tracks.find((track) => {
+                            const title = key(track.title);
+                            const artist = key(track.artist);
+                            const titleOk = title === wantTitle || title.includes(wantTitle) || wantTitle.includes(title);
+                            const artistOk = !wantArtist || artist.includes(wantArtist) || wantArtist.includes(artist);
+                            return titleOk && artistOk;
+                          }) ?? null;
+                      } catch {
+                        /* 单个平台搜索失败时继续尝试下一个平台 */
+                      }
+                      if (found) break;
+                    }
+                    if (found) resolved.push(found);
+                    else unresolved += 1;
+                  }
+                  const state = playerState();
+                  const merged = mergePlaylist(state.queue, resolved);
+                  if (merged.added === 0) {
+                    toast(
+                      `没有新增歌曲：${merged.duplicates} 首已在队列中${unresolved > 0 ? `，${unresolved} 首未找到匹配` : ''}`,
+                      'info',
+                    );
+                    return;
+                  }
+                  if (state.queue.length === 0 || !state.track) {
+                    replaceQueue(merged.tracks);
+                  } else {
+                    for (const track of merged.tracks.slice(state.queue.length)) queueAppend(track);
+                  }
+                  const missingNote = unresolved > 0 ? `，${unresolved} 首未找到匹配` : '';
+                  toast(`已导入「${parsed.name}」：新增 ${merged.added} 首，跳过 ${merged.duplicates} 首重复${missingNote}`);
+                } catch (error) {
+                  toast(error instanceof Error ? error.message : '歌单导入失败', 'error');
+                } finally {
+                  importBtn.disabled = false;
+                  fileInput.value = '';
+                }
+              })();
+            });
+            return h(
+              'div',
+              { class: 'field is-stacked' },
+              h('div', { class: 'field-label', text: '歌单导入导出' }),
+              h('div', {
+                class: 'field-hint',
+                text: '导出当前播放队列为 Zilux2 JSON 或通用 M3U；导入时按平台 ID 与歌名歌手跨平台去重，普通 M3U 会自动搜索匹配并追加到当前队列。',
+              }),
+              h('div', { class: 'playlist-io-actions' }, exportJsonBtn, exportM3uBtn, importBtn, fileInput),
+            );
+          })(),
         );
-        const risk = h(
-          'div',
-          { class: 'experimental-risk' },
-          h('div', { class: 'experimental-risk-title', text: '风险说明：开启即视为你已知悉，并自行承担相应后果' }),
-          ...info.risks.map((line) => h('div', { class: 'experimental-risk-line', text: '· ' + line })),
-        );
-        experimental.append(head, risk);
-        if (info.id === 'mvmp3') {
-          // 本地缓存：播放过的实验来源歌曲会自动落盘，二次播放/断网直接读本地文件。
-          const cacheHint = h('div', { class: 'field-hint', text: on ? '正在读取本地缓存…' : '开启后播放过的歌会自动存到本机。' });
-          const fmtBytes = (bytes: number): string => {
-            if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-            if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-            return `${Math.max(0, Math.round(bytes / 1024))} KB`;
+
+        // 缓存三项（占用 / 上限 / 位置）跟在「数据」字段后面，实验功能再往后。
+        tools.append(...this.buildCacheFields());
+
+        // 实验功能：实验来源默认关闭，只有在这里显式开启后，搜索等页面才会出现。
+        const experimental = section('实验功能');
+        for (const info of Object.values(EXPERIMENTAL_SOURCES)) {
+          const on = experimentalSourceEnabled(info.id);
+          const apply = (next: boolean): void => {
+            sw.setValue(next);
+            setExperimentalSourceEnabled(info.id, next);
+            if (!next && this.searchSource === (info.id as OnlineSource)) this.searchSource = 'all';
+            this.renderSearchTabs();
+            toast(next ? `已开启实验来源「${info.label}」，搜索页可见` : `已关闭实验来源「${info.label}」`);
           };
-          const applyStat = (stat: { count: number; bytes: number }): void => {
-            cacheHint.textContent =
-              stat.count > 0
-                ? `已缓存 ${stat.count} 首（${fmtBytes(stat.bytes)}），再次播放会直接读本地文件。`
-                : '还没有缓存。搜索并播放过的歌会自动存到本机。';
-          };
-          const clearBtn = h('button', { class: 'btn', title: '清空本地缓存' }, icon('refresh', 16), h('span', { text: '清空' }));
-          clearBtn.addEventListener('click', () => {
+          // 确认弹窗放在 pillSwitch 的 onChange 内：避免"自带 handler + 额外 click"两条路径各改一次状态。
+          const sw = this.pillSwitch(on, (next) => {
+            if (!next) {
+              apply(false);
+              return;
+            }
+            if (experimentalSourceEnabled(info.id)) return;
             void confirmDialog({
-              title: '清空本地缓存',
-              message: '清空实验来源的本地缓存？',
-              detail: '已经下载到下载目录的实验来源歌曲也会被删除，且无法还原。',
-              confirmText: '清空缓存',
-              tone: 'danger',
-              iconName: 'refresh',
+              title: `启用「${info.label}」`,
+              message: '这是一个来自第三方站点的实验来源，接口可能随时失效、改动或被封禁。',
+              detail: info.confirm,
+              confirmText: '我已了解，开启',
+              tone: 'default',
             }).then((ok) => {
-              if (!ok) return;
-              void clearMvmp3Cache()
-                .then((stat) => {
-                  applyStat(stat);
-                  toast('实验来源缓存已清空');
-                })
-                .catch((error: unknown) => {
-                  toast(`清空失败：${error instanceof Error ? error.message : String(error)}`, 'error');
-                });
+              if (!ok) sw.setValue(false);
+              else apply(true);
             });
           });
-          if (on) {
-            void fetchMvmp3Cache().then(applyStat).catch(() => {
-              cacheHint.textContent = '缓存统计暂时不可用。';
-            });
-          }
-          experimental.append(
-            h('div', { class: 'field' }, h('div', {}, h('div', { class: 'field-label', text: '本地缓存' }), cacheHint), clearBtn),
+          const head = h(
+            'div',
+            { class: 'field' },
+            h(
+              'div',
+              {},
+              h('div', { class: 'field-label', text: `${info.label}（实验来源）` }),
+              h('div', { class: 'field-hint', text: info.summary }),
+            ),
+            sw.root,
           );
+          const risk = h(
+            'div',
+            { class: 'experimental-risk' },
+            h('div', { class: 'experimental-risk-title', text: '风险说明：开启即视为你已知悉，并自行承担相应后果' }),
+            ...info.risks.map((line) => h('div', { class: 'experimental-risk-line', text: '· ' + line })),
+          );
+          experimental.append(head, risk);
+          if (info.id === 'mvmp3') {
+            // 本地缓存：播放过的实验来源歌曲会自动落盘，二次播放/断网直接读本地文件。
+            const cacheHint = h('div', { class: 'field-hint', text: on ? '正在读取本地缓存…' : '开启后播放过的歌会自动存到本机。' });
+            const fmtBytes = (bytes: number): string => {
+              if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+              if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+              return `${Math.max(0, Math.round(bytes / 1024))} KB`;
+            };
+            const applyStat = (stat: { count: number; bytes: number }): void => {
+              cacheHint.textContent =
+                stat.count > 0
+                  ? `已缓存 ${stat.count} 首（${fmtBytes(stat.bytes)}），再次播放会直接读本地文件。`
+                  : '还没有缓存。搜索并播放过的歌会自动存到本机。';
+            };
+            const clearBtn = h('button', { class: 'btn', title: '清空本地缓存' }, icon('refresh', 16), h('span', { text: '清空' }));
+            clearBtn.addEventListener('click', () => {
+              void confirmDialog({
+                title: '清空本地缓存',
+                message: '清空实验来源的本地缓存？',
+                detail: '已经下载到下载目录的实验来源歌曲也会被删除，且无法还原。',
+                confirmText: '清空缓存',
+                tone: 'danger',
+                iconName: 'refresh',
+              }).then((ok) => {
+                if (!ok) return;
+                void clearMvmp3Cache()
+                  .then((stat) => {
+                    applyStat(stat);
+                    toast('实验来源缓存已清空');
+                  })
+                  .catch((error: unknown) => {
+                    toast(`清空失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+                  });
+              });
+            });
+            if (on) {
+              void fetchMvmp3Cache().then(applyStat).catch(() => {
+                cacheHint.textContent = '缓存统计暂时不可用。';
+              });
+            }
+            experimental.append(
+              h('div', { class: 'field' }, h('div', {}, h('div', { class: 'field-label', text: '本地缓存' }), cacheHint), clearBtn),
+            );
+          }
         }
-      }
 
-      // 「数据」和「实验功能」合并成一页「存储」：实验来源的开关/风险说明并进同一页，
-      // 少一个左侧导航项，也避免用户在两处找缓存与导入导出。
-      if (hasExperimentalSources()) {
-        tools.append(h('h3', { class: 'section-title', text: '实验功能' }));
-        for (const child of Array.from(experimental.children)) {
-          if (!child.classList.contains('section-title')) tools.append(child);
+        // 「数据」和「实验功能」合并成一页「存储」：实验来源的开关/风险说明并进同一页，
+        // 少一个左侧导航项，也避免用户在两处找缓存与导入导出。
+        if (hasExperimentalSources()) {
+          tools.append(h('h3', { class: 'section-title', text: '实验功能' }));
+          for (const child of Array.from(experimental.children)) {
+            if (!child.classList.contains('section-title')) tools.append(child);
+          }
         }
-      }
+        return tools;
+      };
 
       // 均衡器：10 段增益（-12..12dB），预设按钮与滑块双向同步。
-      const eqGains = [...settings.playback.eqGains];
-      let eqEnabled = settings.playback.eqEnabled;
-      const eqValueLabels: HTMLDivElement[] = [];
-      const eqSliders: HTMLInputElement[] = [];
-      const eqBands = h('div', { class: 'eq-bands' });
-      const presetSeg = h('div', { class: 'seg eq-presets' });
-      const eqCurve = createEqCurve({
-        height: 150,
-        interactive: true,
-        onChange: (nextGains) => {
-          nextGains.forEach((gain, index) => {
-            eqGains[index] = gain;
-            paintEqGain(index);
-          });
-          presetSeg.querySelectorAll('.seg-btn').forEach((node) => node.classList.remove('is-on'));
-          if (!eqEnabled) {
-            eqEnabled = true;
-            paintEqEnabled();
-          }
-        },
-        onCommit: (nextGains) => {
-          patchSettings({ playback: { eqEnabled: true, eqGains: [...nextGains] } });
-        },
-      });
-      eqCurve.setGains(eqGains);
-      const eqSwitch = this.pillSwitch(eqEnabled, (next) => {
-        eqEnabled = next;
-        paintEqEnabled();
-        patchSettings({ playback: { eqEnabled } });
-      });
-      const paintEqEnabled = (): void => {
-        eqSwitch.setValue(eqEnabled);
-        eqBands.classList.toggle('is-disabled', !eqEnabled);
-        eqCurve.setEnabled(eqEnabled);
-      };
-      const paintEqGain = (index: number): void => {
-        const gain = eqGains[index] ?? 0;
-        eqValueLabels[index].textContent = gain > 0 ? `+${gain}` : String(gain);
-        if (eqSliders[index].value !== String(gain)) eqSliders[index].value = String(gain);
-      };
-      // 拖动 EQ 滑块时先立即应用一次，之后 150 ms 合并写入；关闭面板前把尾随值补发。
-      let eqPatchTimer = 0;
-      let eqPatchPending = false;
-      const commitEqPatch = (): void => {
-        eqPatchPending = false;
-        patchSettings({ playback: { eqEnabled: true, eqGains: [...eqGains] } });
-      };
-      const scheduleEqPatch = (): void => {
-        eqPatchPending = true;
-        if (eqPatchTimer) return;
-        commitEqPatch();
-        eqPatchTimer = window.setTimeout(() => {
+      const buildEq = (): HTMLElement => {
+        const settings = getSettings();
+        const eqGains = [...settings.playback.eqGains];
+        let eqEnabled = settings.playback.eqEnabled;
+        const eqValueLabels: HTMLDivElement[] = [];
+        const eqSliders: HTMLInputElement[] = [];
+        const eqBands = h('div', { class: 'eq-bands' });
+        const presetSeg = h('div', { class: 'seg eq-presets' });
+        const eqCurve = createEqCurve({
+          height: 150,
+          interactive: true,
+          onChange: (nextGains) => {
+            nextGains.forEach((gain, index) => {
+              eqGains[index] = gain;
+              paintEqGain(index);
+            });
+            presetSeg.querySelectorAll('.seg-btn').forEach((node) => node.classList.remove('is-on'));
+            if (!eqEnabled) {
+              eqEnabled = true;
+              paintEqEnabled();
+            }
+          },
+          onCommit: (nextGains) => {
+            patchSettings({ playback: { eqEnabled: true, eqGains: [...nextGains] } });
+          },
+        });
+        this.sheetScope?.add(() => eqCurve.destroy());
+        eqCurve.setGains(eqGains);
+        const eqSwitch = this.pillSwitch(eqEnabled, (next) => {
+          eqEnabled = next;
+          paintEqEnabled();
+          patchSettings({ playback: { eqEnabled } });
+        });
+        const paintEqEnabled = (): void => {
+          eqSwitch.setValue(eqEnabled);
+          eqBands.classList.toggle('is-disabled', !eqEnabled);
+          eqCurve.setEnabled(eqEnabled);
+        };
+        const paintEqGain = (index: number): void => {
+          const gain = eqGains[index] ?? 0;
+          eqValueLabels[index].textContent = gain > 0 ? `+${gain}` : String(gain);
+          if (eqSliders[index].value !== String(gain)) eqSliders[index].value = String(gain);
+        };
+        // 拖动 EQ 滑块时先立即应用一次，之后 150 ms 合并写入；关闭面板前把尾随值补发。
+        let eqPatchTimer = 0;
+        let eqPatchPending = false;
+        const commitEqPatch = (): void => {
+          eqPatchPending = false;
+          patchSettings({ playback: { eqEnabled: true, eqGains: [...eqGains] } });
+        };
+        const scheduleEqPatch = (): void => {
+          eqPatchPending = true;
+          if (eqPatchTimer) return;
+          commitEqPatch();
+          eqPatchTimer = window.setTimeout(() => {
+            eqPatchTimer = 0;
+            if (eqPatchPending) commitEqPatch();
+          }, 150);
+        };
+        this.sheetScope?.add(() => {
+          if (!eqPatchTimer) return;
+          window.clearTimeout(eqPatchTimer);
           eqPatchTimer = 0;
           if (eqPatchPending) commitEqPatch();
-        }, 150);
-      };
-      this.sheetScope?.add(() => {
-        if (!eqPatchTimer) return;
-        window.clearTimeout(eqPatchTimer);
-        eqPatchTimer = 0;
-        if (eqPatchPending) commitEqPatch();
-      });
-      EQ_BAND_FREQS.forEach((freq, index) => {
-        const initialGain = eqGains[index] ?? 0;
-        const valueLabel = h('div', { class: 'eq-band-value', text: initialGain > 0 ? `+${initialGain}` : String(initialGain) });
-        const slider = h('input', {
-          class: 'slider eq-slider',
-          type: 'range',
-          min: String(EQ_GAIN_MIN),
-          max: String(EQ_GAIN_MAX),
-          step: '1',
-          value: String(eqGains[index] ?? 0),
-        }) as HTMLInputElement;
-        slider.addEventListener('input', () => {
-          eqGains[index] = Number(slider.value);
-          paintEqGain(index);
+        });
+        EQ_BAND_FREQS.forEach((freq, index) => {
+          const initialGain = eqGains[index] ?? 0;
+          const valueLabel = h('div', { class: 'eq-band-value', text: initialGain > 0 ? `+${initialGain}` : String(initialGain) });
+          const slider = h('input', {
+            class: 'slider eq-slider',
+            type: 'range',
+            min: String(EQ_GAIN_MIN),
+            max: String(EQ_GAIN_MAX),
+            step: '1',
+            value: String(eqGains[index] ?? 0),
+          }) as HTMLInputElement;
+          slider.addEventListener('input', () => {
+            eqGains[index] = Number(slider.value);
+            paintEqGain(index);
+            eqCurve.setGains(eqGains);
+            presetSeg.querySelectorAll('.seg-btn').forEach((node) => node.classList.remove('is-on'));
+            if (!eqEnabled) {
+              eqEnabled = true;
+              paintEqEnabled();
+            }
+            scheduleEqPatch();
+          });
+          eqValueLabels.push(valueLabel);
+          eqSliders.push(slider);
+          eqBands.append(
+            h(
+              'div',
+              { class: 'eq-band' },
+              valueLabel,
+              slider,
+              h('div', { class: 'eq-band-freq', text: freq >= 1000 ? `${freq / 1000}k` : String(freq) }),
+            ),
+          );
+        });
+        const applyEqPreset = (preset: EqPreset): void => {
+          const gains = EQ_PRESETS[preset];
+          gains.forEach((gain, index) => {
+            eqGains[index] = gain;
+          });
+          eqSliders.forEach((_slider, index) => paintEqGain(index));
           eqCurve.setGains(eqGains);
-          presetSeg.querySelectorAll('.seg-btn').forEach((node) => node.classList.remove('is-on'));
+          presetSeg.querySelectorAll('.seg-btn').forEach((node) => {
+            node.classList.toggle('is-on', node.getAttribute('data-preset') === preset);
+          });
+          eqEnabled = true;
+          paintEqEnabled();
+          patchSettings({ playback: { eqEnabled: true, eqPreset: preset, eqGains: [...eqGains] } });
+        };
+        EQ_PRESET_IDS.forEach((preset) => {
+          const btn = h('button', { class: `seg-btn${settings.playback.eqPreset === preset ? ' is-on' : ''}`, text: EQ_PRESET_LABELS[preset] });
+          btn.setAttribute('data-preset', preset);
+          btn.addEventListener('click', () => applyEqPreset(preset));
+          presetSeg.append(btn);
+        });
+        const eqReset = h('button', { class: 'btn', text: '恢复默认' });
+        eqReset.addEventListener('click', () => {
+          EQ_PRESETS.flat.forEach((gain, index) => {
+            eqGains[index] = gain;
+          });
+          eqSliders.forEach((_slider, index) => paintEqGain(index));
+          eqCurve.setGains(eqGains);
+          presetSeg.querySelectorAll('.seg-btn').forEach((node) => {
+            node.classList.toggle('is-on', node.getAttribute('data-preset') === 'flat');
+          });
           if (!eqEnabled) {
             eqEnabled = true;
             paintEqEnabled();
           }
-          scheduleEqPatch();
+          patchSettings({ playback: { eqEnabled: true, eqPreset: 'flat', eqGains: [...eqGains] } });
         });
-        eqValueLabels.push(valueLabel);
-        eqSliders.push(slider);
-        eqBands.append(
+        paintEqEnabled();
+        const eqSection = section(
+          '均衡器',
           h(
             'div',
-            { class: 'eq-band' },
-            valueLabel,
-            slider,
-            h('div', { class: 'eq-band-freq', text: freq >= 1000 ? `${freq / 1000}k` : String(freq) }),
+            { class: 'field' },
+            h(
+              'div',
+              {},
+              h('div', { class: 'field-label', text: '启用均衡器' }),
+              h('div', { class: 'field-hint', text: '10 段音频增益；关闭时声音直通。手动调节会自动开启。' }),
+            ),
+            eqSwitch.root,
+          ),
+          h('div', { class: 'field is-stacked' }, h('div', { class: 'field-label', text: '预设' }), presetSeg),
+          (() => {
+            const manager = buildEqPresetManager({
+              getGains: () => [...eqGains],
+              onApply: (gains) => {
+                gains.forEach((gain, index) => {
+                  eqGains[index] = gain;
+                });
+                eqSliders.forEach((_slider, index) => paintEqGain(index));
+                eqCurve.setGains(eqGains);
+                presetSeg.querySelectorAll('.seg-btn').forEach((node) => node.classList.remove('is-on'));
+                if (!eqEnabled) {
+                  eqEnabled = true;
+                  paintEqEnabled();
+                }
+                patchSettings({ playback: { eqEnabled: true, eqGains: [...eqGains] } });
+                toast('已应用自定义 EQ 预设');
+              },
+              confirmDelete: (preset) =>
+                confirmDialog({
+                  title: '删除自定义预设',
+                  message: `删除「${preset.name}」？`,
+                  detail: '只删除预设记录，不影响当前正在使用的增益。',
+                  confirmText: '删除',
+                  tone: 'danger',
+                  iconName: 'trash',
+                }),
+            });
+            this.sheetScope?.add(() => manager.dispose());
+            return h(
+              'div',
+              { class: 'field is-stacked' },
+              h('div', { class: 'field-label', text: '自定义预设' }),
+              h('div', { class: 'field-hint', text: '保存当前 10 段增益为预设，下次一键还原。' }),
+              manager.element,
+            );
+          })(),
+          h(
+            'div',
+            { class: 'eq-curve-card' },
+            eqCurve.canvas,
+            h('div', { class: 'eq-curve-hint', text: '拖动曲线上的节点即可调节对应频段，滑块与曲线双向同步。' }),
+          ),
+          eqBands,
+          h(
+            'div',
+            { class: 'field' },
+            h('div', {}, h('div', { class: 'field-hint', text: '低频（左）→ 高频（右），单位 dB。' })),
+            eqReset,
           ),
         );
-      });
-      const applyEqPreset = (preset: EqPreset): void => {
-        const gains = EQ_PRESETS[preset];
-        gains.forEach((gain, index) => {
-          eqGains[index] = gain;
-        });
-        eqSliders.forEach((_slider, index) => paintEqGain(index));
-        eqCurve.setGains(eqGains);
-        presetSeg.querySelectorAll('.seg-btn').forEach((node) => {
-          node.classList.toggle('is-on', node.getAttribute('data-preset') === preset);
-        });
-        eqEnabled = true;
-        paintEqEnabled();
-        patchSettings({ playback: { eqEnabled: true, eqPreset: preset, eqGains: [...eqGains] } });
+        return eqSection;
       };
-      EQ_PRESET_IDS.forEach((preset) => {
-        const btn = h('button', { class: `seg-btn${settings.playback.eqPreset === preset ? ' is-on' : ''}`, text: EQ_PRESET_LABELS[preset] });
-        btn.setAttribute('data-preset', preset);
-        btn.addEventListener('click', () => applyEqPreset(preset));
-        presetSeg.append(btn);
-      });
-      const eqReset = h('button', { class: 'btn', text: '恢复默认' });
-      eqReset.addEventListener('click', () => {
-        EQ_PRESETS.flat.forEach((gain, index) => {
-          eqGains[index] = gain;
-        });
-        eqSliders.forEach((_slider, index) => paintEqGain(index));
-        eqCurve.setGains(eqGains);
-        presetSeg.querySelectorAll('.seg-btn').forEach((node) => {
-          node.classList.toggle('is-on', node.getAttribute('data-preset') === 'flat');
-        });
-        if (!eqEnabled) {
-          eqEnabled = true;
-          paintEqEnabled();
-        }
-        patchSettings({ playback: { eqEnabled: true, eqPreset: 'flat', eqGains: [...eqGains] } });
-      });
-      paintEqEnabled();
-      const eqSection = section(
-        '均衡器',
-        h(
-          'div',
-          { class: 'field' },
-          h(
-            'div',
-            {},
-            h('div', { class: 'field-label', text: '启用均衡器' }),
-            h('div', { class: 'field-hint', text: '10 段音频增益；关闭时声音直通。手动调节会自动开启。' }),
-          ),
-          eqSwitch.root,
-        ),
-        h('div', { class: 'field is-stacked' }, h('div', { class: 'field-label', text: '预设' }), presetSeg),
-        (() => {
-          const manager = buildEqPresetManager({
-            getGains: () => [...eqGains],
-            onApply: (gains) => {
-              gains.forEach((gain, index) => {
-                eqGains[index] = gain;
-              });
-              eqSliders.forEach((_slider, index) => paintEqGain(index));
-              eqCurve.setGains(eqGains);
-              presetSeg.querySelectorAll('.seg-btn').forEach((node) => node.classList.remove('is-on'));
-              if (!eqEnabled) {
-                eqEnabled = true;
-                paintEqEnabled();
-              }
-              patchSettings({ playback: { eqEnabled: true, eqGains: [...eqGains] } });
-              toast('已应用自定义 EQ 预设');
-            },
-            confirmDelete: (preset) =>
-              confirmDialog({
-                title: '删除自定义预设',
-                message: `删除「${preset.name}」？`,
-                detail: '只删除预设记录，不影响当前正在使用的增益。',
-                confirmText: '删除',
-                tone: 'danger',
-                iconName: 'trash',
-              }),
-          });
-          this.sheetScope?.add(() => manager.dispose());
-          return h(
-            'div',
-            { class: 'field is-stacked' },
-            h('div', { class: 'field-label', text: '自定义预设' }),
-            h('div', { class: 'field-hint', text: '保存当前 10 段增益为预设，下次一键还原。' }),
-            manager.element,
-          );
-        })(),
-        h(
-          'div',
-          { class: 'eq-curve-card' },
-          eqCurve.canvas,
-          h('div', { class: 'eq-curve-hint', text: '拖动曲线上的节点即可调节对应频段，滑块与曲线双向同步。' }),
-        ),
-        eqBands,
-        h(
-          'div',
-          { class: 'field' },
-          h('div', {}, h('div', { class: 'field-hint', text: '低频（左）→ 高频（右），单位 dB。' })),
-          eqReset,
-        ),
-      );
 
-      const downloadsSection = this.buildDownloadsSection(section, segField, toggleField);
-      const shortcutsSection = this.buildShortcutsSection(section);
+      const downloadsSection = () => this.buildDownloadsSection(section, segField, toggleField);
+      const shortcutsSection = () => this.buildShortcutsSection(section);
       const updatesSection = this.buildUpdatesSection(section, toggleField, segField);
-      const developer = this.buildDeveloperSection(section);
+      const developer = () => this.buildDeveloperSection(section);
 
       // 父开关 → 子项禁用：通用自启子项、桌面歌词 8 项、渐变 5 项、更新方式。
       const syncConditionalFields = (): void => {
@@ -10020,22 +10511,38 @@ export class App {
         if (updateMode) setControlDisabled(updateMode, !state.updates.autoCheck);
       };
       syncConditionalFields();
-      const unsubscribeConditional = onSettingsChange(syncConditionalFields);
+      const unsubscribeConditional = onSettingsChange((next, { previous }) => {
+        if (previous.general.autoLaunch !== next.general.autoLaunch ||
+            previous.general.desktopLyrics !== next.general.desktopLyrics ||
+            previous.playback.fadeEnabled !== next.playback.fadeEnabled ||
+            previous.playback.fadeVocal !== next.playback.fadeVocal ||
+            previous.osd.enabled !== next.osd.enabled ||
+            previous.updates.autoCheck !== next.updates.autoCheck) syncConditionalFields();
+      });
       this.sheetScope?.add(unsubscribeConditional);
 
       // 两级设置：左侧主选项，右上子选项（分类没有子项时不出子选项条）。
-      type SettingsEntry = { key: string; label: string; node: HTMLElement; sub?: boolean; heading?: boolean };
-      // 动态壁纸设置直接嵌进这里：全软件共用一个设置按钮、一套弹窗，
-      // 壁纸只是左侧的一个分类（在壁零散点齿轮会直接落到这一类）。
-      const wallpaperPanel = new WallpaperSettingsPanel(() => {}, true);
-      void wallpaperPanel.mount();
-      const guidePane = buildGuideSettingsPanel(() => this.sheet?.close());
-      const liveOutputPane = buildLiveLyricsSettingsSection();
-      this.sheetScope?.add(liveOutputPane.dispose);
+      type SettingsEntry = { key: string; label: string; node: HTMLElement | (() => HTMLElement); sub?: boolean; heading?: boolean };
+      this.sheetScope?.add(() => {
+        this.settingsPaneRefreshers = [];
+        this.settingsSheetRoot = null;
+      });
+      const wallpaperPane = (): HTMLElement => {
+        const panel = new WallpaperSettingsPanel(() => {}, true);
+        this.sheetScope?.add(() => panel.dispose());
+        void panel.mount();
+        return panel.root;
+      };
+      const guidePane = () => buildGuideSettingsPanel(() => this.sheet?.close());
+      const liveOutputPane = (): HTMLElement => {
+        const panel = buildLiveLyricsSettingsSection();
+        this.sheetScope?.add(panel.dispose);
+        return panel.element;
+      };
       const entries: SettingsEntry[] = [
         { key: 'general', label: '通用', node: general },
         { key: 'guide', label: '操作说明', node: guidePane },
-        { key: 'wallpaper', label: '动态壁纸', node: wallpaperPanel.root },
+        { key: 'wallpaper', label: '动态壁纸', node: wallpaperPane },
         { key: 'osd', label: '桌面胶囊', node: osd },
         { key: 'appearance', label: '外观', node: appearance },
         { key: 'playback', label: '播放', node: playback },
@@ -10043,16 +10550,16 @@ export class App {
         { key: 'micMix', label: '麦克风混音', node: micMix },
         { key: 'sound', label: '音效', node: sound },
         { key: 'preview', label: '试听', node: preview },
-        { key: 'transition', label: '过渡', node: transitionPage },
+        { key: 'transition', label: '过渡', node: buildTransition },
         { key: 'analysis', label: '分析', node: analysisSection },
         { key: 'models', label: '模型', node: stemsModelsSection },
         { key: 'shortcuts', label: '快捷键', node: shortcutsSection },
-        { key: 'eq', label: '均衡器', node: eqSection },
+        { key: 'eq', label: '均衡器', node: buildEq },
         { key: 'downloads', label: '下载', node: downloadsSection },
-        { key: 'liveOutput', label: 'OBS录制/直播设置', node: liveOutputPane.element },
+        { key: 'liveOutput', label: 'OBS录制/直播设置', node: liveOutputPane },
         { key: 'updates', label: '更新', node: updatesSection },
         { key: 'account', label: '账号', node: accountSection },
-        { key: 'data', label: '存储', node: tools },
+        { key: 'data', label: '存储', node: buildStorage },
         { key: 'developer', label: '开发者', node: developer },
       ];
       const nav = h('div', {
@@ -10070,74 +10577,34 @@ export class App {
       const navBtns = new Map<string, HTMLButtonElement>();
       const subnavs = new Map<string, SettingsSubnav>();
       let refreshResetBtn: () => void = () => {};
-      const moveNavThumb = (btn: HTMLButtonElement, animate: boolean): void => {
-        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-        navThumb.style.transition = animate ? '' : 'none';
-        navThumb.style.left = `${btn.offsetLeft}px`;
-        navThumb.style.width = `${btn.offsetWidth}px`;
-        navThumb.style.height = `${btn.offsetHeight}px`;
-        navThumb.style.transform = `translateY(${btn.offsetTop}px)`;
-        // 导航比可视区高时只滚动这一列，并给上下各留一点呼吸位。
-        const top = btn.offsetTop;
-        const bottom = top + btn.offsetHeight;
-        const inset = 10;
-        let target = nav.scrollTop;
-        if (top - inset < target) target = top - inset;
-        else if (bottom + inset > target + nav.clientHeight) target = bottom + inset - nav.clientHeight;
-        target = Math.max(0, target);
-        if (Math.abs(target - nav.scrollTop) > 1) {
-          nav.scrollTo({ top: target, behavior: animate && !reduceMotion ? 'smooth' : 'auto' });
-        }
-        if (!animate) {
-          window.requestAnimationFrame(() => {
-            navThumb.style.transition = '';
-          });
-        }
-      };
+      // 滑块定位 / 动画 / 键盘 / ARIA / 滚动跟随统一由 switchControl.ts 接管（navThumb 占位供内核认领）。
       const syncNavScroll = (): void => {
+        const top = nav.scrollTop;
         const maxScroll = Math.max(0, nav.scrollHeight - nav.clientHeight);
-        navShell.classList.toggle('is-scrollable-up', nav.scrollTop > 1);
-        navShell.classList.toggle('is-scrollable-down', nav.scrollTop < maxScroll - 1);
+        navShell.classList.toggle('is-scrollable-up', top > 1);
+        navShell.classList.toggle('is-scrollable-down', top < maxScroll - 1);
       };
       nav.addEventListener('scroll', syncNavScroll, { passive: true });
       const navResizeObserver = new ResizeObserver(() => {
-        const active = navBtns.get(this.settingsPaneKey);
-        if (active) moveNavThumb(active, false);
         syncNavScroll();
+        refreshSwitchControls(nav, false);
       });
       navResizeObserver.observe(nav);
-      const activate = (key: string, animate = true): void => {
-        navBtns.forEach((btn, name) => {
-          const on = name === key;
-          btn.classList.toggle('is-on', on);
-          btn.setAttribute('aria-selected', on ? 'true' : 'false');
-          btn.tabIndex = on ? 0 : -1;
-        });
-        this.settingsPaneKey = key;
-        refreshResetBtn();
-        panes.forEach((pane, name) => {
-          pane.hidden = name !== key;
-        });
-        const target = navBtns.get(key);
-        // 这里刚把 19 个 pane 的 hidden 改完，立刻读 offsetTop/offsetHeight 会同步整棵设置树；
-        // 推到下一帧读，点击本身的那一帧就只剩样式失效，不再背一次全量布局。
-        if (target || subnavs.has(key)) {
-          window.requestAnimationFrame(() => {
-            if (this.settingsPaneKey !== key) return;
-            if (target) moveNavThumb(target, animate);
-            subnavs.get(key)?.remeasure();
-          });
-        }
-        if (this.settingsSheetRoot) guideSettingsPaneEntered(key);
-      };
+      // 自定义字体就绪可能改变带标题分组的行高：只重测一次滑块位置，不重建任何节点。
+      void document.fonts?.ready?.then(() => {
+        if (!nav.isConnected) return;
+        refreshSwitchControls(nav, false);
+        syncNavScroll();
+      });
       const initialKey = entries.some((entry) => entry.key === paneKey) ? paneKey : entries[0]?.key ?? 'general';
-      entries.forEach((entry) => {
-        if (entry.heading) {
-          nav.append(h('div', { class: 'settings-nav-heading', text: entry.label }));
-          return;
-        }
+      // Keep the navigation stable. Expensive panes acquire devices, canvases
+      // and subscriptions only on first visit (or when indexing a field search).
+      const ensurePane = (entry: SettingsEntry): HTMLElement => {
+        const pane = panes.get(entry.key)!;
+        if (pane.firstElementChild) return pane.firstElementChild as HTMLElement;
+        const node = typeof entry.node === 'function' ? entry.node() : entry.node;
         const subnav = decorateSettingsSubnav(
-          entry.node,
+          node,
           SETTINGS_SUBNAV[entry.key] ?? [],
           this.settingsSubKeys[entry.key] ?? '',
           (subKey) => {
@@ -10148,17 +10615,54 @@ export class App {
         // 壁纸这页没有 section-title，decorate 会把子选项条插在第一个子面板之后；
         // 它的位置应该是整页最上面，所以挪到第一个子节点。
         if (subnav && entry.key === 'wallpaper') {
-          const bar = entry.node.querySelector('.settings-subtabs');
-          if (bar) entry.node.insertBefore(bar, entry.node.firstElementChild);
+          const bar = node.querySelector('.settings-subtabs');
+          if (bar) node.insertBefore(bar, node.firstElementChild);
         }
         const paneNote = SETTINGS_PANE_NOTES[entry.key];
         if (paneNote) {
-          entry.node.prepend(h('div', { class: 'settings-pane-note', text: paneNote }));
+          node.prepend(h('div', { class: 'settings-pane-note', text: paneNote }));
         }
-        const pane = h('div', { class: 'settings-pane', role: 'tabpanel' }, entry.node);
+        pane.append(node);
+        return node;
+      };
+      let activeKey = initialKey;
+      this.settingsPaneKey = initialKey;
+      const activate = (key: string, animate = true): void => {
+        const entry = entries.find(item => item.key === key);
+        if (!entry) return;
+        ensurePane(entry);
+        if (key !== activeKey) {
+          for (const name of [activeKey, key]) {
+            const on = name === key;
+            const btn = navBtns.get(name)!;
+            btn.classList.toggle('is-on', on);
+            btn.setAttribute('aria-selected', String(on));
+            btn.tabIndex = on ? 0 : -1;
+            panes.get(name)!.hidden = !on;
+          }
+          this.settingsPaneKey = activeKey = key;
+          refreshResetBtn();
+        }
+        // 同步交给共享内核落位：首次（或 animate=false）即时落位，用户切换走弹簧过渡。
+        refreshSwitchControls(nav, animate);
+        window.requestAnimationFrame(() => {
+          if (!body.isConnected || activeKey !== key) return;
+          refreshSwitchControls(nav, false);
+          subnavs.get(key)?.remeasure();
+        });
+        if (this.settingsSheetRoot) guideSettingsPaneEntered(key);
+      };
+      entries.forEach((entry) => {
+        if (entry.heading) {
+          nav.append(h('div', { class: 'settings-nav-heading', text: entry.label }));
+          return;
+        }
+        const paneNote = SETTINGS_PANE_NOTES[entry.key];
+        const pane = h('div', { class: 'settings-pane', role: 'tabpanel' });
         pane.hidden = entry.key !== initialKey;
         panes.set(entry.key, pane);
         content.append(pane);
+        if (!pane.hidden || typeof entry.node !== 'function') ensurePane(entry);
         const btn = h('button', {
           class: `settings-nav-btn${entry.sub ? ' is-sub' : ''}${entry.key === initialKey ? ' is-on' : ''}`,
           type: 'button',
@@ -10183,32 +10687,35 @@ export class App {
         el: HTMLElement | null;
       };
       const searchIndex: SettingsSearchHit[] = [];
-      for (const entry of entries) {
-        if (entry.heading) continue;
-        const specs = SETTINGS_SUBNAV[entry.key] ?? [];
-        searchIndex.push({ key: entry.key, sub: '', label: entry.label, place: entry.label, el: null });
-        for (const spec of specs) {
-          searchIndex.push({
-            key: entry.key,
-            sub: spec.key,
-            label: spec.label,
-            place: `${entry.label} · ${spec.label}`,
-            el: null,
+      const indexForSearch = (): void => {
+        if (searchIndex.length) return;
+        for (const entry of entries) {
+          if (entry.heading) continue;
+          const specs = SETTINGS_SUBNAV[entry.key] ?? [];
+          searchIndex.push({ key: entry.key, sub: '', label: entry.label, place: entry.label, el: null });
+          for (const spec of specs) {
+            searchIndex.push({
+              key: entry.key,
+              sub: spec.key,
+              label: spec.label,
+              place: `${entry.label} · ${spec.label}`,
+              el: null,
+            });
+          }
+          const seenLabels = new Set<string>();
+          ensurePane(entry).querySelectorAll<HTMLElement>('.field-label, .settings-pane-note').forEach((el) => {
+            const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+            if (!label || label.length > 64) return;
+            const sub = el.closest<HTMLElement>('.settings-subpane')?.dataset.subnav ?? '';
+            const dedupe = `${entry.key}\u0000${sub}\u0000${label}`;
+            if (seenLabels.has(dedupe)) return;
+            seenLabels.add(dedupe);
+            const subLabel = specs.find((spec) => spec.key === sub)?.label ?? sub;
+            const place = subLabel ? `${entry.label} · ${subLabel}` : entry.label;
+            searchIndex.push({ key: entry.key, sub, label, place, el });
           });
         }
-        const seenLabels = new Set<string>();
-        entry.node.querySelectorAll<HTMLElement>('.field-label, .settings-pane-note').forEach((el) => {
-          const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-          if (!label || label.length > 64) return;
-          const sub = el.closest<HTMLElement>('.settings-subpane')?.dataset.subnav ?? '';
-          const dedupe = `${entry.key}\u0000${sub}\u0000${label}`;
-          if (seenLabels.has(dedupe)) return;
-          seenLabels.add(dedupe);
-          const subLabel = specs.find((spec) => spec.key === sub)?.label ?? sub;
-          const place = subLabel ? `${entry.label} · ${subLabel}` : entry.label;
-          searchIndex.push({ key: entry.key, sub, label, place, el });
-        });
-      }
+      };
       const searchInput = h('input', {
         class: 'settings-search-input',
         type: 'search',
@@ -10274,6 +10781,7 @@ export class App {
           return;
         }
         const terms = raw.split(/\s+/).filter(Boolean);
+        indexForSearch();
         searchMatches = searchIndex
           .filter((hit) => {
             const hay = `${hit.label} ${hit.place} ${SETTINGS_PANE_NOTES[hit.key] ?? ''}`.toLowerCase();
@@ -10342,20 +10850,7 @@ export class App {
       });
       const settingsSide = h('div', { class: 'settings-side' }, searchWrap, navShell);
 
-      // 主选项方向键：与子选项同一套 roving tabindex 语言。
-      nav.addEventListener('keydown', (event: KeyboardEvent) => {
-        const order = entries.map((entry) => entry.key);
-        const index = order.indexOf(this.settingsPaneKey);
-        let next: string | null = null;
-        if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = order[(index + 1) % order.length];
-        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = order[(index - 1 + order.length) % order.length];
-        else if (event.key === 'Home') next = order[0];
-        else if (event.key === 'End') next = order[order.length - 1];
-        if (!next) return;
-        event.preventDefault();
-        activate(next);
-        navBtns.get(next)?.focus();
-      });
+      // 主选项方向键 / Home / End / 滚动跟随：与子选项共用 switchControl.ts 的同一套实现。
       this.sheetScope?.add(() => {
         subnavs.forEach((subnav) => subnav.dispose());
         subnavs.clear();
@@ -10416,6 +10911,7 @@ export class App {
           iconName: 'refresh',
         }).then((ok) => {
           if (!ok) return;
+          if (spec === pageResetSpecs.appearance) glassFrost.reset();
           patchSettings(spec.patch());
           toast(`已恢复「${spec.label}」页默认设置`);
         });
@@ -10431,6 +10927,7 @@ export class App {
           tone: 'danger',
         }).then((ok) => {
           if (!ok) return;
+          glassFrost.reset();
           resetSettings();
           toast('已恢复全部默认设置');
           // 重开面板由 resetSettings 的 'reset' 广播统一处理（保留当前页签）。
@@ -10438,13 +10935,13 @@ export class App {
       });
       body.append(h('div', { class: 'settings-footer' }, resetPage, resetAll));
       window.requestAnimationFrame(() => {
-        const first = navBtns.get(initialKey);
-        if (first) moveNavThumb(first, false);
+        refreshSwitchControls(nav, false);
         syncNavScroll();
         subnavs.get(initialKey)?.remeasure();
       });
       guideSettingsPaneEntered(initialKey);
     }, restoreRail);
+    this.settingsReplacing = false;
     this.settingsSheetRoot = this.sheet?.root ?? null;
   }
 
@@ -10856,7 +11353,9 @@ export class App {
       toast('已恢复默认快捷键');
     });
 
-    const unsubscribeSettings = onSettingsChange(() => paint());
+    const unsubscribeSettings = onSettingsChange((next, { previous }) => {
+      if (next.shortcuts !== previous.shortcuts) paint();
+    });
     const unsubscribeShortcuts = onShortcutsState(() => paint());
     this.sheetScope?.add(unsubscribeSettings);
     this.sheetScope?.add(unsubscribeShortcuts);
@@ -11129,15 +11628,7 @@ export class App {
     );
 
     render(updateSnapshot());
-    // 同一时间只保留一份订阅：重新打开设置页时替换旧订阅；面板被移除时自清理。
-    this.updatesDispose?.();
-    this.updatesDispose = onUpdateChange((next) => {
-      if (!root.isConnected) {
-        this.updatesDispose?.();
-        return;
-      }
-      render(next);
-    });
+    this.sheetScope?.add(onUpdateChange(render));
     return root;
   }
 
@@ -11176,17 +11667,17 @@ export class App {
     if (this.wallHost.classList.contains('is-hidden')) {
       // 首页的推荐/歌单会随账号变化，登录或退出后重新拉一次。
       if (!this.homeHost.classList.contains('is-hidden')) {
-        void this.showHome({ force: true });
+        void this.showHome({ force: true, inPlace: true });
       }
       return;
     }
 
     if (this.wall.kind === 'liked') {
-      void this.showLiked();
+      void this.showLiked(undefined, true);
     } else if (this.wall.kind === 'recent') {
-      void this.showRecentWall();
+      void this.showRecentWall(true);
     } else if (this.wall.kind === 'playlists') {
-      this.openPlaylistsPage();
+      this.openPlaylistsPage(true);
     }
   }
 
@@ -11811,7 +12302,6 @@ export class App {
     this.pbCover = h('img', { class: 'pb-cover-img', draggable: 'false' });
     this.pbTitle = h('div', { class: 'pb-title', text: '未在播放' });
     this.pbArtist = h('div', { class: 'pb-artist', text: '' });
-    this.pbArtist.addEventListener('click', (event) => event.stopPropagation());
     this.pbSource = h('span', { class: 'pb-source', text: '' });
     this.pbMiniTime = h('span', { class: 'pb-mini-time', text: '0:00 / 0:00' });
     this.pbMiniNext = h('span', { class: 'pb-mini-next is-empty', text: '' });
@@ -11977,13 +12467,30 @@ export class App {
       this.toggleLyricsPage();
     });
 
-    this.volumeInput = h('input', { class: 'slider', type: 'range', min: '0', max: '100', step: '1', value: String(Math.round(getSettings().playback.volume * 100)) });
-    this.volumeInput.style.width = '78px';
+    // 外观与播放条进度轨道同款：细轨 + 主题渐变填充，不再使用浏览器原生白色圆钮。
+    // 真实 input 透明覆盖在轨道上：点击、拖动、方向键、焦点展开播放条等行为全部保留。
+    this.volumeInput = h('input', {
+      class: 'volume-range',
+      type: 'range',
+      min: '0',
+      max: '100',
+      step: '1',
+      value: String(Math.round(getSettings().playback.volume * 100)),
+      'aria-label': '音量',
+    });
     this.volumeInput.addEventListener('input', () => {
       this.applyVolumeValue(Number(this.volumeInput.value));
     });
+    this.volumeFill = h('span', { class: 'volume-fill' });
     this.volumeIcon = h('span', { class: 'volume-icon' }, icon('volume', 16));
-    const volumeWrap = h('div', { class: 'volume-wrap', title: '滚轮调节音量' }, this.volumeIcon, this.volumeInput);
+    this.volumeValue = h('span', { class: 'volume-value', text: `${Math.round(getSettings().playback.volume * 100)}%` });
+    const volumeTrack = h(
+      'div',
+      { class: 'volume-track' },
+      h('span', { class: 'volume-rail' }, this.volumeFill),
+      this.volumeInput,
+    );
+    const volumeWrap = h('div', { class: 'volume-wrap', title: '滚轮调节音量' }, this.volumeIcon, volumeTrack, this.volumeValue);
     // 在音量条区域直接滚滚轮调音量（上下 4%）
     volumeWrap.addEventListener(
       'wheel',
@@ -12613,19 +13120,27 @@ export class App {
     this.upnextKicker = kicker;
     this.upnextCover = h('img', { class: 'upnext-cover', alt: '' });
     this.upnextTitle = h('div', { class: 'upnext-title', text: '' });
-    this.upnextArtist = h('div', { class: 'upnext-artist', text: '' });
+    this.upnextArtist = h('div', { class: 'upnext-artist artist-line', text: '' });
     this.upnextTransition = h('div', { class: 'upnext-transition', 'data-qa': 'upnext-transition', text: '' });
+    // 外层用 div[role=button]：里面的歌手名是独立的行内 <button class="artist-link">，不能嵌套 button。
     this.upnextSummary = h(
-      'button',
-      { class: 'upnext-summary', title: '待播队列（点击展开）' },
+      'div',
+      { class: 'upnext-summary', role: 'button', tabindex: '0', title: '待播队列（点击展开）' },
       kicker,
       this.upnextCover,
       h('div', { class: 'upnext-meta' }, this.upnextTitle, this.upnextArtist, this.upnextTransition),
       icon('chevron', 16),
     );
-    this.upnextSummary.addEventListener('click', () => {
+    const toggleUpNext = (): void => {
       if (this.upnextOpen) this.closeUpNext();
       else this.openUpNext();
+    };
+    this.upnextSummary.addEventListener('click', toggleUpNext);
+    this.upnextSummary.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleUpNext();
     });
 
     const skip = h('button', { class: 'upnext-pill upnext-skip', title: '切换到下一首（当前这首不再播放）', text: '跳过这首' });
@@ -12806,7 +13321,6 @@ export class App {
       this.paintQuickMode(mode);
     });
 
-    this.quickThumb = h('div', { class: 'quick-thumb' });
     // 底部五个选项只在快捷设置这个小窗口内切换内容，不再从侧边打开整页
     const tab = (
       key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download',
@@ -12823,7 +13337,6 @@ export class App {
     const tabs = h(
       'div',
       { class: 'quick-tabs' },
-      this.quickThumb,
       tab('cover', '页面'),
       tab('lyrics', '歌词'),
       tab('visualizer', '可视化'),
@@ -12834,12 +13347,7 @@ export class App {
       tab('transition', '过渡'),
       tab('download', '下载'),
     );
-    // 面板宽度过渡/窗口缩放时，分页栏每帧都会变宽变窄；跟着重排滑块，
-    // 否则选中项的白色胶囊会错位或跟着旧宽度被拉变形。
-    if (typeof ResizeObserver !== 'undefined') {
-      this.quickTabsObserver = new ResizeObserver(() => this.paintQuickTabThumb(false));
-      this.quickTabsObserver.observe(tabs);
-    }
+    // 分页栏的白色胶囊（.quick-thumb）与宽度跟随由 switchControl.ts 统一注入、观察、补位。
 
     this.quickBodyInner = h('div', { class: 'quick-body-inner' });
     this.quickBody = h('div', { class: 'quick-body', 'data-guide': 'quick-body' }, this.quickBodyInner);
@@ -13027,7 +13535,7 @@ export class App {
     // 没有歌曲时不能把空 src 的 <img> 留在界面上，否则会露出浏览器的破图图标。
     cover.hidden = true;
     const title = h('div', { class: 'quick-track-title', text: '未在播放' }) as HTMLDivElement;
-    const artist = h('div', { class: 'quick-track-artist', text: '' }) as HTMLDivElement;
+    const artist = h('div', { class: 'quick-track-artist artist-line', text: '' }) as HTMLDivElement;
     const note = h('div', { class: 'quick-track-note', text: '' }) as HTMLDivElement;
     const like = h('button', { class: 'quick-like', title: '收藏', 'aria-label': '收藏' }, icon('heart', 16)) as HTMLButtonElement;
     like.addEventListener('pointerdown', (event) => {
@@ -13063,9 +13571,11 @@ export class App {
   private paintQuickNow(force = false): void {
     const track = playerState().track;
     const key = track ? `${track.source}:${track.id}` : '';
-    if (this.quickNowTitle) this.quickNowTitle.textContent = track?.title ?? '未在播放';
-    if (this.quickNowArtist) this.quickNowArtist.textContent = track?.artist ?? '';
-    if (this.quickNowNote) this.quickNowNote.textContent = this.qualityNoteOf();
+    const title = track?.title ?? '未在播放';
+    const note = this.qualityNoteOf();
+    if (this.quickNowTitle && this.quickNowTitle.textContent !== title) this.quickNowTitle.textContent = title;
+    if (this.quickNowArtist) paintArtistLine(this.quickNowArtist, track, { placeholder: '' });
+    if (this.quickNowNote && this.quickNowNote.textContent !== note) this.quickNowNote.textContent = note;
     const cover = this.quickNowCover;
     if (cover && (force || cover.dataset.trackKey !== key)) {
       cover.dataset.trackKey = key;
@@ -13117,8 +13627,7 @@ export class App {
     if (!this.quickBody) return;
     // 快捷面板每次整块重建，旧节点上的回读闭包一并丢弃，避免数组随切页无限增长。
     this.quickSwitchRefreshers = [];
-    this.quickFontDispose?.();
-    this.quickFontDispose = null;
+    this.quickScope.dispose();
     const current = playerState().track;
     this.quickRenderKey = `${this.quickTab}:${current ? `${current.source}:${current.id}` : ''}`;
     // 「下载」页需要把快捷面板加宽（见 download-queue-embed.css）。
@@ -13146,8 +13655,7 @@ export class App {
     if (this.quickTab === 'cover') {
       // 封面与歌名已经常驻在面板顶部（.quick-now），这里只放「页面背景」设置。
       this.paintQuickNow();
-      const bgThumb = h('div', { class: 'quick-seg-thumb' });
-      const bgBtns: HTMLButtonElement[] = [];
+      let bgSeg!: SegmentedControl<number>;
       const bgHint = h('div', { class: 'quick-cell-hint', text: '' });
       const paintBg = (): void => {
         // 四段：关闭 / 随歌曲封面 / 自定义图片 / 动态壁纸。
@@ -13155,11 +13663,7 @@ export class App {
         // 两者互斥——壁纸层一旦铺上，页面底图必须让位，否则会把壁纸盖住。
         const motion = pageWallpaperSwitch('normal');
         const index = motion ? 3 : this.appBgMode === 'image' ? 2 : this.appBgMode === 'cover' ? 1 : 0;
-        const button = bgBtns[index];
-        if (!button) return;
-        bgThumb.style.width = `${button.offsetWidth}px`;
-        bgThumb.style.transform = `translateX(${button.offsetLeft}px)`;
-        bgBtns.forEach((item, i) => item.classList.toggle('is-on', i === index));
+        bgSeg.setValue(index, { silent: true, animate: true });
         bgHint.textContent = motion
           ? '动态壁纸铺满常规页面；与「随歌曲封面 / 自定义图片」互斥。'
           : this.appBgMode === 'image'
@@ -13180,69 +13684,66 @@ export class App {
         const current = await fetchOptions().catch(() => null);
         if (current?.options.inAppEnabled) await patchOptions({ inAppEnabled: false }).catch(() => null);
       };
-      const bgBtn = (label: string, on: boolean): HTMLButtonElement => {
-        const button = h('button', { class: 'quick-seg-btn', type: 'button', text: label });
-        button.addEventListener('click', () => {
-          void (async () => {
-            await dropMotion();
-            this.setAppBg(on);
-            paintBg();
-          })();
-        });
-        bgBtns.push(button);
-        return button;
-      };
-      const bgCustomBtn = h('button', { class: 'quick-seg-btn', type: 'button', text: '自定义' });
-      bgCustomBtn.addEventListener('click', () => {
+      /**
+       * 一次点击后的完整流程（统一由 createSegmented 的 onPick 派发）：
+       * 0 关闭 / 1 随歌曲封面 / 2 自定义图片（含选图）/ 3 动态壁纸。
+       */
+      const pickBg = (index: number): void => {
         void (async () => {
-          await dropMotion();
-          // 没图或已经在用自定义图：打开文件选择器（选完自动切到自定义图片并重新上色）；
-          // 已有图但当前没在用：直接切过去，不再弹选择器。
-          if (!this.appBgImage || this.appBgMode === 'image') {
-            await this.pickBackgroundImage();
+          if (index === 2) {
+            await dropMotion();
+            // 没图或已经在用自定义图：打开文件选择器（选完自动切到自定义图片并重新上色）；
+            // 已有图但当前没在用：直接切过去，不再弹选择器。
+            if (!this.appBgImage || this.appBgMode === 'image') {
+              await this.pickBackgroundImage();
+              paintBg();
+              return;
+            }
+            this.setBackgroundMode('image');
             paintBg();
             return;
           }
-          this.setBackgroundMode('image');
+          if (index === 3) {
+            // 壁纸接管页面背景：关掉封面/自定义底图，打开常规页面的壁纸开关。
+            this.setAppBg(false);
+            const current = await fetchOptions().catch(() => null);
+            // 如果软件还没启用动态壁纸（总开关关着 / 软件内背景层关着），这一下顺手打开：
+            // 用户点「动态壁纸」的意思是「我现在就要看壁纸」，不该再让他去壁零散里找开关。
+            const patch: Record<string, boolean> = {};
+            if (current && !current.options.enabled) patch.enabled = true;
+            if (current && !current.options.inAppEnabled) patch.inAppEnabled = true;
+            if (!pageWallpaperSwitch('normal')) patch.pageNormal = true;
+            // 歌词页（沉浸播放页）也铺：重合/纯字这些画布是透明的，壁纸就从纸缝里透出来；
+            // 不打开的话切到歌词页会退回纯色背景，看起来像「选了没生效」。
+            if (!pageImmersiveEnabled()) patch.pageImmersive = true;
+            if (Object.keys(patch).length) await patchOptions(patch).catch(() => null);
+            paintBg();
+            return;
+          }
+          await dropMotion();
+          this.setAppBg(index === 1);
           paintBg();
         })();
+      };
+      // 选中态等异步流程落定后由 paintBg 按实际状态写回（selectOnClick:false），不提前跳动。
+      bgSeg = createSegmented<number>({
+        className: 'quick-seg-slider quick-bg-seg',
+        ariaLabel: '页面背景',
+        selectOnClick: false,
+        items: [
+          { value: 0, label: '关闭' },
+          { value: 1, label: '随歌曲封面' },
+          { value: 2, label: '自定义' },
+          { value: 3, label: '动态壁纸' },
+        ],
+        onPick: pickBg,
       });
-      const bgMotionBtn = h('button', { class: 'quick-seg-btn', type: 'button', text: '动态壁纸' });
-      bgMotionBtn.addEventListener('click', () => {
-        // 壁纸接管页面背景：关掉封面/自定义底图，打开常规页面的壁纸开关。
-        this.setAppBg(false);
-        void (async () => {
-          // 如果软件还没启用动态壁纸（总开关关着 / 软件内背景层关着），这一下顺手打开：
-          // 用户点「动态壁纸」的意思是「我现在就要看壁纸」，不该再让他去壁零散里找开关。
-          const current = await fetchOptions().catch(() => null);
-          const patch: Record<string, boolean> = {};
-          if (current && !current.options.enabled) patch.enabled = true;
-          if (current && !current.options.inAppEnabled) patch.inAppEnabled = true;
-          if (!pageWallpaperSwitch('normal')) patch.pageNormal = true;
-          // 歌词页（沉浸播放页）也铺：重合/纯字这些画布是透明的，壁纸就从纸缝里透出来；
-          // 不打开的话切到歌词页会退回纯色背景，看起来像「选了没生效」。
-          if (!pageImmersiveEnabled()) patch.pageImmersive = true;
-          if (Object.keys(patch).length) await patchOptions(patch).catch(() => null);
-          paintBg();
-        })();
-      });
-      const bgSeg = h(
-        'div',
-        { class: 'quick-seg-slider quick-bg-seg' },
-        bgThumb,
-        bgBtn('关闭', false),
-        bgBtn('随歌曲封面', true),
-        bgCustomBtn,
-        bgMotionBtn,
-      );
-      bgBtns.push(bgCustomBtn);
-      bgBtns.push(bgMotionBtn);
       body.append(
         h(
           'div',
           { class: 'quick-cell is-wide' },
           h('div', { class: 'quick-cell-title', text: '页面背景' }),
-          bgSeg,
+          bgSeg.root,
           bgHint,
         ),
       );
@@ -13264,20 +13765,10 @@ export class App {
         { id: 'cover', label: '封面在左' },
         { id: 'motion', label: '动态壁纸' },
       ];
-      const bgCoverThumb = h('div', { class: 'quick-seg-thumb' });
-      const bgCoverBtns: HTMLButtonElement[] = bgCoverOptions.map((option) => {
-        const btn = h('button', {
-          class: 'quick-seg-btn',
-          type: 'button',
-          text: option.label,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          void (async () => {
-            if (option.id === 'motion') {
+      let bgCoverControl!: SegmentedControl<BgLyricsCoverStyle | 'motion'>;
+      const pickBgCover = (picked: BgLyricsCoverStyle | 'motion'): void => {
+        void (async () => {
+            if (picked === 'motion') {
               // 动态壁纸接管歌词页背景：打开沉浸页开关，壁纸层会立刻搬进歌词页。
               // 顺带把总开关/软件内背景层补上，否则开关打开了也没有东西可铺。
               const current = await fetchOptions().catch(() => null);
@@ -13304,12 +13795,16 @@ export class App {
                   await patchOptions({ enabled: false, inAppEnabled: false }).catch(() => null);
                 }
               }
-              setBgLyricsCoverStyle(option.id);
+              setBgLyricsCoverStyle(picked);
             }
             paintBgCover();
-          })();
-        });
-        return btn;
+        })();
+      };
+      bgCoverControl = createSegmented<BgLyricsCoverStyle | 'motion'>({
+        guardPointer: true,
+        selectOnClick: false,
+        items: bgCoverOptions.map((option) => ({ value: option.id, label: option.label })),
+        onPick: pickBgCover,
       });
       // 封面模糊/封面之后只对「默认效果 + 封面在左」生效：其余情况下收起来，免得多出两格调了没反应的按钮。
       let refreshCoverCells: () => void = () => undefined;
@@ -13323,17 +13818,13 @@ export class App {
         const index = motion
           ? bgCoverOptions.length - 1
           : Math.max(0, bgCoverOptions.findIndex((item) => item.id === bgLyricsCoverStyle()));
-        bgCoverBtns.forEach((btn, i) => {
+        bgCoverControl.buttons.forEach(({ button: btn }, i) => {
           const locked = coverLocked && bgCoverOptions[i]?.id === 'cover';
-          btn.classList.toggle('is-on', i === index && !locked);
           btn.classList.toggle('is-disabled', locked);
           btn.disabled = locked;
           btn.title = locked ? '播放效果开启时「封面在左」不生效，先把播放效果切回「默认」' : '';
         });
-        const active = bgCoverBtns[lockedIndex(index)] ?? bgCoverBtns[index];
-        if (!active) return;
-        bgCoverThumb.style.width = `${active.offsetWidth}px`;
-        bgCoverThumb.style.transform = `translateX(${active.offsetLeft}px)`;
+        bgCoverControl.setValue(bgCoverControl.buttons[lockedIndex(index)]?.value ?? bgCoverOptions[index]!.id, { silent: true, animate: true });
         if (bgCoverHint) {
           bgCoverHint.textContent = coverLocked
             ? '播放效果开启时歌词由画布绘制，「封面在左」不生效；切回「默认」后这个选择会恢复。'
@@ -13346,7 +13837,6 @@ export class App {
       /** 锁定态下滑块停在实际生效的段位上（点了也不该跳到被禁用的那一段）。 */
       const lockedIndex = (index: number): number =>
         lumiereEffectOn() && bgCoverOptions[index]?.id === 'cover' ? 0 : index;
-      const bgCoverControl = h('div', { class: 'quick-seg-slider' }, bgCoverThumb, ...bgCoverBtns);
       const bgCoverHint = h('div', { class: 'quick-cell-hint', text: '' });
       paintBgCover();
       window.requestAnimationFrame(() => paintBgCover());
@@ -13356,31 +13846,18 @@ export class App {
         current: () => T,
         pick: (id: T) => void,
       ): HTMLElement => {
-        const thumb = h('div', { class: 'quick-seg-thumb' });
-        const btns: HTMLButtonElement[] = options.map((option) => {
-          const btn = h('button', { class: 'quick-seg-btn', type: 'button', text: option.label }) as HTMLButtonElement;
-          btn.addEventListener('pointerdown', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          });
-          btn.addEventListener('click', () => {
-            pick(option.id);
-            paint();
-          });
-          return btn;
+        // 统一分段：点击后先按回读值对齐（与旧行为一致），动画/滑块/键盘/ARIA 由共享内核负责。
+        const control = createSegmented<T>({
+          guardPointer: true,
+          value: current(),
+          items: options.map((option) => ({ value: option.id, label: option.label })),
+          onChange: (id) => {
+            pick(id);
+            control.setValue(current(), { silent: true, animate: true });
+          },
         });
-        const paint = (): void => {
-          const index = Math.max(0, options.findIndex((item) => item.id === current()));
-          btns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-          const active = btns[index];
-          if (!active) return;
-          thumb.style.width = `${active.offsetWidth}px`;
-          thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-        };
-        const root = h('div', { class: 'quick-seg-slider' }, thumb, ...btns);
-        paint();
-        window.requestAnimationFrame(paint);
-        return root;
+        window.requestAnimationFrame(() => control.refresh(false));
+        return control.root;
       };
       const bgBlurControl = makeChoiceSeg<BgLyricsBlurLevel>(
         [
@@ -13412,7 +13889,7 @@ export class App {
         bgLyricsWallDim,
         setBgLyricsWallDim,
       );
-      const quickScreenPicker = createScreenPicker();
+      const quickScreenPicker = createScreenPicker(this.quickScope);
       const backgroundLyricsSwitch = this.pillSwitch(
         getSettings().general.backgroundLyrics,
         (next) => {
@@ -13426,7 +13903,7 @@ export class App {
       const bgStyleCell = cell(
         '背景歌词样式',
         true,
-        bgCoverControl,
+        bgCoverControl.root,
         bgCoverHint,
       );
       const bgWallDimCell = cell(
@@ -13515,7 +13992,7 @@ export class App {
     if (this.quickTab === 'visualizer') {
       // 可视化独立成页：导演台（实时预览 + 场景 + 色彩情绪 + 声场调校）。
       // 具体 DOM 由声景模块负责；app.ts 只交出本次重建的 body 容器。
-      mountVisualizerPanel(body);
+      this.quickScope.add(mountVisualizerPanel(body));
       return;
     }
     if (this.quickTab === 'lyrics') {
@@ -13574,39 +14051,59 @@ export class App {
         offsetStepper.setValue(0);
         updateCurrentLyricLine();
       });
+      let alignExtraRows: HTMLElement | null = null;
+      const autoAlignSwitch = this.pillSwitch(lyricAlignEnabled(), (next) => {
+        setLyricAlignEnabled(next);
+        applyLyricAlignToggle(playerState().track, next);
+        alignExtraRows?.classList.toggle('is-hidden', !next);
+      });
+      autoAlignSwitch.root.classList.add('quick-switch');
+      // 模型使用方式：无逐字时兜底 / 仅用模型。只在自动逐词开关打开时显示。
+      const alignModeItems: Array<{ id: ReturnType<typeof lyricAlignMode>; label: string; title: string }> = [
+        {
+          id: 'fallback',
+          label: '无逐字时兜底',
+          title: '平台自带或跨平台匹配找到逐字歌词时优先使用它们，没有逐字歌词时才用本机模型拆词',
+        },
+        {
+          id: 'only',
+          label: '仅用模型',
+          title: '忽略平台自带的逐字歌词与跨平台逐字匹配，始终由本机模型拆词',
+        },
+      ];
+      let alignModeControl!: SegmentedControl<ReturnType<typeof lyricAlignMode>>;
+      alignModeControl = createSegmented({
+        guardPointer: true,
+        value: lyricAlignMode(),
+        items: alignModeItems.map((mode) => ({ value: mode.id, label: mode.label, title: mode.title })),
+        onChange: (mode) => {
+          applyLyricAlignMode(playerState().track, mode);
+          alignModeControl.setValue(lyricAlignMode(), { silent: true, animate: true });
+        },
+      });
+      // 置信度过滤：开启时只采用达到可信阈值的行；关闭时不设阈值，对齐到的所有行都写入（宿主 ignoreTrust）。
+      const trustSwitch = this.pillSwitch(lyricAlignTrustEnabled(), (next) => {
+        setLyricAlignTrustEnabled(next);
+        refreshLyricAlign(playerState().track, true);
+      });
+      trustSwitch.root.classList.add('quick-switch');
       const bgModes: Array<{ id: 'solid' | 'cover' | 'gradient'; label: string }> = [
         { id: 'solid', label: '纯色' },
         { id: 'cover', label: '封面色' },
         { id: 'gradient', label: '自动渐变' },
       ];
-      const bgThumb = h('div', { class: 'quick-seg-thumb' });
-      const bgBtns: HTMLButtonElement[] = bgModes.map((mode) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${mode.id === lyricsBackgroundMode() ? ' is-on' : ''}`,
-          type: 'button',
-          text: mode.label,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricsBackgroundMode(mode.id);
-          paintBgMode();
+      let bgControl!: SegmentedControl<ReturnType<typeof lyricsBackgroundMode>>;
+      bgControl = createSegmented({
+        guardPointer: true,
+        value: lyricsBackgroundMode(),
+        items: bgModes.map((mode) => ({ value: mode.id, label: mode.label })),
+        onChange: (mode) => {
+          setLyricsBackgroundMode(mode);
+          // 与旧行为一致：写回后按实际生效值对齐段位，再按模式显隐颜色区。
+          bgControl.setValue(lyricsBackgroundMode(), { silent: true, animate: true });
           paintSolidVisibility();
-        });
-        return btn;
+        },
       });
-      const paintBgMode = (): void => {
-        const current = lyricsBackgroundMode();
-        const index = Math.max(0, bgModes.findIndex((item) => item.id === current));
-        bgBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = bgBtns[index];
-        if (!active) return;
-        bgThumb.style.width = `${active.offsetWidth}px`;
-        bgThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      const bgControl = h('div', { class: 'quick-seg-slider' }, bgThumb, ...bgBtns);
       // 「纯色」档下的自定义颜色：预设色块 + 取色器；其他档位置灰隐藏。
       const solidPresets = [
         { label: '暖金', color: '#c9a068' },
@@ -13653,8 +14150,7 @@ export class App {
       });
       solidSwatches.append(solidCustomLabel);
       paintSolid();
-      paintBgMode();
-      window.requestAnimationFrame(() => paintBgMode());
+      window.requestAnimationFrame(() => bgControl.refresh(false));
       // 歌词动效：和「歌词颜色」同一套白色滑块分段样式
       const growModes: Array<{ id: 'off' | 'soft' | 'bounce' | 'wild'; label: string }> = [
         { id: 'off', label: '关闭' },
@@ -13662,35 +14158,17 @@ export class App {
         { id: 'bounce', label: '弹跳' },
         { id: 'wild', label: '强烈' },
       ];
-      const growThumb = h('div', { class: 'quick-seg-thumb' });
-      const growBtns: HTMLButtonElement[] = growModes.map((mode) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${mode.id === lyricGrowMode() ? ' is-on' : ''}`,
-          type: 'button',
-          text: mode.label,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricGrowMode(mode.id);
-          paintGrowMode();
-        });
-        return btn;
+      let growControl!: SegmentedControl<ReturnType<typeof lyricGrowMode>>;
+      growControl = createSegmented({
+        guardPointer: true,
+        value: lyricGrowMode(),
+        items: growModes.map((mode) => ({ value: mode.id, label: mode.label })),
+        onChange: (mode) => {
+          setLyricGrowMode(mode);
+          growControl.setValue(lyricGrowMode(), { silent: true, animate: true });
+        },
       });
-      const paintGrowMode = (): void => {
-        const current = lyricGrowMode();
-        const index = Math.max(0, growModes.findIndex((item) => item.id === current));
-        growBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = growBtns[index];
-        if (!active) return;
-        growThumb.style.width = `${active.offsetWidth}px`;
-        growThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      const growControl = h('div', { class: 'quick-seg-slider' }, growThumb, ...growBtns);
-      paintGrowMode();
-      window.requestAnimationFrame(() => paintGrowMode());
+      window.requestAnimationFrame(() => growControl.refresh(false));
       const cell = (title: string, wide: boolean, ...children: HTMLElement[]): HTMLElement =>
         h(
           'div',
@@ -13715,40 +14193,58 @@ export class App {
       /** 分组标题：把歌词页签里的设置分块，避免一屏堆太多参数。 */
       const section = (title: string): HTMLElement =>
         h('div', { class: 'quick-section' }, h('span', { class: 'quick-section-title', text: title }));
+      // 自动逐词卡片：总开关、模型使用方式、置信度过滤共用一套两列网格（标签在左、控件在右，
+      // 开关右缘与分段控件右缘对齐），开关关闭时只隐藏附属两行。
+      alignExtraRows = h(
+        'div',
+        { class: 'quick-align-rows' },
+        h(
+          'div',
+          { class: 'quick-align-row' },
+          h('span', { class: 'quick-align-label', text: '模型使用方式' }),
+          alignModeControl.root,
+        ),
+        h(
+          'div',
+          { class: 'quick-align-row' },
+          h('span', { class: 'quick-align-label', text: '置信度过滤' }),
+          trustSwitch.root,
+        ),
+      );
+      alignExtraRows.classList.toggle('is-hidden', !lyricAlignEnabled());
+      window.requestAnimationFrame(() => alignModeControl.refresh(false));
+      const autoAlignCell = h(
+        'div',
+        { class: 'quick-cell is-wide quick-align-card' },
+        h(
+          'div',
+          { class: 'quick-align-grid' },
+          h('span', { class: 'quick-align-label quick-align-title', text: '自动逐词歌词' }),
+          autoAlignSwitch.root,
+          alignExtraRows,
+          h('div', {
+            class: 'quick-hint quick-align-hint',
+            text: '开启后由本机离线模型为歌词补上逐词时间。「模型使用方式」：无逐字时兜底（平台/跨平台有逐字歌词就用它，没有才用模型）/ 仅用模型（忽略平台逐字，始终由模型拆词）；「置信度过滤」：开启时只写入达到可信阈值的行，其余行保留原有逐词显示，关闭则不设阈值、对齐到的所有行都写入（可能不准，建议仅测试用）。关闭总开关恢复原来的逐字歌词；自定义歌词不受影响（编辑器里用「模型逐词 / 强制逐词」）。',
+          }),
+        ),
+      );
       // 歌词样式：经典 / 上浮 / 波浪 / 摇曳 / 打字机 / 旋入（只对「关闭」档的 DOM 歌词生效，画布效果下没有意义）。
       // 这些样式只改「播放动画」（字的进出场与律动），颜色仍归上面的「歌词颜色」管；新增样式的制作模板见 lyricStyle.ts 顶部注释。
-      const styleThumb = h('div', { class: 'quick-seg-thumb' });
-      const styleBtns: HTMLButtonElement[] = LYRIC_STYLES.map((item) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${item.id === lyricStyle() ? ' is-on' : ''}`,
-          type: 'button',
-          text: item.label,
-          title: item.hint,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricStyle(item.id);
-          paintLyricStyle();
-        });
-        return btn;
+      let styleControl!: SegmentedControl<ReturnType<typeof lyricStyle>>;
+      styleControl = createSegmented({
+        guardPointer: true,
+        value: lyricStyle(),
+        items: LYRIC_STYLES.map((item) => ({ value: item.id, label: item.label, title: item.hint })),
+        onChange: (id) => {
+          setLyricStyle(id);
+          styleControl.setValue(lyricStyle(), { silent: true, animate: true });
+        },
+        className: 'quick-seg-slider quick-lyric-style-seg',
       });
-      const paintLyricStyle = (): void => {
-        const index = Math.max(0, LYRIC_STYLES.findIndex((item) => item.id === lyricStyle()));
-        styleBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = styleBtns[index];
-        if (!active) return;
-        styleThumb.style.width = `${active.offsetWidth}px`;
-        styleThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      const styleControl = h('div', { class: 'quick-seg-slider quick-lyric-style-seg' }, styleThumb, ...styleBtns);
-      paintLyricStyle();
-      window.requestAnimationFrame(() => paintLyricStyle());
+      window.requestAnimationFrame(() => styleControl.refresh(false));
       // 动效（逐字生长）+ 歌词样式：只对「关闭」档的 DOM 歌词生效，画布效果（纯字/房间）下没有意义，因此仅关闭档显示。
-      const growCell = cell('动效', true, growControl);
-      const styleCell = cell('歌词样式', true, styleControl);
+      const growCell = cell('动效', true, growControl.root);
+      const styleCell = cell('歌词样式', true, styleControl.root);
       // 歌词字体：自绘选择面板 —— 字体名按自身字面渲染，悬停实时预览到面板与歌词页，点击才落盘。
       const FONT_FALLBACK = '"Zilux2 Sans SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
       const fontFaceCss = (family: string): string => lyricFontStackOf(family, FONT_FALLBACK);
@@ -13944,10 +14440,10 @@ export class App {
       fontMainButton.addEventListener('click', () => openFontPicker('', fontMainButton));
       for (const item of fontLangButtons) item.button.addEventListener('click', () => openFontPicker(item.id, item.button));
       const fontDispose = onLyricFont(() => paintFontField());
-      this.quickFontDispose = () => {
+      this.quickScope.add(() => {
         fontDispose();
         closeFontPicker();
-      };
+      });
       const fontControl = h(
         'div',
         { class: 'qf-field' },
@@ -14095,20 +14591,15 @@ export class App {
         this.animateQuickBodyHeight(before, inner.offsetHeight);
       };
       // 播放效果（纯字）：folia 绘光的文字特效，和上面两个控件同一套白色滑块样式
-      const effectThumb = h('div', { class: 'quick-seg-thumb' });
-      const effectBtns: HTMLButtonElement[] = LUMIERE_MODES.map((mode) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${mode.id === lyricsLumiereMode() ? ' is-on' : ''}`,
-          type: 'button',
-          text: mode.label,
-          title: mode.hint,
-        }) as HTMLButtonElement;
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          setLyricsLumiereMode(mode.id);
+      let effectControl!: SegmentedControl<ReturnType<typeof lyricsLumiereMode>>;
+      effectControl = createSegmented({
+        guardPointer: true,
+        value: lyricsLumiereMode(),
+        items: LUMIERE_MODES.map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint })),
+        className: 'quick-seg-slider quick-effect-seg',
+        rootAttrs: { 'data-guide': 'quick-effect-modes' },
+        onChange: (mode) => {
+          setLyricsLumiereMode(mode);
           this.syncPlayerbarAutoHide();
           paintEffectMode();
           syncGrowCell();
@@ -14117,37 +14608,26 @@ export class App {
           refreshColorCells();
           // 字体那一栏跟着当前效果走：切了效果就立刻换成它自己那份字体重画。
           paintFontField();
-        });
-        return btn;
+        },
       });
-      const sakuraThumbs: Array<() => void> = [];
+      const sakuraControls: Array<{ control: SegmentedControl<number> }> = [];
       const sakuraCells = (Object.keys(sakuraOptions) as SakuraOption[]).map(key => {
         const [title, ...choices] = sakuraOptions[key];
-        const buttons = choices.map((text, index) => {
-          const button = h('button', { class: 'quick-seg-btn', type: 'button', text });
-          button.addEventListener('pointerdown', event => event.stopPropagation());
-          button.addEventListener('click', () => {
+        // 和「播放效果」那一排一样带滑动块：由统一内核负责弹簧跟随、读数与 aria-pressed。
+        const control = createSegmented<number>({
+          guardPointer: true,
+          value: sakuraOption(key),
+          items: choices.map((text, index) => ({ value: index, label: text })),
+          className: 'quick-seg-slider quick-sakura',
+          ariaKind: 'pressed',
+          selectOnClick: false,
+          onPick: (index) => {
             setSakuraOption(key, index);
-            paint();
-          });
-          return button;
+            control.setValue(sakuraOption(key), { silent: true, animate: true });
+          },
         });
-        // 和「播放效果」那一排一样带滑动块：以前只有底色翻转，点下去是硬跳，没有过渡。
-        const thumb = h('div', { class: 'quick-seg-thumb' });
-        const paint = (): void => {
-          buttons.forEach((button, i) => {
-            const selected = sakuraOption(key) === i;
-            button.classList.toggle('is-on', selected);
-            button.setAttribute('aria-pressed', String(selected));
-          });
-          const active = buttons[sakuraOption(key)] ?? buttons[0];
-          if (!active) return;
-          thumb.style.width = `${active.offsetWidth}px`;
-          thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-        };
-        paint();
-        sakuraThumbs.push(() => paint());
-        const row = cell(title, true, h('div', { class: 'quick-seg-slider quick-sakura' }, thumb, ...buttons));
+        sakuraControls.push({ control });
+        const row = cell(title, true, control.root);
         if (key === 'view') row.append(h('span', {
           class: 'quick-cell-hint', text: '拖动旋转，中键拖动平移，滚轮缩放，双击复位。',
         }));
@@ -14157,24 +14637,12 @@ export class App {
         const current = lyricsLumiereMode();
         sakuraCells.forEach(el => el.classList.toggle('is-hidden', current !== 'sakura'));
         // 面板刚显示时行宽才是最终值，滑动块要等这一帧之后再量一次。
-        if (current === 'sakura') window.requestAnimationFrame(() => sakuraThumbs.forEach(paint => paint()));
-        const index = Math.max(0, LUMIERE_MODES.findIndex((item) => item.id === current));
-        effectBtns.forEach((btn, i) => btn.classList.toggle('is-on', i === index));
-        const active = effectBtns[index];
-        if (!active) return;
-        effectThumb.style.width = `${active.offsetWidth}px`;
-        effectThumb.style.top = `${active.offsetTop}px`;
-        effectThumb.style.height = `${active.offsetHeight}px`;
-        effectThumb.style.bottom = 'auto';
-        effectThumb.style.transform = `translateX(${active.offsetLeft}px)`;
+        if (current === 'sakura') window.requestAnimationFrame(() => sakuraControls.forEach(({ control }) => control.refresh(false)));
+        effectControl.setValue(current, { silent: true, animate: true });
       };
-      const effectControl = h('div', {
-        class: 'quick-seg-slider quick-effect-seg',
-        'data-guide': 'quick-effect-modes',
-      }, effectThumb, ...effectBtns);
       paintEffectMode();
       syncEffectSettingsCell();
-      window.requestAnimationFrame(() => paintEffectMode());
+      window.requestAnimationFrame(() => effectControl.refresh(false));
       // 「关闭」效果下未播放歌词的颜色：跟随主题 / 预设 / 自定义取色器。
       const unsungSwatches = h('div', { class: 'theme-swatches quick-unsung' });
       const unsungCustom = h('input', {
@@ -14217,7 +14685,7 @@ export class App {
       //   「歌词颜色」——DOM 默认页，以及吃 lumiereThemeForCover 的画布效果（纯字/话语/零散/拼合/文闪/重合）会读；
       //   「纯色颜色」「未播放颜色」——只有 DOM 默认页读，画布效果自己算字色。
       // 房间/唱片/AM 不读这些设置，直接收起，避免调了没反应。
-      const colorCell = cell('歌词颜色', true, bgControl);
+      const colorCell = cell('歌词颜色', true, bgControl.root);
       const unsungCell = cell('未播放颜色', true, unsungSwatches);
       const COVER_TONE_MODES = new Set<string>(['off', 'text', 'huayu', 'zhiye', 'flow', 'wenflash', 'overlap']);
       refreshColorCells = (): void => {
@@ -14238,7 +14706,7 @@ export class App {
           { class: 'quick-grid' },
           // 播放效果是整页歌词的入口：放在最上面，切完再往下调内容与外观。
           section('歌词播放效果'),
-          cell('播放效果', true, effectControl),
+        cell('播放效果', true, effectControl.root),
           // 各效果自己的调节入口紧跟在效果栏下面：先选效果，第一件事就是能进它的设置。
           effectSettingsCell,
           ...sakuraCells,
@@ -14247,6 +14715,7 @@ export class App {
           cell('跨平台匹配', true, matchValue),
           cell('匹配度阈值', false, thresholdStepper.root),
           cell('时间轴偏移', false, offsetStepper.root, reset),
+          autoAlignCell,
           section('歌词外观'),
           colorCell,
           solidCell,
@@ -14259,58 +14728,9 @@ export class App {
       );
       return;
     }
-    // 音质按当前播放平台动态渲染：网易云/QQ 各自的档位名称不同，酷狗只有平台默认
-    const qualityTrack = playerState().track;
-    const qualitySource = qualityTrack?.source ?? sourceIds()[0] ?? 'netease';
-    const qualityOptions = sourceQualities(qualitySource);
-    const qualitySelected = qualityForSource(qualitySource);
-    const qualityText = (value: string): string => {
-      const option = qualityOptions.find((item) => item.id === value);
-      return option ? `${option.label} · ${option.detail}` : value;
-    };
-    const qualityValue = h('span', { class: 'quick-value', text: qualityText(qualitySelected) });
-    // 和歌词颜色/背景保持同一套白色滑块分段样式
-    const qualityThumb = h('div', { class: 'quick-seg-thumb' });
-    const qualityBtns: HTMLButtonElement[] = [];
-    const paintQualityThumb = (): void => {
-      const active = qualityBtns.find((item) => item.classList.contains('is-on')) ?? qualityBtns[0];
-      if (!active) return;
-      qualityThumb.style.width = `${active.offsetWidth}px`;
-      qualityThumb.style.transform = `translateX(${active.offsetLeft}px)`;
-    };
-    qualityOptions.forEach((option) => {
-      const btn = h('button', {
-        class: `quick-seg-btn${qualitySelected === option.id ? ' is-on' : ''}`,
-        type: 'button',
-        text: option.label,
-        title: option.detail,
-      });
-      btn.addEventListener('pointerdown', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      });
-      btn.addEventListener('click', () => {
-        qualityBtns.forEach((node) => node.classList.toggle('is-on', node === btn));
-        paintQualityThumb();
-        qualityValue.textContent = qualityText(option.id);
-        setQualityForSource(qualitySource, option.id as StreamQuality);
-        patchSettings({ playback: { quality: option.id as StreamQuality } });
-      });
-      qualityBtns.push(btn);
-    });
-    const qualitySeg = h('div', { class: 'quick-seg-slider' }, qualityThumb, ...qualityBtns);
-    window.requestAnimationFrame(paintQualityThumb);
-    const volumeStepper = this.quickStepper({
-      value: Math.round(playerState().volume * 100),
-      min: 0,
-      max: 100,
-      step: 5,
-      format: (value) => `${value}%`,
-      onInput: (value) => {
-        setVolume(value / 100);
-        patchSettings({ playback: { volume: value / 100 } });
-      },
-    });
+    // 只创建当前页。设备订阅、EQ 画布和各分段滑块随页签一起释放。
+    const grid = h('div', { class: 'quick-grid' });
+    body.append(grid);
     const cell = (title: string, wide: boolean, ...children: HTMLElement[]): HTMLElement =>
       h(
         'div',
@@ -14318,110 +14738,194 @@ export class App {
         h('div', { class: 'quick-cell-title', text: title }),
         ...children,
       );
-    // 音频效果：可视化 EQ 曲线（可拖拽节点）+ 预设 + 播放渐变开关。
-    const quickEqSwitch = this.pillSwitch(getSettings().playback.eqEnabled, (next) => {
-      patchSettings({ playback: { eqEnabled: next } });
-      quickEqCurve.setEnabled(next);
-    });
-    this.quickSwitchRefreshers.push(() => {
-      const enabled = getSettings().playback.eqEnabled;
-      quickEqSwitch.setValue(enabled);
-      quickEqCurve.setEnabled(enabled);
-    });
-    const quickPresetSeg = h('div', { class: 'quick-seg-slider quick-eq-presets' });
-    const quickPresetBtns: HTMLButtonElement[] = [];
-    const quickEqCurve = createEqCurve({
-      height: 104,
-      interactive: true,
-      onChange: () => {
-        quickPresetBtns.forEach((node) => node.classList.remove('is-on'));
-        quickEqSwitch.setValue(true);
-      },
-      onCommit: (nextGains) => {
-        patchSettings({ playback: { eqEnabled: true, eqGains: [...nextGains] } });
-      },
-    });
-    quickEqCurve.setGains(getSettings().playback.eqGains);
-    quickEqCurve.setEnabled(getSettings().playback.eqEnabled);
-    EQ_PRESET_IDS.forEach((preset) => {
-      const btn = h('button', {
-        class: `quick-seg-btn${getSettings().playback.eqPreset === preset ? ' is-on' : ''}`,
-        type: 'button',
-        text: EQ_PRESET_LABELS[preset],
+    if (this.quickTab === 'play') {
+      const volumeStepper = this.quickStepper({
+        value: Math.round(playerState().volume * 100),
+        min: 0,
+        max: 100,
+        step: 5,
+        format: (value) => `${value}%`,
+        onInput: (value) => {
+          setVolume(value / 100);
+          patchSettings({ playback: { volume: value / 100 } });
+        },
       });
-      btn.addEventListener('pointerdown', (event) => {
+      // 主设置里常用、但没必要为此开整页的开关：直接放进快捷设置。
+      // 播放速度复用音量的调节器（按钮粗调 0.05×、拖动细调 0.01×），不再用五档分段。
+      const speedStepper = this.quickStepper({
+        value: Math.round(getPlaybackSpeed() * 100),
+        min: 50,
+        max: 200,
+        step: 5,
+        dragStep: 1,
+        format: (percent) => `${(percent / 100).toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}×`,
+        onInput: (percent) => {
+          setPlaybackSpeed(percent / 100);
+        },
+      });
+      // 播放速度：一个小的复位入口，回到 1.00×（和拖动/加减共用同一个调节器）。
+      const speedReset = h('button', { class: 'quick-reset', text: '复位', title: '恢复 1.00×' });
+      speedReset.addEventListener('pointerdown', (event) => {
         event.preventDefault();
         event.stopPropagation();
       });
-      btn.addEventListener('click', () => {
-        quickPresetBtns.forEach((node) => node.classList.toggle('is-on', node === btn));
-        quickEqSwitch.setValue(true);
-        quickEqCurve.setGains(EQ_PRESETS[preset]);
-        patchSettings({ playback: { eqEnabled: true, eqPreset: preset, eqGains: [...EQ_PRESETS[preset]] } });
+      speedReset.addEventListener('click', () => {
+        setPlaybackSpeed(1);
+        speedStepper.setValue(100);
       });
-      quickPresetBtns.push(btn);
-      quickPresetSeg.append(btn);
-    });
-    const quickFadeSwitch = this.pillSwitch(getSettings().playback.fadeEnabled, (next) => {
-      patchSettings({ playback: { fadeEnabled: next } });
-    });
-    this.quickSwitchRefreshers.push(() => quickFadeSwitch.setValue(getSettings().playback.fadeEnabled));
-    const quickVocalSwitch = this.pillSwitch(getSettings().playback.fadeVocal, (next) => {
-      patchSettings({ playback: { fadeVocal: next } });
-    });
-    this.quickSwitchRefreshers.push(() => quickVocalSwitch.setValue(getSettings().playback.fadeVocal));
-
-    // 主设置里常用、但没必要为此开整页的开关：直接放进快捷设置。
-    // 播放速度复用音量的调节器（按钮粗调 0.05×、拖动细调 0.01×），不再用五档分段。
-    const speedStepper = this.quickStepper({
-      value: Math.round(getPlaybackSpeed() * 100),
-      min: 50,
-      max: 200,
-      step: 5,
-      dragStep: 1,
-      format: (percent) => `${(percent / 100).toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}×`,
-      onInput: (percent) => {
-        setPlaybackSpeed(percent / 100);
-      },
-    });
-    // 播放速度：一个小的复位入口，回到 1.00×（和拖动/加减共用同一个调节器）。
-    const speedReset = h('button', { class: 'quick-reset', text: '复位', title: '恢复 1.00×' });
-    speedReset.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-    speedReset.addEventListener('click', () => {
-      setPlaybackSpeed(1);
-      speedStepper.setValue(100);
-    });
-
-    const quickLoudnessSwitch = this.pillSwitch(loudnessEnabled(), (next) => {
-      setLoudnessEnabled(next);
-      this.applyLoudnessNow();
-    });
-    this.quickSwitchRefreshers.push(() => quickLoudnessSwitch.setValue(loudnessEnabled()));
-    const quickNightSwitch = this.pillSwitch(nightModeEnabled(), (next) => {
-      setNightModeEnabled(next);
-      this.applyLoudnessNow();
-    });
-    this.quickSwitchRefreshers.push(() => quickNightSwitch.setValue(nightModeEnabled()));
-    const quickDesktopLyricsSwitch = this.pillSwitch(getSettings().general.desktopLyrics, (next) => {
-      // 与主设置页一致：桌面歌词窗和桌面背景歌词互斥，开启一个时关掉另一个。
-      patchSettings({ general: { desktopLyrics: next, ...(next ? { backgroundLyrics: false } : {}) } });
-      toast(next ? '已打开桌面歌词' : '已关闭桌面歌词');
-    });
-    this.quickSwitchRefreshers.push(() => quickDesktopLyricsSwitch.setValue(getSettings().general.desktopLyrics));
-    const quickMediaSessionSwitch = this.pillSwitch(getSettings().general.mediaSession, (next) => {
-      patchSettings({ general: { mediaSession: next } });
-    });
-    this.quickSwitchRefreshers.push(() => quickMediaSessionSwitch.setValue(getSettings().general.mediaSession));
-    const quickNativeAudioSwitch = this.pillSwitch(getSettings().playback.appOutputNative, (next) => {
-      patchSettings({ playback: { appOutputNative: next } });
-      toast(next ? '已开启原生音频输出：采集软件可选择 Zilux2' : '已关闭原生音频输出');
-    });
-    this.quickSwitchRefreshers.push(() =>
-      quickNativeAudioSwitch.setValue(getSettings().playback.appOutputNative),
-    );
+      const quickDesktopLyricsSwitch = this.pillSwitch(getSettings().general.desktopLyrics, (next) => {
+        // 与主设置页一致：桌面歌词窗和桌面背景歌词互斥，开启一个时关掉另一个。
+        patchSettings({ general: { desktopLyrics: next, ...(next ? { backgroundLyrics: false } : {}) } });
+        toast(next ? '已打开桌面歌词' : '已关闭桌面歌词');
+      });
+      this.quickSwitchRefreshers.push(() => quickDesktopLyricsSwitch.setValue(getSettings().general.desktopLyrics));
+      const quickMediaSessionSwitch = this.pillSwitch(getSettings().general.mediaSession, (next) => {
+        patchSettings({ general: { mediaSession: next } });
+      });
+      this.quickSwitchRefreshers.push(() => quickMediaSessionSwitch.setValue(getSettings().general.mediaSession));
+      const quickNativeAudioSwitch = this.pillSwitch(getSettings().playback.appOutputNative, (next) => {
+        patchSettings({ playback: { appOutputNative: next } });
+        toast(next ? '已开启原生音频输出：采集软件可选择 Zilux2' : '已关闭原生音频输出');
+      });
+      this.quickSwitchRefreshers.push(() =>
+        quickNativeAudioSwitch.setValue(getSettings().playback.appOutputNative),
+      );
+      // 播放页新增：自动播放与媒体键
+      const quickAutoPlaySwitch = this.pillSwitch(autoPlaySettings().enabled, (next) => {
+        saveAutoPlaySettings({ enabled: next });
+        toast(next ? '已开启：启动后自动播放' : '已关闭：启动后不自动播放');
+      });
+      const quickMediaKeysSwitch = this.pillSwitch(getSettings().shortcuts.alwaysHandleMediaKeys, (next) => {
+        patchSettings({ shortcuts: { alwaysHandleMediaKeys: next } });
+      });
+      const output = createAppOutputControl();
+      this.quickScope.add(output.dispose);
+      grid.append(
+        cell('音量', false, volumeStepper.root),
+        cell('扬声器输出', true, output.root),
+        cell('原生音频输出', false, quickNativeAudioSwitch.root),
+        cell('播放模式', false, this.quickModeBtn),
+        cell('播放速度', false, speedStepper.root, speedReset),
+        cell('自动播放', false, quickAutoPlaySwitch.root),
+        cell('媒体键始终控制', false, quickMediaKeysSwitch.root),
+        cell('桌面歌词', false, quickDesktopLyricsSwitch.root),
+        cell('系统媒体控制', false, quickMediaSessionSwitch.root),
+      );
+      return;
+    }
+    if (this.quickTab === 'sound') {
+      // 音质按当前播放平台动态渲染：网易云/QQ 各自的档位名称不同，酷狗只有平台默认
+      const qualityTrack = playerState().track;
+      const qualitySource = qualityTrack?.source ?? sourceIds()[0] ?? 'netease';
+      const qualityOptions = sourceQualities(qualitySource);
+      const qualitySelected = qualityForSource(qualitySource);
+      const qualityText = (value: string): string => {
+        const option = qualityOptions.find((item) => item.id === value);
+        return option ? `${option.label} · ${option.detail}` : value;
+      };
+      const qualityValue = h('span', { class: 'quick-value', text: qualityText(qualitySelected) });
+      // 和歌词颜色/背景保持同一套白色滑块分段样式
+      let qualityControl!: SegmentedControl<string>;
+      qualityControl = createSegmented<string>({
+        guardPointer: true,
+        // 平台档位表里没有当前值时落到第一档（与旧版滑块落在首个按钮上一致）。
+        value: qualityOptions.some((o) => o.id === qualitySelected) ? qualitySelected : (qualityOptions[0]?.id ?? qualitySelected),
+        items: qualityOptions.map((option) => ({ value: option.id, label: option.label, title: option.detail })),
+        onChange: (id) => {
+          qualityValue.textContent = qualityText(id);
+          setQualityForSource(qualitySource, id as StreamQuality);
+          patchSettings({ playback: { quality: id as StreamQuality } });
+        },
+      });
+      const qualitySeg = qualityControl.root;
+      window.requestAnimationFrame(() => qualityControl.refresh(false));
+      // 音频效果：可视化 EQ 曲线（可拖拽节点）+ 预设 + 播放渐变开关。
+      const quickEqSwitch = this.pillSwitch(getSettings().playback.eqEnabled, (next) => {
+        patchSettings({ playback: { eqEnabled: next } });
+        quickEqCurve.setEnabled(next);
+      });
+      this.quickSwitchRefreshers.push(() => {
+        const enabled = getSettings().playback.eqEnabled;
+        quickEqSwitch.setValue(enabled);
+        quickEqCurve.setEnabled(enabled);
+      });
+      const quickPresetSeg = h('div', { class: 'quick-seg-slider quick-eq-presets' });
+      const quickPresetBtns: HTMLButtonElement[] = [];
+      const quickEqCurve = createEqCurve({
+        height: 104,
+        interactive: true,
+        onChange: () => {
+          quickPresetBtns.forEach((node) => node.classList.remove('is-on'));
+          quickEqSwitch.setValue(true);
+        },
+        onCommit: (nextGains) => {
+          patchSettings({ playback: { eqEnabled: true, eqGains: [...nextGains] } });
+        },
+      });
+      this.quickScope.add(() => quickEqCurve.destroy());
+      quickEqCurve.setGains(getSettings().playback.eqGains);
+      quickEqCurve.setEnabled(getSettings().playback.eqEnabled);
+      EQ_PRESET_IDS.forEach((preset) => {
+        const btn = h('button', {
+          class: `quick-seg-btn${getSettings().playback.eqPreset === preset ? ' is-on' : ''}`,
+          type: 'button',
+          text: EQ_PRESET_LABELS[preset],
+        });
+        btn.addEventListener('pointerdown', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        btn.addEventListener('click', () => {
+          quickPresetBtns.forEach((node) => node.classList.toggle('is-on', node === btn));
+          quickEqSwitch.setValue(true);
+          quickEqCurve.setGains(EQ_PRESETS[preset]);
+          patchSettings({ playback: { eqEnabled: true, eqPreset: preset, eqGains: [...EQ_PRESETS[preset]] } });
+        });
+        quickPresetBtns.push(btn);
+        quickPresetSeg.append(btn);
+      });
+      const quickFadeSwitch = this.pillSwitch(getSettings().playback.fadeEnabled, (next) => {
+        patchSettings({ playback: { fadeEnabled: next } });
+      });
+      this.quickSwitchRefreshers.push(() => quickFadeSwitch.setValue(getSettings().playback.fadeEnabled));
+      const quickVocalSwitch = this.pillSwitch(getSettings().playback.fadeVocal, (next) => {
+        patchSettings({ playback: { fadeVocal: next } });
+      });
+      this.quickSwitchRefreshers.push(() => quickVocalSwitch.setValue(getSettings().playback.fadeVocal));
+      const quickLoudnessSwitch = this.pillSwitch(loudnessEnabled(), (next) => {
+        setLoudnessEnabled(next);
+        this.applyLoudnessNow();
+      });
+      this.quickSwitchRefreshers.push(() => quickLoudnessSwitch.setValue(loudnessEnabled()));
+      const quickNightSwitch = this.pillSwitch(nightModeEnabled(), (next) => {
+        setNightModeEnabled(next);
+        this.applyLoudnessNow();
+      });
+      this.quickSwitchRefreshers.push(() => quickNightSwitch.setValue(nightModeEnabled()));
+      grid.append(
+        cell('音质', true, qualitySeg),
+        cell(
+          '均衡器',
+          true,
+          h('div', { class: 'quick-cell-head' }, h('span', { class: 'quick-cell-hint', text: '拖动曲线节点 · 10 段实时调节' }), quickEqSwitch.root),
+          h('div', { class: 'quick-eq-curve' }, quickEqCurve.canvas),
+          quickPresetSeg,
+        ),
+        cell('播放/暂停渐变', false, quickFadeSwitch.root),
+        cell('人声保留淡出', false, quickVocalSwitch.root),
+        cell('响度均衡', false, quickLoudnessSwitch.root),
+        cell('夜间模式', false, quickNightSwitch.root),
+      );
+      body.append(
+        h('div', {
+          class: 'quick-hint',
+          text: `${sourceMeta(qualitySource).label} · ${
+            qualityOptions.length > 1 ? '音质以账号权限为准，不可用时自动降级' : '该平台暂不支持切换音质，跟随账号权限'
+          }`,
+        }),
+      );
+      return;
+    }
 
     // 主设置里常用的分段控件：统一用快捷设置的白色滑块分段。
     const quickSeg = <T extends string>(
@@ -14429,60 +14933,50 @@ export class App {
       current: T,
       onPick: (value: T) => void,
     ): HTMLElement => {
-      const thumb = h('div', { class: 'quick-seg-thumb' });
-      const buttons: HTMLButtonElement[] = [];
-      const paint = (): void => {
-        const active = buttons.find((item) => item.classList.contains('is-on')) ?? buttons[0];
-        if (!active) return;
-        thumb.style.width = `${active.offsetWidth}px`;
-        thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-      };
-      choices.forEach((choice) => {
-        const btn = h('button', {
-          class: `quick-seg-btn${choice.value === current ? ' is-on' : ''}`,
-          type: 'button',
-          text: choice.label,
-        });
-        btn.addEventListener('pointerdown', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-        btn.addEventListener('click', () => {
-          buttons.forEach((node) => node.classList.toggle('is-on', node === btn));
-          paint();
-          onPick(choice.value);
-        });
-        buttons.push(btn);
+      const control = createSegmented<T>({
+        guardPointer: true,
+        // 设置值不在候选里时落到第一档（与旧版滑块落在首个按钮上一致）。
+        value: choices.some((choice) => choice.value === current) ? current : (choices[0]?.value ?? current),
+        items: choices.map((choice) => ({ value: choice.value, label: choice.label })),
+        onChange: (next) => onPick(next),
       });
-      const root = h('div', { class: 'quick-seg-slider' }, thumb, ...buttons);
-      window.requestAnimationFrame(paint);
-      return root;
+      window.requestAnimationFrame(() => control.refresh(false));
+      return control.root;
     };
-
-    // 试听
-    const chorus = readChorusPreviewSettings();
-    const previewDelaySeg = quickSeg(chorusPreviewDelayChoices(), String(chorus.delayMs), (value) => {
-      writeChorusPreviewSettings({ delayMs: Number(value) });
-    });
-    const previewStartSeg = quickSeg(CHORUS_PREVIEW_START_CHOICES, chorus.startAt, (value) => {
-      writeChorusPreviewSettings({ startAt: value });
-    });
-    const previewVolumeStepper = this.quickStepper({
-      value: Math.round(chorus.volume * 100),
-      min: 10,
-      max: 100,
-      step: 5,
-      format: (value) => `${value}%`,
-      onInput: (value) => {
-        writeChorusPreviewSettings({ volume: value / 100 });
-      },
-    });
-    const previewMaxSeg = quickSeg(CHORUS_PREVIEW_MAX_CHOICES, String(chorus.maxMs), (value) => {
-      writeChorusPreviewSettings({ maxMs: Number(value) });
-    });
-    const previewTakeoverSwitch = this.pillSwitch(chorus.takeover, (next) => {
-      writeChorusPreviewSettings({ takeover: next });
-    });
+    if (this.quickTab === 'preview') {
+      // 试听
+      const chorus = readChorusPreviewSettings();
+      const previewDelaySeg = quickSeg(chorusPreviewDelayChoices(), String(chorus.delayMs), (value) => {
+        writeChorusPreviewSettings({ delayMs: Number(value) });
+      });
+      const previewStartSeg = quickSeg(CHORUS_PREVIEW_START_CHOICES, chorus.startAt, (value) => {
+        writeChorusPreviewSettings({ startAt: value });
+      });
+      const previewVolumeStepper = this.quickStepper({
+        value: Math.round(chorus.volume * 100),
+        min: 10,
+        max: 100,
+        step: 5,
+        format: (value) => `${value}%`,
+        onInput: (value) => {
+          writeChorusPreviewSettings({ volume: value / 100 });
+        },
+      });
+      const previewMaxSeg = quickSeg(CHORUS_PREVIEW_MAX_CHOICES, String(chorus.maxMs), (value) => {
+        writeChorusPreviewSettings({ maxMs: Number(value) });
+      });
+      const previewTakeoverSwitch = this.pillSwitch(chorus.takeover, (next) => {
+        writeChorusPreviewSettings({ takeover: next });
+      });
+      grid.append(
+        cell('悬停试听延迟', true, previewDelaySeg),
+        cell('预听起点', true, previewStartSeg),
+        cell('最长试听时长', true, previewMaxSeg),
+        cell('试听音量', false, previewVolumeStepper.root),
+        cell('点击接管续播', false, previewTakeoverSwitch.root),
+      );
+      return;
+    }
 
     // 过渡
     const cross = readCrossfadeSettings();
@@ -14548,113 +15042,21 @@ export class App {
       writeCrossfadeSettings({ handoff: next });
       toast(next ? '歌词衔接已开启：等上一首末句唱完再进下一首' : '歌词衔接已关闭：按小节 / 拍点普通淡化');
     });
-
-    // 播放页新增：自动播放与媒体键
-    const quickAutoPlaySwitch = this.pillSwitch(autoPlaySettings().enabled, (next) => {
-      saveAutoPlaySettings({ enabled: next });
-      toast(next ? '已开启：启动后自动播放' : '已关闭：启动后不自动播放');
-    });
-    const quickMediaKeysSwitch = this.pillSwitch(getSettings().shortcuts.alwaysHandleMediaKeys, (next) => {
-      patchSettings({ shortcuts: { alwaysHandleMediaKeys: next } });
-    });
-    body.append(
-      h(
-        'div',
-        { class: 'quick-grid' },
-        cell('音量', false, volumeStepper.root),
-        cell('扬声器输出', true, createAppOutputControl().root),
-        cell('原生音频输出', false, quickNativeAudioSwitch.root),
-        cell('播放模式', false, this.quickModeBtn),
-        cell('音质', true, qualitySeg),
-        cell(
-          '均衡器',
-          true,
-          h('div', { class: 'quick-cell-head' }, h('span', { class: 'quick-cell-hint', text: '拖动曲线节点 · 10 段实时调节' }), quickEqSwitch.root),
-          h('div', { class: 'quick-eq-curve' }, quickEqCurve.canvas),
-          quickPresetSeg,
-        ),
-        cell('播放/暂停渐变', false, quickFadeSwitch.root),
-        cell('人声保留淡出', false, quickVocalSwitch.root),
-        cell('播放速度', false, speedStepper.root, speedReset),
-        cell('自动播放', false, quickAutoPlaySwitch.root),
-        cell('媒体键始终控制', false, quickMediaKeysSwitch.root),
-        cell('响度均衡', false, quickLoudnessSwitch.root),
-        cell('夜间模式', false, quickNightSwitch.root),
-        cell('桌面歌词', false, quickDesktopLyricsSwitch.root),
-        cell('系统媒体控制', false, quickMediaSessionSwitch.root),
-
-        cell('悬停试听延迟', true, previewDelaySeg),
-        cell('预听起点', true, previewStartSeg),
-        cell('最长试听时长', true, previewMaxSeg),
-        cell('试听音量', false, previewVolumeStepper.root),
-        cell('点击接管续播', false, previewTakeoverSwitch.root),
-
-        cell('过渡时长模式', true, crossLengthModeSeg),
-        cell('过渡时长数值', true, crossLengthValueHost),
-        cell('过渡风格', true, crossStyleSeg),
-        cell('无缝衔接', false, crossEnabledSwitch.root),
-        cell('手动切歌过渡', false, crossManualSwitch.root),
-        cell(
-          '歌词衔接',
-          false,
-          crossHandoffSwitch.root,
-          ...(cross.lengthMode === 'auto'
-            ? []
-            : [h('div', { class: 'quick-cell-hint', text: '仅「过渡时长模式 = 自动」时生效' })]),
-        ),
+    grid.append(
+      cell('过渡时长模式', true, crossLengthModeSeg),
+      cell('过渡时长数值', true, crossLengthValueHost),
+      cell('过渡风格', true, crossStyleSeg),
+      cell('无缝衔接', false, crossEnabledSwitch.root),
+      cell('手动切歌过渡', false, crossManualSwitch.root),
+      cell(
+        '歌词衔接',
+        false,
+        crossHandoffSwitch.root,
+        ...(cross.lengthMode === 'auto'
+          ? []
+          : [h('div', { class: 'quick-cell-hint', text: '仅「过渡时长模式 = 自动」时生效' })]),
       ),
-      h('div', {
-        class: 'quick-hint',
-        text: `${sourceMeta(qualitySource).label} · ${
-          qualityOptions.length > 1 ? '音质以账号权限为准，不可用时自动降级' : '该平台暂不支持切换音质，跟随账号权限'
-        }`,
-      }),
     );
-
-    // 设置类控件分成「播放 / 音效 / 试听 / 过渡」四页（在底部标签栏直接切换）：每页只放同类控件。
-    const group: 'play' | 'sound' | 'preview' | 'transition' =
-      this.quickTab === 'sound'
-        ? 'sound'
-        : this.quickTab === 'preview'
-          ? 'preview'
-          : this.quickTab === 'transition'
-            ? 'transition'
-            : 'play';
-    const groupOfTitle = new Map<string, 'play' | 'sound' | 'preview' | 'transition'>([
-      ['音量', 'play'],
-      ['扬声器输出', 'play'],
-      ['原生音频输出', 'play'],
-      ['播放模式', 'play'],
-      ['播放速度', 'play'],
-      ['自动播放', 'play'],
-      ['媒体键始终控制', 'play'],
-      ['桌面歌词', 'play'],
-      ['系统媒体控制', 'play'],
-      ['音质', 'sound'],
-      ['均衡器', 'sound'],
-      ['播放/暂停渐变', 'sound'],
-      ['人声保留淡出', 'sound'],
-      ['响度均衡', 'sound'],
-      ['夜间模式', 'sound'],
-      ['悬停试听延迟', 'preview'],
-      ['预听起点', 'preview'],
-      ['试听音量', 'preview'],
-      ['最长试听时长', 'preview'],
-      ['点击接管续播', 'preview'],
-      ['无缝衔接', 'transition'],
-      // 自建卡片（非 cell() 生成）也要登记，否则 groupOfTitle 查不到会永远显示在所有页。
-      ['手动切歌过渡', 'transition'],
-      ['过渡时长模式', 'transition'],
-      ['过渡时长数值', 'transition'],
-      ['过渡风格', 'transition'],
-      ['歌词衔接', 'transition'],
-    ]);
-    for (const node of Array.from(body.querySelectorAll<HTMLElement>('.quick-cell'))) {
-      const title = node.querySelector('.quick-cell-title')?.textContent ?? '';
-      const cellGroup = groupOfTitle.get(title);
-      if (cellGroup) node.dataset.group = cellGroup;
-      node.classList.toggle('is-group-hidden', !!cellGroup && cellGroup !== group);
-    }
   }
 
   /** 快捷设置「下载」页的视图单例：首次进页面时创建，切走只 deactivate（不重建 DOM）。 */
@@ -14674,13 +15076,13 @@ export class App {
     const body = this.quickBody;
     const inner = this.quickBodyInner ?? this.quickBody;
     if (!body || !inner) return 0;
+    if (!body.style.height && !body.style.overflow) return inner.offsetHeight;
     const prevHeight = body.style.height;
     const prevOverflow = body.style.overflow;
     const prevTransition = body.style.transition;
     body.style.transition = 'none';
     body.style.height = 'auto';
     body.style.overflow = '';
-    void body.offsetHeight;
     const natural = inner.offsetHeight;
     body.style.height = prevHeight;
     body.style.overflow = prevOverflow;
@@ -14819,19 +15221,20 @@ export class App {
   private repaintQuickSegThumbs(): void {
     const body = this.quickBody;
     if (!body) return;
-    body.querySelectorAll<HTMLElement>('.quick-seg-slider').forEach((seg) => {
-      const thumb = seg.querySelector<HTMLElement>('.quick-seg-thumb');
-      const active = seg.querySelector<HTMLElement>('.quick-seg-btn.is-on');
-      if (!thumb || !active) return;
-      thumb.style.width = `${active.offsetWidth}px`;
-      thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-    });
+    // 统一入口：内核按当前选中项即时贴合（宽度补间中不播过渡，避免滑块错位或拉变形）。
+    refreshSwitchControls(body, false);
   }
 
-  private setQuickTab(key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download'): void {
+  private setQuickTab(key: App['quickTab'], opening = false): void {
+    if (!opening && this.quickTab === key && this.quickPanelOpen) return;
     const body = this.quickBody;
-    const before = body ? body.offsetHeight : 0;
-    const beforeWidth = this.quickPanelEl ? this.quickPanelEl.getBoundingClientRect().width : 0;
+    // Opening already has its own entrance. Only measure the old page on a live tab switch.
+    const before = !opening && body ? body.offsetHeight : 0;
+    const widthChanges = this.quickWidthBusyTimer || this.quickTab === 'download' || this.quickTab === 'airplay'
+      || key === 'download' || key === 'airplay';
+    const beforeWidth = before && widthChanges ? this.quickPanelEl.offsetWidth : 0;
+    const cover = this.quickNowCover;
+    const coverFrom = before && cover && (this.quickTab === 'cover' || key === 'cover') ? cover.offsetWidth : 0;
     if (key !== 'airplay') this.deactivateAirplayQuick();
     this.quickTab = key;
     this.quickRoot.classList.toggle('is-airplay', key === 'airplay');
@@ -14839,14 +15242,12 @@ export class App {
     // 顶部「正在播放」只切大小两档：封面页放大，其余页缩成一行小卡，始终留在设置上方。
     // 尺寸不能靠 CSS 过渡：从 100%（列布局里是 auto 宽度）切到 44px 时不是可插值长度，
     // 浏览器会直接跳到终值，看起来就像「啪」地缩没；这里按像素量出前后值再补一段动画。
-    const cover = this.quickNowCover;
-    const coverFrom = cover ? cover.getBoundingClientRect().width : 0;
     this.quickNow?.classList.toggle('is-big', key === 'cover');
     if (cover && coverFrom > 0) {
-      const coverTo = cover.getBoundingClientRect().width;
+      this.quickCoverAnim?.cancel();
+      this.quickCoverAnim = null;
+      const coverTo = cover.offsetWidth;
       if (Math.abs(coverTo - coverFrom) > 1) {
-        this.quickCoverAnim?.cancel();
-        this.quickCoverAnim = null;
         const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (!reduce) {
           this.quickCoverAnim = cover.animate(
@@ -14868,28 +15269,13 @@ export class App {
     // 内容高度变化用动画过渡，避免面板一下子跳大/跳小；
     // 目标高度按切完之后的「目标宽度」量，否则宽度过渡结束时内容重排、高度会再跳一下。
     if (body && before > 0) {
-      this.animateQuickBodyHeight(before, this.measureQuickBodyHeightAtTargetWidth(beforeWidth));
+      const height = beforeWidth ? this.measureQuickBodyHeightAtTargetWidth(beforeWidth) : this.naturalQuickBodyHeight();
+      this.animateQuickBodyHeight(before, height);
     }
-    const button = this.quickTabBtns[key];
-    if (!button) return;
     Object.entries(this.quickTabBtns).forEach(([name, element]) => {
       element.classList.toggle('is-on', name === key);
     });
-    this.paintQuickTabThumb(true);
-  }
-
-  /**
-   * 把分页栏的白色滑块对齐到当前选中项。
-   * animate=false 用于面板宽度过渡中的跟手重排：此时每帧都要即时贴住按钮，
-   * 不能走 CSS 过渡，否则滑块会跟不上分页栏宽度、看起来错位甚至被拉变形。
-   */
-  private paintQuickTabThumb(animate: boolean): void {
-    const button = this.quickTabBtns[this.quickTab];
-    if (!button || !this.quickThumb) return;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this.quickThumb.style.transition = animate && !reduce ? '' : 'none';
-    this.quickThumb.style.width = `${button.offsetWidth}px`;
-    this.quickThumb.style.transform = `translateX(${button.offsetLeft}px)`;
+    // 选中态变化由共享内核的观察器接住：与其它分段同一套弹簧过渡（reduced-motion 时直接落位）。
   }
 
   /** 面板打开时跟随播放状态刷新：封面/歌词只在切歌或切 tab 时重建，避免图片反复重载闪烁。 */
@@ -14914,7 +15300,7 @@ export class App {
     const bgKey =
       mode === 'image'
         ? `image:${source.length}:${source.slice(-28)}`
-        : `${track?.source ?? ''}:${track?.id ?? ''}:${track?.cover ?? ''}`;
+        : `cover:${source}`;
     if (bgKey !== this.appBgKey) {
       // 双层交替：新图先铺到隐藏层，再交叉淡入淡出，避免切歌时背景硬切
       const next = this.appBgLayers[1 - this.appBgLayer];
@@ -14929,6 +15315,40 @@ export class App {
       this.appBgKey = bgKey;
     }
     this.root.classList.add('is-app-bg');
+  }
+
+  /**
+   * 在线服务就绪（端口/token 已更新）后，把启动时恢复的当前曲重新同步到所有媒体 UI。
+   * syncPlayer 的封面/背景/歌词原来只在 trackKey 变化时刷新，恢复出来的同一首不会再触发；
+   * 这里用重绑后的封面地址统一补画，曲目/进度状态本身保持不动。
+   */
+  private refreshCurrentTrackMedia(): void {
+    this.pushDesktopLyrics();
+    const state = playerState();
+    const track = state.track;
+    if (!track) return;
+    const trackKey = `${track.source}:${track.id}`;
+    // 播放器状态可能尚未到达这个视图（例如在线消息早于恢复）；交给 syncPlayer 首帧处理。
+    if (this.pbTrackKey !== trackKey) return;
+    const coverUrl = onlineArtwork(track, 300);
+    if (this.pbCover.getAttribute('src') !== coverUrl) {
+      for (const key of ['coverFallback', 'coverRetrying', 'coverRebased', 'coverSrc']) {
+        delete this.pbCover.dataset[key];
+      }
+      this.pbCover.src = coverUrl;
+    }
+    this.paintAppBg(track);
+    refreshTrackAccent({ animate: false });
+    void primeLyrics(track);
+    if (this.quickPanelOpen) {
+      if (this.quickNowCover) {
+        for (const key of ['coverFallback', 'coverRetrying', 'coverRebased', 'coverSrc']) {
+          delete this.quickNowCover.dataset[key];
+        }
+      }
+      this.paintQuickNow(true);
+    }
+    this.syncUpNext(state);
   }
 
   /**
@@ -15192,9 +15612,11 @@ export class App {
     this.paintQuickNow();
     if (this.quickTab === 'lyrics') {
       const source = this.quickBody.querySelector<HTMLElement>('[data-role="lyric-source"]');
-      if (source) source.textContent = currentLyricSource() || '读取中…';
+      const sourceText = currentLyricSource() || '读取中…';
+      if (source && source.textContent !== sourceText) source.textContent = sourceText;
       const match = this.quickBody.querySelector<HTMLElement>('[data-role="lyric-match"]');
-      if (match) match.textContent = lyricMatchText();
+      const matchText = lyricMatchText();
+      if (match && match.textContent !== matchText) match.textContent = matchText;
     }
   }
 
@@ -15220,8 +15642,9 @@ export class App {
     const actual = playerState().streamQuality;
     const note = this.qualityNoteOf();
     const el = this.quickBody?.querySelector<HTMLElement>('.quick-track-note');
-    if (el) el.textContent = note;
-    if (this.pbCoverWrap) this.pbCoverWrap.title = actual ? `${track.title} · ${actual}` : track.title;
+    if (el && el.textContent !== note) el.textContent = note;
+    const title = actual ? `${track.title} · ${actual}` : track.title;
+    if (this.pbCoverWrap && this.pbCoverWrap.title !== title) this.pbCoverWrap.title = title;
     if (!actual) return;
     const key = `${track.source}:${track.id}:${actual}`;
     if (key === this.lastQualityKey) return;
@@ -15235,6 +15658,7 @@ export class App {
   private paintQuickLike(liked: boolean): void {
     const button = this.quickLikeBtn;
     if (!button) return;
+    if (button.classList.contains('is-liked') === liked && button.title === (liked ? '取消收藏' : '收藏') && button.firstChild) return;
     button.classList.toggle('is-liked', liked);
     button.title = liked ? '取消收藏' : '收藏';
     button.textContent = '';
@@ -15283,12 +15707,27 @@ export class App {
     this.quickCloseCleanup?.();
     this.quickRoot.classList.remove('is-closing');
     this.quickRoot.classList.add('is-open');
-    this.setQuickTab(this.quickTab);
+    this.setQuickTab(this.quickTab, true);
+  }
+
+  private cancelQuickLayout(): void {
+    window.clearTimeout(this.quickHeightTimer);
+    window.clearTimeout(this.quickWidthBusyTimer);
+    if (this.quickBodySyncRaf) window.cancelAnimationFrame(this.quickBodySyncRaf);
+    this.quickHeightTimer = this.quickWidthBusyTimer = this.quickBodySyncRaf = 0;
+    this.quickBodySyncPending = false;
+    this.quickCoverAnim?.cancel();
+    this.quickCoverAnim = null;
+    this.quickPanelEl.classList.remove('is-width-animating');
+    this.quickBody.style.height = '';
+    this.quickBody.style.overflow = '';
   }
 
   private closeQuick(): void {
     if (!this.quickPanelOpen) return;
     this.quickPanelOpen = false;
+    this.quickScope.dispose();
+    this.quickSwitchRefreshers = [];
     // 收起时立刻停止「下载」页与「投送」页的后台刷新/扫描。
     this.downloadQuickView?.deactivate();
     this.deactivateAirplayQuick();
@@ -15304,6 +15743,8 @@ export class App {
       panel.removeEventListener('animationend', onEnd);
       if (this.quickCloseCleanup === finish) this.quickCloseCleanup = null;
       root.classList.remove('is-open', 'is-closing');
+      this.cancelQuickLayout();
+      this.quickBodyInner.replaceChildren();
     };
     // 播放「收起」动画（比展开快一截），播完再把面板收进 display:none
     this.quickCloseCleanup = finish;
@@ -15540,7 +15981,7 @@ export class App {
           'div',
           { class: 'upnext-row-meta' },
           h('div', { class: 'upnext-title', text: track.title }),
-          h('div', { class: 'upnext-artist', text: track.artist || '未知歌手' }),
+          artistLine('div', 'upnext-artist', track),
         ),
         // BPM / 调性放在行右侧的空白处（歌名与序号之间），不挤压两行标题。
         facts,
@@ -15642,7 +16083,7 @@ export class App {
       this.upNextKey = nextKey;
       this.upnextCover.src = onlineArtwork(upcoming, 120);
       this.upnextTitle.textContent = upcoming.title;
-      this.upnextArtist.textContent = upcoming.artist || '未知歌手';
+      paintArtistLine(this.upnextArtist, upcoming);
     }
     this.syncUpNextTransition(state);
     if (this.upnextOpen) this.renderUpNextList();
@@ -15702,6 +16143,11 @@ export class App {
   private paintVolumeIcon(percent: number): void {
     if (!this.volumeIcon) return;
     const muted = percent <= 0;
+    this.volumeShownPct = Math.round(percent);
+    if (this.volumeFill) {
+      this.volumeFill.style.transform = `scaleX(${(Math.min(100, Math.max(0, percent)) / 100).toFixed(3)})`;
+    }
+    if (this.volumeValue) this.volumeValue.textContent = `${Math.round(percent)}%`;
     this.volumeIcon.textContent = '';
     this.volumeIcon.append(icon(muted ? 'volumeMuted' : 'volume', 16));
     this.volumeIcon.classList.toggle('is-muted', muted);
@@ -16253,6 +16699,13 @@ export class App {
   }
 
   private syncPlayer(state: PlayerState): void {
+    // 音量显示跟随播放器真实状态（启动、恢复会话、静音、外部同步），
+    // 不再只在用户拖动滑条或滚轮之后才刷新填充条和百分比数字。
+    const shownVolumePct = Math.round(Math.max(0, Math.min(1, Number.isFinite(state.volume) ? state.volume : 0)) * 100);
+    if (shownVolumePct !== this.volumeShownPct && this.volumeInput && this.volumeIcon) {
+      this.volumeInput.value = String(shownVolumePct);
+      this.paintVolumeIcon(shownVolumePct);
+    }
     const track = state.track;
     if (!track) {
       this.pbProgressPlaying = false;
@@ -16296,7 +16749,7 @@ export class App {
     this.playerbar.classList.remove('is-idle');
     const platform = sourceMeta(track.source)?.short ?? track.source;
     if (this.pbSource.textContent !== platform) this.pbSource.textContent = platform;
-    this.pbSource.dataset.source = track.source;
+    if (this.pbSource.dataset.source !== track.source) this.pbSource.dataset.source = track.source;
     this.paintStreamQuality();
     const trackKey = `${track.source}:${track.id}`;
     const trackChanged = trackKey !== this.pbTrackKey;
@@ -16335,9 +16788,7 @@ export class App {
       this.pbTitle.textContent = track.title;
       this.syncPlayerbarCollapsedWidth();
     }
-    if (this.pbArtist.textContent !== (track.artist || '未知歌手')) this.pbArtist.textContent = track.artist || '未知歌手';
-    this.pbArtist.classList.remove('is-linkable');
-    this.pbArtist.removeAttribute('title');
+    this.pbArtist.textContent = track.artist || '未知歌手';
     if (trackChanged) this.syncMiniWidth();
     if (trackChanged) this.playTrackEnter();
     if (trackChanged) this.refreshWallShortcuts();
@@ -16571,63 +17022,19 @@ export class App {
    * （climaxStartMs/climaxEndMs），旧宿主/旧缓存回退到 label === 'climax' 的 section。
    * 分析失败/没有高潮段时静默不画；换歌后旧结果按 pbClimaxKey 丢弃。
    */
-  /** 「场景」页：4 张按分析结果分桶的智能歌单。 */
+  /** 「场景」页：按本机真实听歌历史排序的四列实用歌单板（列表本身由 sceneBoard.ts 渲染）。 */
   private openMoodsPage(): void {
-    this.navBefore();
+    this.beginWallPage();
     this.wallPager = null;
     this.setRailActive('moods');
     void this.switchStageLayer(this.wallHost);
     this.wall = {
       kind: 'moods',
       title: '场景歌单',
-      subtitle: '用节拍、能量与调性自动分桶 · 点开生成并可直接播放',
+      subtitle: '按本机真实听歌记录排序 · 常听、最近常听、久未重听与最爱的歌手',
       tracks: [],
     };
     this.renderWall();
-  }
-
-  private buildMoodGrid(): HTMLElement {
-    const grid = h('div', { class: 'disc-grid' });
-    for (const def of MOOD_DEFS) {
-      const cover = h(
-        'div',
-        { class: 'ui-tile-cover mood-cover', 'data-mood': def.id },
-        h('div', { class: 'mood-glow' }),
-        icon('mood', 34),
-        h('span', { class: 'mood-cover-tag', text: '生成歌单' }),
-      );
-      const tile = h(
-        'button',
-        { class: 'ui-tile mood-tile', title: def.hint },
-        cover,
-        h('span', { class: 'ui-tile-name', text: def.label }),
-        h('span', { class: 'ui-tile-meta', text: def.hint }),
-      );
-      tile.addEventListener('click', () => void this.openMood(def));
-      grid.append(tile);
-    }
-    return grid;
-  }
-
-  private async openMood(def: MoodDef): Promise<void> {
-    this.setRailActive('moods');
-    this.wall = { kind: 'mood', title: `场景 · ${def.label}`, subtitle: `${def.hint} · 正在分析…`, tracks: [] };
-    this.renderWall();
-    const pool = await this.collectMoodPool();
-    const match = await matchMood(def, pool);
-    if (this.wall.kind !== 'mood' || this.wall.title !== `场景 · ${def.label}`) return;
-    this.wall = {
-      kind: 'mood',
-      title: `场景 · ${def.label}`,
-      subtitle:
-        match.tracks.length > 0
-          ? `${def.hint} · ${match.tracks.length} 首（已分析 ${match.analyzed} 首）`
-          : match.analyzed > 0
-            ? `${def.hint} · 暂时没有匹配的歌曲（已分析 ${match.analyzed} 首，多播放几首后结果会更全）`
-            : `${def.hint} · 还没有可用的分析结果，先播放几首歌再试`,
-      tracks: match.tracks,
-    };
-    this.renderWall(true);
   }
 
   /** 把当前墙里的歌曲存成一个本地歌单（场景 / 每日推荐 / 喜欢 / 最近播放都能用）。 */
@@ -16735,172 +17142,63 @@ export class App {
     });
   }
 
-  /** 收听统计整页：总览卡片、近 14 天时长柱、最爱歌曲与歌手。 */
+  /** 收听统计整页：私人收听档案（独立 statsPage 模块渲染真实本机数据）。 */
   private buildStatsPage(): HTMLElement {
-    const stats = readListeningStats();
-    const page = h('div', { class: 'stats-page' });
-    const days = dailyListening(14);
-    const activeDays = days.filter((day) => day.ms > 0).length;
-    const recentMs = days.reduce((sum, day) => sum + day.ms, 0);
-    const card = (label: string, value: string, hint: string): HTMLElement =>
-      h(
-        'div',
-        { class: 'stats-card' },
-        h('div', { class: 'stats-card-label', text: label }),
-        h('div', { class: 'stats-card-value', text: value }),
-        h('div', { class: 'stats-card-hint', text: hint }),
-      );
-
-    const year = new Date().getFullYear();
-    const topTracks = topListenedTracks(10);
-    const topArtists = topListenedArtists(8);
-    if (stats.totalMs === 0) {
-      page.append(
-        h(
-          'div',
-          { class: 'stats-empty' },
-          h('div', { class: 'stats-empty-icon' }, icon('chart', 26)),
-          h('div', { class: 'stats-empty-title', text: '还没有收听记录' }),
-          h('div', { class: 'stats-empty-hint', text: '播放任意一首歌超过 10 秒，这里就会开始累计。' }),
-          h('div', { class: 'stats-empty-hint', text: '统计只保存在这台设备上，不会上传。' }),
-        ),
-      );
-      return page;
-    }
-    if (stats.totalMs > 0) {
-      page.append(
-        h(
-          'div',
-          { class: 'stats-year-banner' },
-          h('div', { class: 'stats-year-title', text: `${year} 听歌小结` }),
-          h(
-            'div',
-            { class: 'stats-year-line' },
-            h('span', { text: `这 ${Math.max(1, activeDays)} 天里，最多的是 ` }),
-            h('strong', { text: topArtists[0]?.name ?? '未知歌手' }),
-            h('span', { text: topArtists[0] ? `（${formatListening(topArtists[0].ms)}）` : '' }),
-          ),
-          h(
-            'div',
-            { class: 'stats-year-line' },
-            h('span', { text: '循环最多的一首是 ' }),
-            h('strong', { text: topTracks[0]?.title ?? '还没开始' }),
-            h('span', { text: topTracks[0] ? `，共 ${formatListening(topTracks[0].ms)}` : '' }),
-          ),
-        ),
-      );
-    }
-
-    page.append(h('div', { class: 'section-title', text: '总览' }), h('div', { class: 'stats-cards' },
-      card('总收听时长', formatListening(stats.totalMs), `${stats.plays} 次开播`),
-      card('最近 14 天', formatListening(recentMs), activeDays > 0 ? `${activeDays} 天有播放` : '还没有播放记录'),
-      card('单曲最多', topTracks[0] ? formatListening(topTracks[0].ms) : '—', topTracks[0]?.title ?? '还没有数据'),
-    ));
-
-    const max = Math.max(1, ...days.map((day) => day.ms));
-    const chart = h('div', { class: 'stats-chart' });
-    for (const day of days) {
-      const bar = h(
-        'div',
-        { class: 'stats-bar', title: `${day.day} · ${formatListening(day.ms)}` },
-        h('div', { class: 'stats-bar-fill', style: `height:${day.ms > 0 ? Math.max(4, Math.round((day.ms / max) * 100)) : 0}%` }),
-      );
-      chart.append(
-        h(
-          'div',
-          { class: 'stats-bar-col' },
-          h('div', { class: 'stats-bar-slot' }, bar),
-          h('span', { class: 'stats-bar-label', text: day.day.slice(5) }),
-        ),
-      );
-    }
-    page.append(h('div', { class: 'section-title', text: '最近 14 天' }), chart);
-
-    if (topTracks.length > 0) {
-      page.append(h('div', { class: 'section-title', text: '播放最多的歌曲' }));
-      const list = h('div', { class: 'stats-list' });
-      topTracks.forEach((row, index) => {
-        const bar = h('div', { class: 'stats-share' }, h('div', { class: 'stats-share-fill', style: `width:${Math.max(2, Math.round(row.share * 100))}%` }));
-        list.append(
-          h(
-            'div',
-            { class: index < 3 ? 'stats-row is-top' : 'stats-row' },
-            h('span', { class: 'stats-rank', text: String(index + 1) }),
-            h('div', { class: 'stats-meta' }, h('div', { class: 'stats-name', text: row.title }), h('div', { class: 'stats-artist', text: row.artist || '未知歌手' }), bar),
-            h('div', { class: 'stats-value' }, h('div', { text: formatListening(row.ms) }), h('div', { class: 'stats-sub', text: `${row.plays} 次 · ${Math.round(row.share * 100)}%` })),
-          ),
-        );
-      });
-      page.append(list);
-    }
-
-    if (topArtists.length > 0) {
-      page.append(h('div', { class: 'section-title', text: '播放最多的歌手' }));
-      const chips = h('div', { class: 'stats-artists' });
-      for (const artist of topArtists) {
-        chips.append(
-          h(
-            'div',
-            { class: 'stats-artist-chip', title: `${artist.name} · ${formatListening(artist.ms)}` },
-            h('span', { class: 'stats-artist-name', text: artist.name }),
-            h('span', { class: 'stats-artist-time', text: formatListening(artist.ms) }),
-          ),
-        );
-      }
-      page.append(chips);
-    }
-
-    const resetBtn = h('button', { class: 'pill', title: '清空本机收听统计' }, icon('trash', 16), h('span', { text: '清除统计' }));
-    resetBtn.addEventListener('click', () => {
-      void confirmDialog({
-        title: '清除收听统计',
-        message: '清空这台设备上的收听统计？',
-        detail: '只会删除本地统计，不会影响歌单、收藏或云上数据。',
-        confirmText: '清除',
-        tone: 'danger',
-        iconName: 'trash',
-      }).then((ok) => {
-        if (!ok) return;
-        resetListeningStats();
-        toast('已清除收听统计');
-        this.renderWall(true);
-      });
+    return createStatsPageView({
+      stats: readListeningStats(),
+      onPlay: (queue, index) => {
+        if (!queue.length) return;
+        this.closeSearchDock();
+        if (this.quickPanelOpen) this.closeQuick();
+        if (this.upnextOpen) this.closeUpNext();
+        this.closeLyrics();
+        this.playWithPreviewHandoff(queue, Math.max(0, index));
+      },
+      onOpenArtist: (name, source) => {
+        if (!name) return;
+        this.closeSearchDock();
+        if (this.quickPanelOpen) this.closeQuick();
+        if (this.upnextOpen) this.closeUpNext();
+        this.closeLyrics();
+        closeArtistPage();
+        this.dockSetPinned?.(false);
+        this.root.classList.remove('is-content-scrolled', 'is-search-away');
+        void openArtistPage(this.stage, () => {
+          this.root.classList.toggle('is-content-scrolled', (this.stageLayer?.scrollTop ?? 0) > 0);
+          this.root.classList.remove('is-search-away');
+          this.dockSetPinned?.(this.homeView && !this.lyrics);
+          this.syncVisiblePages();
+          this.refreshWallShortcuts();
+        }, source, name, null);
+        this.syncVisiblePages();
+        this.refreshWallShortcuts();
+      },
+      onClear: () => {
+        void confirmDialog({
+          title: '清除收听统计',
+          message: '清空这台设备上的收听统计？',
+          detail: '只会删除本地统计，不会影响歌单、收藏或云上数据。',
+          confirmText: '清除',
+          tone: 'danger',
+          iconName: 'trash',
+        }).then((ok) => {
+          if (!ok) return;
+          resetListeningStats();
+          toast('已清除收听统计');
+          this.renderWall(true);
+        });
+      },
     });
-    page.append(h('div', { class: 'stats-actions' }, resetBtn));
-    return page;
   }
 
-  /** 收听统计页（总览 / 最近 14 天 / 最爱歌曲与歌手）。 */
+  /** 收听统计页：私人收听档案。 */
   private openStatsPage(): void {
-    this.navBefore();
+    this.beginWallPage();
     this.wallPager = null;
-    this.setRailActive('stats');
+    // 收听统计只从「场景歌单」进入，是场景页的子页面：导航高亮留在场景上。
+    this.setRailActive('moods');
     this.wall = { kind: 'stats', title: '收听统计', subtitle: '只统计这台设备上的实际播放时长', tracks: [] };
     this.renderWall();
-  }
-
-  private async collectMoodPool(): Promise<OnlineTrack[]> {
-    const sources: OnlineSource[] = [];
-    for (const account of getAccounts()) {
-      if (account.loggedIn) sources.push(account.source as OnlineSource);
-    }
-    const lists = await Promise.all([
-      Promise.resolve(localTracks()),
-      ...sources.map((source) => this.fetchLikedTracks(source)),
-      fetchRecentMerged(200).catch(() => [] as OnlineTrack[]),
-    ]);
-    const seen = new Set<string>();
-    const pool: OnlineTrack[] = [];
-    for (const list of lists) {
-      for (const track of list ?? []) {
-        const key = `${track.source}:${track.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pool.push(track);
-        if (pool.length >= 160) return pool;
-      }
-    }
-    return pool;
   }
 
   /** AutoMix：按调性与 BPM 重排待播队列（AutoMix），并进入临时图标模式。 */
@@ -17138,21 +17436,22 @@ export class App {
     }
   }
 
-  private syncMotionBlur(): void {
-    const strength = Math.max(0, Math.min(12, getSettings().appearance.motionBlur));
-    this.root.style.setProperty('--motion-blur', `${strength}px`);
-  }
-
-  private syncSettingsUi(): void {
+  private syncSettingsUi(previous: SettingsChangeMeta['previous']): void {
     const settings = getSettings();
-    this.syncMotionBlur();
-    this.volumeInput.value = String(Math.round(settings.playback.volume * 100));
-    this.paintVolumeIcon(Math.round(settings.playback.volume * 100));
+    if (!settings.appearance.motionBlur || settings.appearance.reduceMotion) this.stageMotion?.cancel();
+    // 设置页 / 宿主推送把「减少动效」刚打开时，墙面可能正要离场或刚落一半：
+    // 立刻收干净并放行等待方，别让残留的 is-block-out 继续吞点击或空等定时器。
+    if (settings.appearance.reduceMotion && !previous.appearance.reduceMotion) this.wallEntrance?.finishNow();
+    if (previous.playback.volume !== settings.playback.volume) {
+      this.volumeInput.value = String(Math.round(settings.playback.volume * 100));
+      this.paintVolumeIcon(Math.round(settings.playback.volume * 100));
+    }
     // 只在面板真实打开时回读，避免向已卸载的旧节点写值。
-    if (this.quickPanelOpen) {
+    if (this.quickPanelOpen && (settings.general !== previous.general || settings.playback !== previous.playback)) {
       for (const refresh of this.quickSwitchRefreshers) refresh();
     }
-    if (this.sheet?.body.querySelector('.settings-layout')) {
+    if (settings.general === previous.general) return;
+    if (this.settingsSheetRoot) {
       for (const refresh of this.settingsPaneRefreshers) refresh();
     }
     // 桌面背景歌词开启后，软件内歌词页让位；关闭开关时若此前是被它顶掉的，自动恢复。
@@ -17221,18 +17520,19 @@ export class App {
     this.closeUpNext();
     if (this.quickPanelOpen) this.closeQuick();
     this.closeSearchDock();
-    this.navBefore();
     if (this.lyrics) return;
     if (getSettings().general.backgroundLyrics) {
       toast('歌词正在桌面背景显示：再点一次切回软件内歌词');
       return;
     }
-    // 歌词页是整窗覆盖层：先收起搜索，避免搜索层与歌词页互相抢层级
-    this.closeSearchDock();
+    // 歌手和专辑保留在原位，开关歌词不应把它们下面的列表再次压入历史。
+    if (!isArtistPageOpen()) this.navBefore();
     const view = new LyricsView(() => this.closeLyrics());
     this.lyrics = view;
     // 挂到根节点：歌词页要整窗覆盖（含左侧栏区域），背景是整屏模糊封面
     this.root.append(view.root);
+    // 歌词页右上角收起按钮与播放条、导航等控件共用同一套液态玻璃。
+    this.lyricsGlassCleanups.set(view, installLiquidGlass(view.root));
     // 歌词页走统一运动系统：入场、出场、打断都用同一套档位（CSS 关键帧只当兜底）。
     cancelMotion(view.root);
     view.root.classList.remove('is-leaving');
@@ -17272,13 +17572,13 @@ export class App {
   private closeLyrics(): void {
     const view = this.lyrics;
     if (!view) return;
-    // 关歌词页也是一次页面级导航：后退能把它重新打开。
-    this.navBefore();
+    // 关闭歌词只是一层退出：历史由“打开歌词时压栈 / 侧键返回时记前进栈”管理，
+    // 这里再压栈会把歌词页本身记成上一页并清空前进历史，导致返回后又弹出歌词。
     this.lyrics = null;
     this.root.classList.remove('is-lyrics-open');
     this.setLyricsSurfaceState(false);
     // 歌词页退场后底下的舞台层重新上台：把「当前舞台层」还给注册表。
-    setVisiblePages([this.pageNameOf(this.stageLayer)]);
+    this.syncVisiblePages();
     this.syncPlayerbarAutoHide();
     syncPageWallpaperClass();
     // 退场也交给运动系统：反向同轨迹，期间点不到；同一层再打开会先 cancel。
@@ -17287,6 +17587,8 @@ export class App {
     void leaveMotion(view.root, { duration: MOTION.fast, rise: MOTION.riseOut + 4 }).then(() => {
       // 期间又被打开（this.lyrics 换了新的）就别拆掉新的那个。
       if (this.lyrics === view) return;
+      this.lyricsGlassCleanups.get(view)?.();
+      this.lyricsGlassCleanups.delete(view);
       view.dispose();
       if (!this.lyrics && !this.root.querySelector('.lyrics-view')) {
         this.stage.removeAttribute('aria-hidden');
@@ -17404,127 +17706,46 @@ export class App {
   }
 
   /**
-   * 给所有分段控件（.seg / .ts-seg）装上可滑动的白色滑块。
-   * 观察 DOM 增删，覆盖设置页、曲库筛选、快捷设置、各设置面板等所有动态创建的分段控件；
-   * 选中项变化时滑块带弹簧缓动滑过去，并做一次 Q 弹缩放。
+   * 统一接管全应用的切换控件（分段、页签、开关、设置导航与子选项）：
+   * 滑块 / 弹簧过渡 / 键盘 / ARIA / 禁用 / reduced-motion 全由 switchControl.ts 提供，
+   * 观察整个 body 以覆盖设置、歌词、投送等挂在 body 上的弹层与所有动态创建的控件。
    */
   private watchSegments(): void {
-    // 设置/歌词等弹层挂在 body 上（不在 this.root 内），所以观察整个 body。
-    this.enhanceSegs(document.body);
-    this.segObserver = new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of Array.from(record.addedNodes)) {
-          if (node instanceof HTMLElement) this.enhanceSegs(node);
-        }
-        for (const node of Array.from(record.removedNodes)) {
-          this.releaseSegs(node);
-        }
-      }
-    });
-    this.segObserver.observe(document.body, { childList: true, subtree: true });
-  }
-
-  private enhanceSegs(root: ParentNode): void {
-    if (root instanceof HTMLElement && root.matches('.seg, .ts-seg')) this.enhanceSeg(root);
-    root.querySelectorAll<HTMLElement>('.seg, .ts-seg').forEach((seg) => this.enhanceSeg(seg));
-  }
-
-  private enhanceSeg(seg: HTMLElement): void {
-    if (seg.dataset.segThumb === 'ready') return;
-    seg.dataset.segThumb = 'ready';
-    const thumb = h('div', { class: 'seg-thumb' });
-    seg.prepend(thumb);
-    const buttons = Array.from(seg.querySelectorAll<HTMLElement>('.seg-btn, .ts-seg-btn'));
-    let lastActive: HTMLElement | null = null;
-    let animating = false;
-    let animTimer = 0;
-    const place = (animate: boolean): void => {
-      const active = seg.querySelector<HTMLElement>('.seg-btn.is-on, .ts-seg-btn.is-on');
-      if (!active) {
-        thumb.style.opacity = '0';
-        lastActive = null;
-        return;
-      }
-      // 动画进行中不要被尺寸观察者二次定位打断（否则会瞬间吸附到终点）。
-      if (!animate && animating) return;
-      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const moving = animate && !reduce && lastActive !== null && lastActive !== active;
-      // 一次点击会触发多条 class 变更回调：进入动画后，后续同目标回调直接忽略。
-      if (animating && !moving) return;
-      thumb.style.transition = moving
-        ? 'left .38s cubic-bezier(.34,1.56,.64,1), top .38s cubic-bezier(.34,1.56,.64,1), width .38s cubic-bezier(.34,1.56,.64,1), height .38s cubic-bezier(.34,1.56,.64,1), opacity .18s ease'
-        : 'none';
-      thumb.style.left = `${active.offsetLeft}px`;
-      thumb.style.top = `${active.offsetTop}px`;
-      thumb.style.width = `${active.offsetWidth}px`;
-      thumb.style.height = `${active.offsetHeight}px`;
-      thumb.style.opacity = '1';
-      if (moving) {
-        animating = true;
-        window.clearTimeout(animTimer);
-        animTimer = window.setTimeout(() => {
-          animating = false;
-        }, 420);
-        thumb.classList.remove('is-pop');
-        void thumb.offsetWidth;
-        thumb.classList.add('is-pop');
-      }
-      lastActive = active;
-    };
-    // 首次挂载时等一帧拿到布局尺寸再定位（不播动画）。
-    requestAnimationFrame(() => requestAnimationFrame(() => place(false)));
-    // 点击兜底：即使外部只改 class 不触发观察回调，也确保有滑动动画。
-    const onClick = (): void => {
-      window.setTimeout(() => place(true), 0);
-    };
-    seg.addEventListener('click', onClick, true);
-    const resize = new ResizeObserver(() => {
-      // 选中项变了（可能先于观察回调发生）→ 触发滑动；否则只做无动画校正。
-      const active = seg.querySelector<HTMLElement>('.seg-btn.is-on, .ts-seg-btn.is-on');
-      if (active && active !== lastActive) place(true);
-      else if (!animating) place(false);
-    });
-    resize.observe(seg);
-    const watcher = new MutationObserver(() => place(true));
-    buttons.forEach((btn) => watcher.observe(btn, { attributes: true, attributeFilter: ['class'] }));
-    this.segCleanups.set(seg, () => {
-      resize.disconnect();
-      watcher.disconnect();
-      window.clearTimeout(animTimer);
-      seg.removeEventListener('click', onClick, true);
-      thumb.remove();
-      delete seg.dataset.segThumb;
-    });
-  }
-
-  private releaseSegs(root: Node): void {
-    if (root instanceof HTMLElement && root.matches('.seg, .ts-seg')) this.releaseSeg(root);
-    if (root instanceof HTMLElement) root.querySelectorAll<HTMLElement>('.seg, .ts-seg').forEach((seg) => this.releaseSeg(seg));
-  }
-
-  private releaseSeg(seg: HTMLElement): void {
-    const cleanup = this.segCleanups.get(seg);
-    if (!cleanup) return;
-    this.segCleanups.delete(seg);
-    cleanup();
+    this.switchHub = installSwitchControls({ observeRoot: document.body });
   }
 
   /**
    * 歌手名点击：行/卡片/播放条共用。只拦歌手文字本身，不拦播放按钮。
    * 有 artistId 时走平台歌手详情；没有时 openArtistPage 会按名字跨平台聚合。
    */
-  /** 点悬浮导航/首页/资料库时，歌手页先退场，让真正的导航动作落地。 */
-  private onArtistDockLeave = (event: Event): void => {
-    if (!isArtistPageOpen()) return;
-    const target = event.target as Element | null;
-    if (!target?.closest('.rail.nav-dock')) return;
-    closeArtistPage();
-  };
-
   private onArtistLinkClick = (event: MouseEvent): void => {
     const target = event.target as Element | null;
+    // 逐个歌手按钮（artistLinksView）：在线歌手由按钮自己调用 openArtistPage；这里只处理本地曲库和收起浮层。
+    const linkEl = target?.closest<HTMLElement>('.artist-link');
+    if (linkEl) {
+      if (linkEl.dataset.artistLocal === '1') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeSearchDock();
+        if (this.quickPanelOpen) this.closeQuick();
+        if (this.upnextOpen) this.closeUpNext();
+        this.closeLyrics();
+        closeArtistPage();
+        this.dockSetPinned?.(false);
+        this.root.classList.remove('is-content-scrolled', 'is-search-away');
+        this.openLocalArtist(linkEl.dataset.artistName || '');
+        this.syncVisiblePages();
+        this.refreshWallShortcuts();
+      } else if (this.upnextOpen) {
+        // 别让待播队列的 summary 把这次点击当成展开/收起；不拦传播，交给按钮自己的 openArtistPage。
+        this.closeUpNext();
+      } else if (this.quickPanelOpen) {
+        this.closeQuick();
+      }
+      return;
+    }
     const artistEl = target?.closest<HTMLElement>(ARTIST_LINK_SELECTOR);
-    if (!artistEl) return;
+    if (!artistEl || artistEl.classList.contains('is-linkable')) return;
     // detail === 0 是脚本触发的 click（没有坐标），那种直接放行。
     if (event.detail !== 0 && !isPointOnText(artistEl, event.clientX, event.clientY)) return;
     const name = (artistEl.textContent ?? '').trim();
@@ -17536,31 +17757,34 @@ export class App {
       const key = holder.dataset.trackKey;
       const colon = key.indexOf(':');
       source = colon > 0 ? key.slice(0, colon) : '';
-      const track = this.wall.tracks.find((item) => `${item.source}:${item.id}` === key);
-      artistId = track?.artistId ?? null;
+      artistId = holder.dataset.artistId || this.wall.tracks.find((item) => `${item.source}:${item.id}` === key)?.artistId || null;
     }
     event.preventDefault();
     event.stopPropagation();
-    void openArtistPage(source, name, artistId);
+    this.closeSearchDock();
+    if (this.quickPanelOpen) this.closeQuick();
+    if (this.upnextOpen) this.closeUpNext();
+    this.closeLyrics();
+    closeArtistPage();
+    this.legacyArtistLaunch = null;
+    this.navBefore();
+    this.dockSetPinned?.(false);
+    this.root.classList.remove('is-content-scrolled', 'is-search-away');
+    this.openLegacyArtist({ source, name, id: artistId });
   };
 
   destroy(): void {
     this.stopDevHud();
     this.cacheMeterRefresh = null;
-    this.segCleanups.forEach((cleanup) => cleanup());
-    this.segCleanups.clear();
+    this.stageMotion?.cancel();
+    this.switchHub?.destroy();
+    this.switchHub = null;
     for (const id of this.intervalIds) window.clearInterval(id);
     this.intervalIds = [];
-    this.segObserver?.disconnect();
-    this.segObserver = undefined;
     this.quickResizeObserver?.disconnect();
     this.quickResizeObserver = null;
-    this.quickTabsObserver?.disconnect();
-    this.quickTabsObserver = null;
-    if (this.quickWidthBusyTimer) window.clearTimeout(this.quickWidthBusyTimer);
-    this.quickWidthBusyTimer = 0;
-    if (this.quickBodySyncRaf) window.cancelAnimationFrame(this.quickBodySyncRaf);
-    this.quickBodySyncRaf = 0;
+    this.quickCloseCleanup?.();
+    this.cancelQuickLayout();
     this.upNextToast?.dispose();
     this.upNextToast = null;
     this.playerDispose?.();
@@ -17572,14 +17796,11 @@ export class App {
     this.windowStateDispose = null;
     this.fontDispose?.();
     this.fontDispose = null;
-    this.quickFontDispose?.();
-    this.quickFontDispose = null;
+    this.quickScope.dispose();
     this.localDispose?.();
     this.accountDispose?.();
     this.accountIssueDispose?.();
     this.settingsDispose?.();
-    this.updatesDispose?.();
-    this.updatesDispose = null;
     this.downloadQuickView?.dispose();
     this.downloadQuickView = null;
     closeQualityPicker();
@@ -17603,7 +17824,7 @@ export class App {
 
   /** 启动后首次进入：展示首页（未登录时首页自带登录入口）。 */
   async enter(): Promise<void> {
-    await this.showHome();
+    await this.showHome({ inPlace: true });
   }
 
   /** 在线就绪后刷新账号并决定是否弹登录。 */
@@ -17612,7 +17833,7 @@ export class App {
     await refreshAccounts();
     this.syncAccount();
     refreshCurrentLiked();
-    await this.showHome({ force: true });
+    await this.showHome({ force: true, inPlace: true });
   }
 
   /** 手动导入 cookie（保留能力，暂不暴露 UI）。 */
@@ -17627,6 +17848,7 @@ export class App {
   focusSearch(): void {
     this.openSearchDock();
     window.setTimeout(() => {
+      if (!this.searchDockOpen) return;
       this.searchInput.focus();
       this.searchInput.select();
     }, 90);
@@ -17713,6 +17935,8 @@ export class App {
 
   /** Esc：按从上层到下层顺序关掉当前浮层。 */
   escapeTopLayer(): void {
+    // 搜索 / 歌手 / 歌单浮层最上层：Esc 先沿它自己的历史退一步（页面监听也用同一入口）。
+    if (typeof searchController !== 'undefined' && searchController.navigateBack()) return;
     if (this.searchDockOpen) {
       this.closeSearchDock();
       return;
@@ -17742,6 +17966,7 @@ export class App {
       return;
     }
     if (this.lyrics) this.closeLyrics();
+    else backFromArtist();
   }
 
   nextTrack(): void {

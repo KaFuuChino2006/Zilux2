@@ -140,6 +140,9 @@ let openSheet: HTMLElement | null = null;
 
 export function openTextSettingsSheet(scope = 'default'): void {
   if (openSheet) return;
+  // 纯字档本身就是这份「默认」文字设置的直接使用者，没有单独的 text 配置档；
+  // 旧调用/旧入口即使传了 text 或 off，也统一落回默认，不再露出无意义的「纯字」选项。
+  if (!scope || scope === 'text' || scope === 'off') scope = 'default';
 
   // 每个播放效果各存一份：scope 是效果 id（'default' = 默认那份，别的效果没单独设过时用它）。
   let activeScope = scope;
@@ -357,7 +360,9 @@ export function openTextSettingsSheet(scope = 'default'): void {
     const buttons = h('div', { class: 'ts-seg' });
     const options: Array<{ id: string; label: string }> = [
       { id: 'default', label: '默认' },
-      ...LUMIERE_MODES.filter(mode => mode.id !== 'off').map(mode => ({ id: mode.id as string, label: mode.label })),
+      ...LUMIERE_MODES
+        .filter(mode => mode.id !== 'off' && mode.id !== 'text')
+        .map(mode => ({ id: mode.id as string, label: mode.label })),
     ];
     for (const option of options) {
       const btn = h('button', {

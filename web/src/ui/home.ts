@@ -10,6 +10,7 @@ import { SOURCE_LABEL, type OnlineSource, type OnlineTrack } from '../online/typ
 import { fetchCats, fetchCharts, fetchPlaylists } from '../online/discover';
 import { coverAtWidth, onlineArtwork } from '../online/artwork';
 import { h, icon } from './dom';
+import { artistLine } from './artistLinksView';
 import { BlockEntrance } from './blockEntrance';
 import { MOTION, prefersReducedMotion } from './motion';
 import { onPlayer, playerState } from './player';
@@ -570,14 +571,21 @@ export class HomeView {
     const end = Math.min(this.recentTracks.length, start + count);
     for (let index = start; index < end; index += 1) {
       const track = this.recentTracks[index];
+      // 外层用 role=button 的 div：歌手名是行内独立的 <button class="artist-link">，原生 button 不能嵌套 button。
       const row = h(
-        'button',
-        { class: 'recent-item', type: 'button', title: `${track.title} - ${track.artist}` },
+        'div',
+        { class: 'recent-item', role: 'button', tabindex: '0', title: `${track.title} - ${track.artist}` },
         h('img', { class: 'recent-thumb', src: track.cover ? coverAtWidth(track.cover, 120) : onlineArtwork(track, 120), alt: '', loading: 'lazy', decoding: 'async' }),
         h('span', { class: 'recent-name', text: track.title }),
-        h('span', { class: 'recent-artist', text: track.artist }),
+        artistLine('span', 'recent-artist', track),
       );
       row.addEventListener('click', () => this.callbacks.onPlay(this.recentTracks, index, 'recent'));
+      row.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.callbacks.onPlay(this.recentTracks, index, 'recent');
+      });
       strip.append(row);
     }
     this.recentShown = end;

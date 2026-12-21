@@ -562,7 +562,7 @@ function browserSourceHarness(frame, withInitialFrame) {
     },
     './lyrics': {
       currentLyricDoc: () => null, LyricsView, loadLyricDoc: async () => null,
-      reloadSharedLyricSettings() {}, setExternalLyricMode() {},
+      reloadSharedLyricSettings() {}, setExternalLyricMode() {}, onLyricMatch: () => () => {},
     },
     './lyricStage': { lumiereMode: () => 'off' },
     './player': {

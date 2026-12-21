@@ -46,6 +46,15 @@ Zilux2 的人声分离 / 六轨分离使用开源模型权重，模型文件本�
 - 模型转换与推理由 [ONNX Runtime](https://github.com/microsoft/onnxruntime) 完成（MIT）。可选安装的 GPU 组件包含 NVIDIA CUDA / cuDNN 运行库，遵循 NVIDIA 各自的许可条款，仅在用户主动下载时获取，不随安装包分发。
 - 模型权重仅用于音频分轨推理，不包含训练数据集；模型输出（分离后的音轨）仅供本地播放使用。
 
+## 自动逐词歌词模型（`lyric-align/`）
+
+`lyric-align/model.onnx` 与 `lyric-align/pron.json.gz` 由本项目使用 `tools/lyric-align/` 中的自研代码训练与编译，代码与模型权重按 **MIT** 许可发布；运行时推理只使用本项目代码与 ONNX Runtime（MIT）。
+
+- 训练音频来自 [Free Music Archive](https://github.com/mdeff/fma) 的干净子集：仅 CC0 1.0、Public Domain（Mark / Public Domain / Common Law）与 CC Attribution 系列曲目（排除 NC / ND / SA 许可）。下载与筛选逻辑见 `tools/lyric-align/lyric_align/fma.py`。多语言补充音频（日/韩/中等）来自 Wikimedia Commons，仅选取逐文件标注为 Public Domain、CC0 或 CC BY 的音频（排除 SA/NC/ND 与 MIDI），筛选与下载见 `lang/commons_fetch.py`、`lang/download_selected.py`（训练侧脚本，不随产品分发）。
+- 训练伪标签由 [ZIPA](https://github.com/lingjzhu/zipa) 的 `zipa-small-crctc-500k` ONNX 模型（`anyspeech/zipa-small-crctc-500k`，CC BY 4.0）离线生成。ZIPA 仅作为训练教师，不随产品分发，也不参与运行时推理。署名：Zhu et al., *ZIPA: A family of efficient models for multilingual phone recognition*, ACL 2025（CC BY 4.0）。
+- 音素符号表：ZIPA 的 127 IPA token 表（CC BY 4.0）。发音表：中文读音来自 pypinyin / pinyin-data（MIT），英文读音来自 CMUdict（BSD-style）；日文读音由 `unidic-lite`（MIT 打包，词典 UniDic 为 BSD 许可）经 [fugashi](https://github.com/polm/fugashi)（MIT / BSD-3-Clause）离线生成，构建工具不随产品分发；韩文读音由本项目按谚文规则直接生成，无外部词典。
+- 特征前端（log-mel）、重采样、CTC 强制对齐与歌词注入均为本项目自研实现，见 `src/Zilux2/Lyrics/` 与 `tools/lyric-align/`。
+
 ## SakuraTown/ —— 「樱川放映局」3D 小镇场景
 
 `web/src/ui/sakuraScene.ts` 在构建时把 `SakuraTown/` 里的三个脚本与场景脚本以 `?raw` 内联成一个 HTML 字符串，交给 `web/src/ui/sakura.ts` 通过 iframe `srcdoc` 运行；内联后的整段 HTML 会进入 `web/dist` 的 `sakuraScene-*.js` 分块，随应用一起分发。

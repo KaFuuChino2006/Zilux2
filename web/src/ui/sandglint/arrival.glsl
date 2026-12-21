@@ -3,6 +3,7 @@ flat in vec4 glyphPose;
 flat in vec2 glyphScale;
 flat in int row;
 flat in vec2 sliceBounds;
+flat in vec3 gathering;
 in float opacity;
 void mainImage(out vec4 fragColor,in vec2 fragCoord){
     // Recover the glyph's own em coordinates from the plane position so the ink
@@ -15,6 +16,6 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
     vec2 inkCoord=vec2(mid,.28)+raw;
     float pixel=max(length(dFdx(inkCoord)),length(dFdy(inkCoord)));
     float release=clamp((iTime-wordTimes[row].y)/RELEASE,0.,1.);
-    vec4 ink=paintInk(row,inkCoord,release,pixel,sliceBounds.x,sliceBounds.y,0.);
+    vec4 ink=paintInk(row,inkCoord,release,pixel,sliceBounds.x,sliceBounds.y,gathering);
     fragColor=ink*opacity;
 }

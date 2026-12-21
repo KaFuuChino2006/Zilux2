@@ -41,6 +41,13 @@ internal sealed class LocalMonitorRenderer : IDisposable
     private readonly int _capacityFrames;
     private readonly float[] _ring;
     private readonly float[] _pending;
+    private readonly NativePlayout? _playout;
+    private readonly float[] _nativeBlock = Array.Empty<float>();
+
+    [DllImport("avrt.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr AvSetMmThreadCharacteristics(string taskName, ref uint taskIndex);
+    [DllImport("avrt.dll")]
+    private static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
     private float[] _scratch;
     private readonly StereoResampler? _resampler;
     private readonly LoopbackCapture.IAudioClient _client;
@@ -75,7 +82,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
     /// <summary>渲染线程因设备/缓冲区错误退出时触发（参数为原因）；宿主据此通知页面自动降级。</summary>
     public event Action<string>? Faulted;
 
-    public LocalMonitorRenderer(int sourceRate, int sourceChannels, int targetDelayMilliseconds, string? deviceName = null)
+    public LocalMonitorRenderer(int sourceRate, int sourceChannels, int targetDelayMilliseconds, string? deviceName = null, bool nativePlayback = false)
     {
         _sourceRate = Math.Max(8000, sourceRate);
         _sourceChannels = Math.Clamp(sourceChannels, 1, 8);
@@ -150,7 +157,9 @@ internal sealed class LocalMonitorRenderer : IDisposable
                 int initResult;
                 try
                 {
-                    initResult = _client.Initialize(0 /*shared*/, 0, 0, 0, formatPtr, IntPtr.Zero);
+                    // 原生播放给共享端点留 50ms 的调度余量；投送监听维持原有延迟。
+                    long duration = nativePlayback ? 500_000L : 0;
+                    initResult = _client.Initialize(0 /*shared*/, 0, duration, 0, formatPtr, IntPtr.Zero);
                 }
                 finally
                 {
@@ -192,6 +201,11 @@ internal sealed class LocalMonitorRenderer : IDisposable
                 _ring = new float[_capacityFrames * 2];
                 _pending = new float[Math.Max((int)bufferFrames, 4096) * _deviceChannels];
                 _scratch = new float[8192 * 2];
+                if (nativePlayback)
+                {
+                    _playout = new NativePlayout(_deviceRate, _targetFrames);
+                    _nativeBlock = new float[_bufferFrames * 2];
+                }
             }
             finally
             {
@@ -264,7 +278,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
         _thread = new Thread(() => RenderLoop(token))
         {
             IsBackground = true,
-            Name = "airplay-local-monitor",
+            Name = _playout is null ? "airplay-local-monitor" : "native-audio-render",
             Priority = ThreadPriority.AboveNormal,
         };
         _thread.Start();
@@ -342,13 +356,14 @@ internal sealed class LocalMonitorRenderer : IDisposable
         {
             // 暂停/静音后重新有声音：清空旧时间线并重新预充目标延迟，避免恢复瞬间爆音或长时间欠载。
             var nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (_lastEnqueueTicks != 0 &&
+            if ((_playout is null || _count == 0) && _lastEnqueueTicks != 0 &&
                 (nowTicks - _lastEnqueueTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency > 500)
             {
                 _count = 0;
                 _readFrame = 0;
                 _writeFrame = 0;
                 _primed = false;
+                _playout?.Reset();
             }
             _lastEnqueueTicks = nowTicks;
 
@@ -367,6 +382,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
                 // 溢出：丢最老的帧（本机那一路宁可短暂跳一下，也不能越积越晚）。
                 _readFrame = (_readFrame + overflow) % _capacityFrames;
                 _count -= overflow;
+                _playout?.Discontinuity();
                 Interlocked.Add(ref _droppedFrames, overflow);
             }
 
@@ -384,6 +400,22 @@ internal sealed class LocalMonitorRenderer : IDisposable
     }
 
     private void RenderLoop(CancellationToken token)
+    {
+        IntPtr mmcss = IntPtr.Zero;
+        if (_playout is not null)
+        {
+            uint task = 0;
+            try { mmcss = AvSetMmThreadCharacteristics("Audio", ref task); }
+            catch (DllNotFoundException) { /* 精简系统沿用线程优先级。 */ }
+        }
+        try { Pump(token); }
+        finally
+        {
+            if (mmcss != IntPtr.Zero) AvRevertMmThreadCharacteristics(mmcss);
+        }
+    }
+
+    private void Pump(CancellationToken token)
     {
         var channels = _deviceChannels;
         string? fault = null;
@@ -434,12 +466,57 @@ internal sealed class LocalMonitorRenderer : IDisposable
     {
         if (frames <= 0 || _renderClient is null) return;
 
+        // 取 WASAPI 指针前完成队列读取；持有设备缓冲期间只做一次拷贝。
+        int missing;
+        if (_playout is null)
+        {
+            missing = PrepareMonitorBlock(frames, channels);
+        }
+        else
+        {
+            var stereo = _nativeBlock.AsSpan(0, frames * 2);
+            lock (_sync)
+            {
+                _playout.Read(_ring, ref _readFrame, ref _count, stereo);
+                missing = _playout.Missing;
+                if (_playout.Skipped > 0) Interlocked.Add(ref _droppedFrames, _playout.Skipped);
+            }
+            WriteChannels(stereo, frames, 0, channels);
+        }
+
         var getBufferHr = _renderClient.GetBuffer((uint)frames, out var ptr);
         if (getBufferHr < 0 || ptr == IntPtr.Zero)
         {
             throw new InvalidOperationException($"GetBuffer failed 0x{getBufferHr:X8}");
         }
 
+        try
+        {
+            Marshal.Copy(_pending, 0, ptr, frames * channels);
+        }
+        finally
+        {
+            var releaseHr = _renderClient.ReleaseBuffer((uint)frames, 0);
+            if (releaseHr < 0)
+            {
+                throw new InvalidOperationException($"ReleaseBuffer failed 0x{releaseHr:X8}");
+            }
+        }
+        if (missing <= 0) return;
+        var totalUnderrun = Interlocked.Add(ref _underrunFrames, missing);
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (now - _lastUnderrunLogTicks >= System.Diagnostics.Stopwatch.Frequency * 2)
+        {
+            _lastUnderrunLogTicks = now;
+            ThreadPool.QueueUserWorkItem(static stats =>
+                HostLog.Warn($"[nativeAudio] underrun totalFrames={stats.totalUnderrun} droppedFrames={stats.dropped} targetMs={stats.delay}"),
+                (totalUnderrun, dropped: DroppedFrames, delay: (_playout?.TargetFrames ?? _targetFrames)*1000/_deviceRate),
+                preferLocal: false);
+        }
+    }
+
+    private int PrepareMonitorBlock(int frames, int channels)
+    {
         // 定深 FIFO：环里保留 targetFrames 帧来形成 targetDelay。页面送流偶尔停顿、
         // 成串补送或瞬时积压时，不能直接截断补零或硬跳帧——这会在输出上留下阶跃，
         // 听感就是爆音。欠载、低水位与积压重同步统一走 8ms 余弦淡出/淡入，
@@ -516,30 +593,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
             }
         }
 
-        if (shortage)
-        {
-            var totalUnderrun = Interlocked.Add(ref _underrunFrames, frames - take);
-            var nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (_lastUnderrunLogTicks == 0 ||
-                (nowTicks - _lastUnderrunLogTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency >= 1000)
-            {
-                _lastUnderrunLogTicks = nowTicks;
-                HostLog.Warn($"[nativeAudio] underrun totalFrames={totalUnderrun} droppedFrames={Interlocked.Read(ref _droppedFrames)}");
-            }
-        }
-
-        try
-        {
-            Marshal.Copy(_pending, 0, ptr, Math.Min(_pending.Length, total));
-        }
-        finally
-        {
-            var releaseHr = _renderClient.ReleaseBuffer((uint)frames, 0);
-            if (releaseHr < 0)
-            {
-                throw new InvalidOperationException($"ReleaseBuffer failed 0x{releaseHr:X8}");
-            }
-        }
+        return shortage ? frames - take : 0;
     }
 
     private void ApplyFadeIn(int played, int channels, int fadeFrames)
@@ -630,6 +684,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
             _readFrame = 0;
             _writeFrame = 0;
             _primed = false;
+            _playout?.Reset();
         }
     }
 

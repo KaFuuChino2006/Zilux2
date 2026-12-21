@@ -25,7 +25,7 @@ import {
   bgLyricsCoverStyle,
   lumiereEffectOn,
 } from './bgLyricsCover';
-import { currentLyricDoc, LyricsView, loadLyricDoc, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
+import { currentLyricDoc, LyricsView, loadLyricDoc, onLyricMatch, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
 import { lumiereMode } from './lyricStage';
 import { reloadLyricFont } from './lyricFont';
 import { applyExternalPlayback, getTransitionTarget, onPlayer, peekUpcoming, playerState, setExternalPlaybackCommandSink } from './player';
@@ -57,6 +57,7 @@ interface MediaPayload {
   queueIndex?: number;
   streamInfo?: StreamInfo | null;
   streamQuality?: string;
+  volume?: number;
   spectrum?: number[];
   /** 无缝过渡进行中：AM 样式的「智能过渡」徽标靠它切字。 */
   transitioning?: boolean;
@@ -158,12 +159,14 @@ export function installBackgroundLyricsPublisher(): void {
     upcomingSignature=value;try{localStorage.setItem('zilux2.flowUpcoming',value);}catch{/* Storage unavailable. */}
   };
   onPlayer(() => {publishUpcoming();publishCurrent();});
+  // 手动选源 / 自定义歌词保存后：不重新拉歌，直接把主窗口当前生效的歌词文档补发进快照。
+  onLyricMatch(() => publishCurrent(false, true));
   onSettingsChange(() => {publishUpcoming();publishCurrent(true);});
   // 宿主端口/token 比页面 ready 晚到；到了以后把当前曲目重发一次（封面地址也会换成新端口）。
   onOnlineChange(() => publishCurrent(true));
 }
 
-function publishCurrent(force = false): void {
+function publishCurrent(force = false, checkDoc = false): void {
   if (!(getSettings().general.backgroundLyrics || getSettings().liveLyrics.enabled)) {
     publishedKey = '';
     settledEmptyKey = '';
@@ -186,7 +189,17 @@ function publishCurrent(force = false): void {
   // 非空歌词：同一首只发一次，播放器的每帧回调直接跳过。
   // 空歌词：补发次数还没用完时继续尝试；确认没有歌词后也不再每帧重拉。
   if (!force && key === publishedKey) {
-    if (!publishedEmpty) return;
+    if (!publishedEmpty) {
+      if (!checkDoc) return;
+      // 歌词内容被替换（手动选源 / 自定义歌词编辑）：用当前文档覆盖快照，内容签名相同会自动跳过。
+      const doc = currentLyricDoc();
+      if (doc && doc.trackKey === key && doc.lines.length > 0) {
+        writeSnapshotIfChanged(track, key, doc);
+        return;
+      }
+      // 当前文档暂时为空：按空歌词流程重新发布一次。
+      publishedKey = '';
+    } else {
     if (settledEmptyKey === key) {
       // 确认无歌词后主窗口又匹配到了歌词（手动选源/逐字翻译匹配）：直接补发同一份文档，不再发请求。
       const doc = currentLyricDoc();
@@ -200,6 +213,7 @@ function publishCurrent(force = false): void {
     // 还没确认的空歌词（首拉进行中或等待定时补发）：交给 1.5s/3s/4.5s 的定时器，
     // 不能在播放器每帧回调里重发，否则会和发布互斥锁叠加成连续请求。
     return;
+    }
   }
   publishedKey = key;
   void publishDoc(track, key);
@@ -209,7 +223,7 @@ function publishCurrent(force = false): void {
 function docSignature(key: string, doc: LyricDoc, cover: string): string {
   let hash = 2166136261;
   for (const line of doc.lines) {
-    const text = `${line.timeMs}|${line.durationMs}|${line.text}|${line.translation}|${line.words.map((word) => `${word.startMs}:${word.text}`).join(',')}\n`;
+    const text = `${line.timeMs}|${line.durationMs}|${line.text}|${line.translation}|${line.words.map((word) => `${word.startMs}:${word.endMs}:${word.text}`).join(',')}\n`;
     for (let index = 0; index < text.length; index += 1) {
       hash ^= text.charCodeAt(index);
       hash = Math.imul(hash, 16777619) >>> 0;
@@ -319,6 +333,7 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
         action: command.action,
         positionMs: command.positionMs,
         index: command.index,
+        volume: command.volume,
       });
   });
   document.documentElement.classList.add('is-bg-lyrics-scene');
@@ -950,6 +965,9 @@ window.addEventListener('storage', (event) => {
       applyExternalPlayback({ queue, index });
     }
     if (Array.isArray(payload.spectrum)) view.applyExternalSpectrum(payload.spectrum);
+    if (typeof payload.volume === 'number' && Number.isFinite(payload.volume)) {
+      applyExternalPlayback({ volume: Math.max(0, Math.min(1, payload.volume)) });
+    }
     if ('streamInfo' in payload || 'streamQuality' in payload) {
       applyExternalPlayback({
         streamInfo: payload.streamInfo ?? null,

@@ -141,6 +141,7 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
       settings.rows,
       settings.tracking,
       settings.entry,
+      settings.gather,
       settings.motion,
       settings.fade,
       settings.stretch,
@@ -186,6 +187,7 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
     lastTitle = '';
   let score: ReturnType<typeof compileScore> = [];
   let prev = -1,
+    nextDraw = 0,
     lastDraw = 0,
     stamp = 0,
     lastPosition = NaN;
@@ -266,14 +268,17 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
       score = compileScore(lines ?? [], first, title);
       invalidate();
     }
-    if (
-      !dirty &&
-      !redraw &&
-      !controls.needsFrame() &&
-      !director.needsFrame() &&
-      ((!playing && ms === lastPosition) || (playing && now - lastDraw < (settings.quality === 0 ? 29 : 14)))
-    )
-      return;
+    // A following camera is moving almost continuously. It can wake a paused
+    // scene, but must not lift the frame budget on high-refresh displays.
+    const period = 1000 / (settings.quality === 0 ? 30 : 60);
+    const handBack = auto && manualAuto && !controls.interacting() && now >= holdUntil;
+    if (!dirty && !redraw && !handBack) {
+      if (!playing && ms === lastPosition && !cameraMoving()) return;
+      if ((playing || ms === lastPosition) && now + 0.7 < nextDraw) return;
+    }
+    // Carry the fractional remainder across refreshes (e.g. 144 Hz -> 60 Hz).
+    // Rebase after idle periods instead of trying to catch up on skipped frames.
+    nextDraw = (dirty || redraw || Math.abs(now - nextDraw) >= period ? now : nextDraw) + period;
     if (ms !== lastPosition || !playing || dirty) {
       stamp = now;
       lastPosition = ms;
@@ -285,7 +290,7 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
     // the pointer is released and the hold expires, hand the pose back to the
     // director so it glides to the automatic target from where the user left it.
     let handedBack = false;
-    if (auto && manualAuto && !controls.interacting() && now >= holdUntil) {
+    if (handBack) {
       const handed = controls.snapshot();
       manualAuto = false;
       controls.cancel();
@@ -310,12 +315,16 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
       view,
       palette,
       glyphView,
+      reset || !playing ? 0 : (now - lastDraw) / (period * 60),
     );
     redraw = false;
     dirty = false;
     lastDraw = now;
     prev = time;
     if (!root.classList.contains('is-painted')) root.classList.add('is-ready', 'is-content', 'is-painted');
+  }
+  function cameraMoving() {
+    return auto && !manualAuto ? director.needsFrame() : controls.needsFrame();
   }
   function deactivate() {
     if (!active) return;
@@ -330,7 +339,8 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
   return {
     root,
     update,
-    needsFrame: () => controls.needsFrame() || director.needsFrame() || dirty || redraw,
+    needsFrame: () => cameraMoving() || dirty || redraw ||
+      (manualAuto && !controls.interacting() && performance.now() >= holdUntil),
     activate() {
       if (active) return;
       active = true;

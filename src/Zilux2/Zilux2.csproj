@@ -107,4 +107,19 @@
     <Copy SourceFiles="@(_ZiluxRemotePublishFile)" DestinationFiles="@(_ZiluxRemotePublishFile->'$(PublishDir)web\remote\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildThisFileDirectory)..\..\web\remote\index.html')" />
   </Target>
 
+  <!-- 自动逐词歌词模型资产（MIT，tools/lyric-align 训练产物）：随构建/发布输出到 lyric-align\。 -->
+  <Target Name="CopyLyricAlignAssetsIntoOutput" AfterTargets="Build">
+    <ItemGroup>
+      <_ZiluxLyricAlignAsset Include="$(MSBuildThisFileDirectory)Lyrics\Assets\lyric-align\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ZiluxLyricAlignAsset)" DestinationFiles="@(_ZiluxLyricAlignAsset->'$(OutDir)lyric-align\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="'@(_ZiluxLyricAlignAsset)' != ''" />
+  </Target>
+
+  <Target Name="CopyLyricAlignAssetsIntoPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_ZiluxLyricAlignPublish Include="$(MSBuildThisFileDirectory)Lyrics\Assets\lyric-align\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ZiluxLyricAlignPublish)" DestinationFiles="@(_ZiluxLyricAlignPublish->'$(PublishDir)lyric-align\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="'@(_ZiluxLyricAlignPublish)' != ''" />
+  </Target>
+
 </Project>

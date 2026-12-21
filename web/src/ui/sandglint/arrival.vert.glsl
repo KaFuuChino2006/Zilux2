@@ -3,7 +3,7 @@ precision highp float;
 precision highp int;
 layout(location=0) in vec4 sliceInfo; // atlas row, glyph slice left/right edges, opacity
 layout(location=1) in vec4 poseA;     // letterPose x, y, rotation, scaleX
-layout(location=2) in vec4 poseB;     // scaleY, padding
+layout(location=2) in vec4 poseB;     // scaleY, progress, route, seed
 uniform vec3 iResolution;
 uniform vec4 words[24];
 uniform int glyph3D;
@@ -22,6 +22,7 @@ flat out vec4 glyphPose;
 flat out vec2 glyphScale;
 flat out int row;
 flat out vec2 sliceBounds;
+flat out vec3 gathering;
 out float opacity;
 void main(){
     row=int(sliceInfo.x);
@@ -33,6 +34,7 @@ void main(){
     float pad=min(.5,.46+.04*max(.08,sliceInfo.z-sliceInfo.y));
     vec2 inkCoord=vec2(mix(sliceInfo.y-pad,sliceInfo.z+pad,corner.x),mix(-.78,1.50,corner.y));
     sliceBounds=sliceInfo.yz;
+    gathering=poseB.yzw;
     opacity=sliceInfo.w;
     vec2 local=(inkCoord-vec2(mid,.28))*vec2(poseA.w,poseB.x);
     float c=cos(poseA.z),s=sin(poseA.z);

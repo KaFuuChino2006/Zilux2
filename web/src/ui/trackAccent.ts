@@ -6,6 +6,7 @@
  * 切歌时控制色、页面底色、面板底色一起流过去，不会硬切。
  */
 import type { OnlineTrack } from '../online/types';
+import { rebindCoverUrl } from '../online/artwork';
 import { onPlayer, playerState } from './player';
 import { coverColorsOfUrl, fallbackColors } from './coverColors';
 import { applyAccentColor, currentTheme, readAccentColor, readFollowTrackTheme, THEMES } from './theme';
@@ -90,7 +91,8 @@ async function apply(stateTrack: OnlineTrack | null, force = false, animate = tr
     lastKey = '';
     return;
   }
-  const key = stateTrack ? `${stateTrack.source}:${stateTrack.id}:${stateTrack.cover ?? ''}` : '';
+  // 端口/token 变化后重绑地址也会变：不能沿用过期的取色结果或 lastKey 去重。
+  const key = stateTrack ? `${stateTrack.source}:${stateTrack.id}:${rebindCoverUrl(stateTrack.cover ?? '')}` : '';
   if (!force && key === lastKey) return;
   lastKey = key;
   const mine = ++token;

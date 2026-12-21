@@ -436,6 +436,12 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
   scene.add(motes);
 
   const screens = [];
+  // 换句时舞台上有 4 块歌词屏 + 主屏，每块还要更新"上一句"纹理。过去 10 张
+  // 大画布会在同一帧重绘并上传，造成每次换句一次 70ms+ 的掉帧。把主画布重绘
+  // 和历史纹理刷新分帧做完，画质、纹理分辨率与 MSAA 均保持不变。
+  // 每帧只允许向 GPU 上传一块大歌词画布（主画布重绘或历史纹理二选一）。
+  // 主画面与历史画面全部同帧上传，是换句时 GPU 尖峰的主要来源。
+  const paintBudget = { texture: 1 };
   let warm = false;
   const tvCool = { cream: '#ddf9ff', gold: '#ffcc21', cold: '#38c5ff', dark: '#04132a', screen: '#0b3562' };
   const tvWarm = { cream: '#fff3cb', gold: '#ffac18', cold: '#ff7030', dark: '#210911', screen: '#451807' };
@@ -445,7 +451,7 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
   let tileFrame = 0;
   const glassTime = { value: 0 },
     boot = { value: 1 };
-  function crtGlass(map) {
+  function crtGlass(map, heroTiles = null) {
     const mat = new T.MeshBasicMaterial({ map });
     mat.fx = { value: new T.Vector4() };
     mat.handoff = { value: new T.Vector2() };
@@ -459,7 +465,15 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
       shader.uniforms.signalFX = mat.fx;
       shader.uniforms.handoff = mat.handoff;
       shader.uniforms.singing = mat.singing;
-      shader.uniforms.previousMap = { value: mat.history ?? map };
+      if (heroTiles) {
+        for (let i = 0; i < 4; i++) {
+          shader.uniforms['heroMain' + i] = { value: heroTiles.main[i] };
+          shader.uniforms['heroPrev' + i] = { value: heroTiles.history[i] };
+        }
+        shader.uniforms.previousMap = { value: heroTiles.history[0] };
+      } else {
+        shader.uniforms.previousMap = { value: mat.history ?? map };
+      }
       shader.uniforms.lyricWipe = mat.progress;
       shader.uniforms.ink = mat.ink;
       shader.uniforms.glitchStyle = mat.style;
@@ -473,7 +487,21 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
           '#include <project_vertex>',
           '#include <project_vertex>\n vec2 uvq=uv-.5;gleamN=normalMatrix*(cross(faceY,faceX)+faceX*uvq.x*.36+faceY*uvq.y*.33);gleamV=-mvPosition.xyz;',
         );
+      const tileDefs = heroTiles
+        ? 'uniform sampler2D heroMain0,heroMain1,heroMain2,heroMain3,heroPrev0,heroPrev1,heroPrev2,heroPrev3;\n' +
+          'vec4 signalHero(sampler2D a,sampler2D b,sampler2D c,sampler2D d,vec2 uv,vec2 dx,vec2 dy){\n' +
+          ' vec2 suv=clamp(uv,0.0,1.0); vec2 h=suv*2.0; vec2 idx=min(floor(h),vec2(1.0));\n' +
+          ' vec2 luv=clamp(h-idx,0.0,1.0); vec2 gdx=dx*2.0; vec2 gdy=dy*2.0;\n' +
+          ' vec4 ca=textureGrad(a,luv,gdx,gdy), cb=textureGrad(b,luv,gdx,gdy), cc=textureGrad(c,luv,gdx,gdy), cd=textureGrad(d,luv,gdx,gdy);\n' +
+          ' vec4 top=mix(ca,cb,step(.5,idx.x)), bot=mix(cc,cd,step(.5,idx.x));\n' +
+          ' return mix(top,bot,step(.5,idx.y));\n' +
+          '}\n' +
+          '#define signalMain(uv,dx,dy) signalHero(heroMain0,heroMain1,heroMain2,heroMain3,uv,dx,dy)\n' +
+          '#define signalPrev(uv,dx,dy) signalHero(heroPrev0,heroPrev1,heroPrev2,heroPrev3,uv,dx,dy)\n'
+        : '#define signalMain(uv,dx,dy) textureGrad(map,uv,dx,dy)\n' +
+          '#define signalPrev(uv,dx,dy) textureGrad(previousMap,uv,dx,dy)\n';
       shader.fragmentShader =
+        tileDefs +
         'uniform float glassTime,boot;uniform vec3 lyricWipe,ink; varying vec3 gleamN;varying vec3 gleamV;\n' +
         'uniform vec4 signalFX,glitchStyle;uniform vec2 handoff,singing;uniform sampler2D previousMap;\n' +
         shader.fragmentShader.replace('#include <map_fragment>', crtSample).replace(
@@ -501,6 +529,12 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
  #include <opaque_fragment>`,
         );
     };
+    // All CRT materials share the same onBeforeCompile() source text. Without
+    // a distinct cache key the hero material reuses a side screen's compiled
+    // program (one whole-screen texture) and stretches only tile 0 over the
+    // big TV. Keep the tiled hero shader in its own program cache bucket.
+    mat.customProgramCacheKey = () =>
+      heroTiles ? 'zilux-signal-hero-tiles-1' : 'zilux-signal-crt-single-1';
     return mat;
   }
 
@@ -1523,32 +1557,67 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
     const tile = [101, 2, 4, 5].indexOf(no),
       hero = no === 300,
       lyric = tile >= 0 || hero;
-    const c = canvas(hero ? 1024 : lyric ? 512 : 256, hero ? 800 : lyric ? 400 : 200),
-      g = c.getContext('2d'),
-      map = new T.CanvasTexture(c);
-    map.flipY = false;
-    map.colorSpace = T.SRGBColorSpace;
-    if (!lyric) {
-      // Small side screens animate at a lower cadence; skip mipmaps so each
-      // repaint only uploads one level and does not stall the frame.
-      map.generateMipmaps = false;
-      map.minFilter = T.LinearFilter;
-      map.anisotropy = 1;
-      g.scale(0.5, 0.5);
+    let c, g, map, mat, history = null;
+    let heroFull = null, heroHistFull = null, heroFullCtx = null, heroHistCtx = null;
+    let heroMainTiles = null, heroHistTiles = null;
+    if (hero) {
+      // hero 大屏原稿按 1024×800 绘制，但拆成 2×2 的四张 512×400 纹理，
+      // 逐帧拷贝并上传，避免单帧整张 1024×800 上传顶出 30ms 的 GPU 尖峰。
+      heroFull = canvas(1024, 800);
+      // 原稿留在 CPU 内存里绘制；Tile 画布仍由 GPU 承载，逐块上传。
+      heroFullCtx = heroFull.getContext('2d', { willReadFrequently: true });
+      heroHistFull = canvas(1024, 800);
+      heroHistCtx = heroHistFull.getContext('2d', { willReadFrequently: true });
+      const mkTile = () => {
+        const cv = canvas(512, 400);
+        const tx = new T.CanvasTexture(cv);
+        tx.flipY = false;
+        tx.colorSpace = T.SRGBColorSpace;
+        tx.anisotropy = 4;
+        return { cv, ctx: cv.getContext('2d'), tex: tx };
+      };
+      heroMainTiles = [mkTile(), mkTile(), mkTile(), mkTile()];
+      heroHistTiles = [mkTile(), mkTile(), mkTile(), mkTile()];
+      c = heroFull;
+      g = heroFullCtx;
+      map = heroMainTiles[0].tex;
+      mat = crtGlass(map, {
+        main: heroMainTiles.map((x) => x.tex),
+        history: heroHistTiles.map((x) => x.tex),
+      });
+      mat.history = heroHistTiles[0].tex;
     } else {
-      map.anisotropy = 4;
-    }
-    const mat = crtGlass(map);
-    // The previous cue is a second static texture, never a per-frame
-    // canvas copy. Repaint from the score on seeks and palette changes.
-    const history = lyric ? canvas(c.width, c.height) : null;
-    if (history) {
-      mat.history = new T.CanvasTexture(history);
-      mat.history.flipY = false;
-      mat.history.colorSpace = T.SRGBColorSpace;
+      c = canvas(lyric ? 512 : 256, lyric ? 400 : 200);
+      g = c.getContext('2d');
+      map = new T.CanvasTexture(c);
+      map.flipY = false;
+      map.colorSpace = T.SRGBColorSpace;
+      if (!lyric) {
+        // Small side screens animate at a lower cadence; skip mipmaps so each
+        // repaint only uploads one level and does not stall the frame.
+        map.generateMipmaps = false;
+        map.minFilter = T.LinearFilter;
+        map.anisotropy = 1;
+        g.scale(0.5, 0.5);
+      } else {
+        map.anisotropy = 4;
+      }
+      mat = crtGlass(map);
+      // The previous cue is a second static texture, never a per-frame
+      // canvas copy. Repaint from the score on seeks and palette changes.
+      history = lyric ? canvas(c.width, c.height) : null;
+      if (history) {
+        mat.history = new T.CanvasTexture(history);
+        mat.history.flipY = false;
+        mat.history.colorSpace = T.SRGBColorSpace;
+      }
     }
     let old = -1, lastColors = null,
       lastCue = null, lastBackdrop = null, lastPaintAt = 0;
+    // pending: 等待重绘主画布的任务。
+    // pendingHistory: 等待上传的历史纹理（upload=true 时位图已从主画布拷好）。
+    let pending = null, pendingHistory = null;
+    const heroMainQueue = [], heroHistQueue = [];
     const rows = [];
     const number = no === 1 || no === 202;
     const sidePhase = (((no * 0.6180339887) % 1) + 1) % 1;
@@ -1569,31 +1638,120 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
       const colors = displayFace ?? (warm ? tvWarm : tvCool);
       const backdrop = lyric ? frame.backdrop : undefined;
       const now = performance.now();
-      if (lyric) {
+      if (hero) {
         const structural = old !== 0 || lastCue !== cue || lastBackdrop !== backdrop;
-        let repaint = structural;
-        if (!repaint && lastColors !== colors) {
+        const queueBusy = heroMainQueue.length > 0 || heroHistQueue.length > 0;
+        if (structural) {
+          pending = { cue, index, colors, backdrop };
+        } else if (!pending && !queueBusy && lastColors !== colors && now - lastPaintAt >= 240) {
+          pending = { cue, index, colors, backdrop };
+        }
+        if (!queueBusy && pending) {
+          const job = pending;
+          pending = null;
+          // 换句时先把上一句的完成稿快照到历史源画布，再覆盖主原稿。
+          const fresh = old === 0 && frame.previous &&
+            (job.cue !== lastCue || job.backdrop !== lastBackdrop);
+          if (fresh) {
+            heroHistCtx.save();
+            heroHistCtx.setTransform(1, 0, 0, 1, 0, 0);
+            heroHistCtx.globalCompositeOperation = 'copy';
+            heroHistCtx.drawImage(heroFull, 0, 0);
+            heroHistCtx.restore();
+            for (let i = 0; i < 4; i++) {
+              heroHistQueue.push({ tile: heroHistTiles[i], src: heroHistFull, col: i % 2, row: i >> 1 });
+            }
+            mat.lastPrevious = frame.previous;
+            mat.previousColors = job.colors;
+            mat.lastBackdrop = job.backdrop;
+          }
+          old = 0;
+          lastColors = job.colors;
+          lastCue = job.cue;
+          lastBackdrop = job.backdrop;
+          rows.length = 0;
+          paint(heroFullCtx, job.cue, job.index, 0, job.colors, rows, job.backdrop);
+          for (let i = 0; i < 4; i++) {
+            heroMainQueue.push({ tile: heroMainTiles[i], src: heroFull, col: i % 2, row: i >> 1 });
+          }
+          lastPaintAt = now;
+          // 这一帧留给全尺寸原稿的 2D 绘制，不上传，也不让别的屏幕抢上传。
+          paintBudget.texture = 0;
+        } else if (!queueBusy && !pending && old === 0 && frame.previous) {
+          const previousChanged = mat.lastPrevious !== frame.previous;
+          const historyColorChanged =
+            mat.previousColors !== colors || mat.lastBackdrop !== backdrop;
+          if (previousChanged || (historyColorChanged && !paletteSettling)) {
+            paint(heroHistCtx, frame.previous, index - 1, 0, colors, null, backdrop);
+            for (let i = 0; i < 4; i++) {
+              heroHistQueue.push({ tile: heroHistTiles[i], src: heroHistFull, col: i % 2, row: i >> 1 });
+            }
+            mat.lastPrevious = frame.previous;
+            mat.previousColors = colors;
+            mat.lastBackdrop = backdrop;
+            paintBudget.texture = 0;
+          }
+        }
+        // 逐帧上传：先主画布四块，再历史画布四块。
+        if (paintBudget.texture > 0) {
+          const queue = heroMainQueue.length ? heroMainQueue : heroHistQueue;
+          if (queue.length) {
+            const job = queue.shift();
+            job.tile.ctx.save();
+            job.tile.ctx.setTransform(1, 0, 0, 1, 0, 0);
+            job.tile.ctx.globalCompositeOperation = 'copy';
+            job.tile.ctx.drawImage(job.src, job.col * 512, job.row * 400, 512, 400, 0, 0, 512, 400);
+            job.tile.ctx.restore();
+            job.tile.tex.needsUpdate = true;
+            paintBudget.texture--;
+          }
+        }
+      } else if (lyric) {
+        const structural = old !== 0 || lastCue !== cue || lastBackdrop !== backdrop;
+        if (structural) {
+          pending = { cue, index, colors, backdrop };
+          // 此刻主画布仍是上一句的完成稿：先把位图拷进历史画布，但不上传 GPU。
+          // 上传留到后面的空帧，避免主画布与历史纹理在同一帧一起顶到 GPU。
+          if (old === 0 && history && frame.previous && (cue !== lastCue || backdrop !== lastBackdrop)) {
+            const hg = history.getContext('2d');
+            hg.save();
+            hg.setTransform(1, 0, 0, 1, 0, 0);
+            hg.globalCompositeOperation = 'copy';
+            hg.drawImage(c, 0, 0);
+            hg.restore();
+            pendingHistory = { upload: true, previous: frame.previous, colors, backdrop };
+          } else {
+            pendingHistory = null;
+          }
+        } else if (!pending && lastColors !== colors) {
           // Palette fade changes the baked colors every frame. Repaint these
           // large canvases at a throttled, per-screen staggered cadence so a
           // color transition never triggers a repaint storm.
           const gap = hero ? 240 : 150 + ((no * 17) % 4) * 24;
-          if (now - lastPaintAt >= gap) repaint = true;
+          if (now - lastPaintAt >= gap) pending = { cue, index, colors, backdrop };
         }
-        if (repaint) {
+        if (pending && paintBudget.texture > 0) {
+          const job = pending;
+          pending = null;
           old = 0;
-          lastColors = colors;
-          lastCue = cue;
-          lastBackdrop = backdrop;
+          lastColors = job.colors;
+          lastCue = job.cue;
+          lastBackdrop = job.backdrop;
           rows.length = 0;
-          paint(g, cue, index, 0, colors, rows, backdrop);
+          paint(g, job.cue, job.index, 0, job.colors, rows, job.backdrop);
           map.needsUpdate = true;
           lastPaintAt = now;
+          paintBudget.texture--;
         }
       } else {
         // Spread small-screen ident animation over phase-shifted ticks (~9 fps)
         // and never repaint just because a palette fade changed colors.
         const ticks = Math.floor(t * 9 + sidePhase);
-        if (old !== ticks || lastCue !== cue) {
+        // Side CRTs repaint on phase-shifted ticks only. Forcing every side
+        // screen to repaint on a cue change uploads all of them in one frame,
+        // which stalls the stage right when the lyric cut animation starts.
+        // Letting each screen catch up on its own tick keeps uploads spread.
+        if (old !== ticks && paintBudget.texture > 0) {
           old = ticks;
           lastColors = colors;
           lastCue = cue;
@@ -1602,25 +1760,41 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
           paint(g, cue, index, ticks, colors, rows, backdrop);
           map.needsUpdate = true;
           lastPaintAt = now;
+          paintBudget.texture--;
         }
       }
       if (!lyric) return;
-      const previousChanged = mat.lastPrevious !== frame.previous;
-      const historyColorChanged =
-        mat.previousColors !== colors || mat.lastBackdrop !== backdrop;
-      if (
-        frame.previous &&
-        (previousChanged || (historyColorChanged && !paletteSettling))
-      ) {
-        paint(history.getContext('2d'), frame.previous, index - 1, 0, colors, null, backdrop);
-        mat.history.needsUpdate = true;
-        mat.lastPrevious = frame.previous;
-        mat.previousColors = colors;
-        mat.lastBackdrop = backdrop;
+      if (!hero) {
+        const previousChanged = mat.lastPrevious !== frame.previous;
+        const historyColorChanged =
+          mat.previousColors !== colors || mat.lastBackdrop !== backdrop;
+        if (
+          !pending &&
+          !pendingHistory &&
+          old === 0 &&
+          frame.previous &&
+          (previousChanged || (historyColorChanged && !paletteSettling))
+        ) {
+          pendingHistory = { previous: frame.previous, index: index - 1, colors, backdrop };
+        }
+        if (pendingHistory && paintBudget.texture > 0) {
+          const job = pendingHistory;
+          pendingHistory = null;
+          if (!job.upload) {
+            paint(history.getContext('2d'), job.previous, job.index, 0, job.colors, null, job.backdrop);
+          }
+          mat.history.needsUpdate = true;
+          mat.lastPrevious = job.previous;
+          mat.previousColors = job.colors;
+          mat.lastBackdrop = job.backdrop;
+          paintBudget.texture--;
+        }
       }
       mat.progress.value.z = hero && cue.rows[1].text ? 2 : 1;
-      follow(rows[0], progress[hero ? 4 : tile], 0, frame.reduced);
-      if (hero) follow(rows[1], progress[5], 1, frame.reduced);
+      if (lastCue === cue) {
+        follow(rows[0], progress[hero ? 4 : tile], 0, frame.reduced);
+        if (hero) follow(rows[1], progress[5], 1, frame.reduced);
+      }
     }
     function paint(g, cue, index, ticks, colors, metrics, backdrop) {
       const { cream, gold, cold, dark, screen } = colors;
@@ -1799,6 +1973,8 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
   tv.position.set(0, 0.641 - geo.boundingBox.min.y * tv.scale.y, -1.397);
   tv.castShadow = tv.receiveShadow = true;
   model.add(tv);
+  // 主大屏优先更新；其余屏幕保持原有稳定顺序。
+  screens.sort((a, b) => Number(b.hero) - Number(a.hero));
   const trim = new T.Mesh(new T.TorusGeometry(0.561, 0.009, 8, 96), new T.MeshBasicMaterial({ color: 0xffbc26 }));
   trim.rotation.x = Math.PI / 2;
   trim.position.set(0, 0.624, -1.387);
@@ -2543,6 +2719,7 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
     const { face, elapsed, invert, intro, reduced } = frame;
     const time = reduced ? 0 : frame.time;
     tileFrame++;
+    paintBudget.texture = 1;
     boot.value = smooth(0.16 + intro * 5.6);
     const spinning = elapsed >= 0,
       returning = face === 1;

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Zilux2.Analysis;
+using Zilux2.Lyrics;
 using Zilux2.Online.Account;
 using Zilux2.Online.Library;
 using Zilux2.Online.Soda;
@@ -23,6 +24,7 @@ internal sealed class OnlineMusicService : IDisposable
     private DownloadService? _download;
     private TrackAnalysisService? _analysis;
     private StemSeparationService? _stems;
+    private LyricAlignService? _lyricAlign;
     private Zilux2.Wallpaper.WallpaperHost? _wallpaper;
     private Zilux2.Settings.SettingsService? _settings;
     private CancellationTokenSource? _accountVerifyCts;
@@ -158,7 +160,9 @@ internal sealed class OnlineMusicService : IDisposable
                 rel => LocalPathResolver?.Invoke(rel));
             // 离线 2 轨人声分离：只借用分析服务的解析/下载，窗口解码与缓存都在 Stems 里。
             _stems = new StemSeparationService(_analysis);
-            var server = new LocalMusicServer(_providers, Sources, token, Accounts, Library, _download, _analysis, _stems)
+            // 自动逐词歌词：复用分析服务的曲目解析/下载与解码管线。
+            _lyricAlign = new LyricAlignService(_analysis);
+            var server = new LocalMusicServer(_providers, Sources, token, Accounts, Library, _download, _analysis, _stems, _lyricAlign)
             {
                 // Lambda 每次都读属性：WebViewHost 在窗口创建后才接线，而服务更早 Start。
                 LocalPathResolver = rel => LocalPathResolver?.Invoke(rel),
@@ -187,7 +191,18 @@ internal sealed class OnlineMusicService : IDisposable
                 OnlineHttp.Error("start cleanup failed", disposeException);
             }
 
-            // 先撤人声分离（它会等下正在跑的窗口推理），再撤分析服务。
+            // 先撤人声分离（它会等下正在跑的窗口推理），再撤分析与逐词对齐服务。
+            try
+            {
+                _lyricAlign?.Dispose();
+            }
+            catch (Exception disposeException)
+            {
+                OnlineHttp.Error("lyric align cleanup failed", disposeException);
+            }
+
+            _lyricAlign = null;
+
             try
             {
                 _stems?.Dispose();
@@ -298,7 +313,18 @@ internal sealed class OnlineMusicService : IDisposable
         _server = null;
         Endpoint = null;
 
-        // 分析/分离任务可能在写缓存/下载音频，先撤它们再撤下载与账号。
+        // 分析/分离/逐词对齐任务可能在写缓存/下载音频，先撤它们再撤下载与账号。
+        try
+        {
+            _lyricAlign?.Dispose();
+        }
+        catch (Exception exception)
+        {
+            OnlineHttp.Error("lyric align dispose failed", exception);
+        }
+
+        _lyricAlign = null;
+
         try
         {
             _stems?.Dispose();

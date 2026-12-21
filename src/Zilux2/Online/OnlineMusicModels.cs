@@ -101,6 +101,43 @@ internal sealed class ErrorResponse
     [JsonPropertyName("message")] public string Message { get; init; } = string.Empty;
 }
 
+// 「设置 → 开发者选项 → API 响应检测」：逐个平台调用一次只读搜索接口后的结果。
+internal sealed class SourceProbeItem
+{
+    [JsonPropertyName("source")] public string Source { get; init; } = string.Empty;
+
+    [JsonPropertyName("label")] public string Label { get; init; } = string.Empty;
+
+    [JsonPropertyName("short")] public string Short { get; init; } = string.Empty;
+
+    [JsonPropertyName("accent")] public string Accent { get; init; } = string.Empty;
+
+    [JsonPropertyName("api")] public string Api { get; init; } = string.Empty;
+
+    // 接口是否给出了正常响应：ok（有结果）与 empty（有响应但无结果）均为 true。
+    [JsonPropertyName("ok")] public bool Ok { get; init; }
+
+    // ok | empty | timeout | error
+    [JsonPropertyName("status")] public string Status { get; init; } = "error";
+
+    [JsonPropertyName("latencyMs")] public long LatencyMs { get; init; }
+
+    [JsonPropertyName("tracks")] public int Tracks { get; init; }
+
+    [JsonPropertyName("message")] public string Message { get; init; } = string.Empty;
+}
+
+internal sealed class SourceProbeResponse
+{
+    [JsonPropertyName("checkedAt")] public string CheckedAt { get; init; } = string.Empty;
+
+    [JsonPropertyName("query")] public string Query { get; init; } = string.Empty;
+
+    [JsonPropertyName("tookMs")] public long TookMs { get; init; }
+
+    [JsonPropertyName("sources")] public List<SourceProbeItem> Sources { get; init; } = [];
+}
+
 internal sealed class OnlineEventPayload
 {
     [JsonPropertyName("port")] public int Port { get; init; }
@@ -145,6 +182,8 @@ internal sealed class HostFontsMessage
 [JsonSerializable(typeof(SearchResponse))]
 [JsonSerializable(typeof(LyricResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(SourceProbeItem))]
+[JsonSerializable(typeof(SourceProbeResponse))]
 [JsonSerializable(typeof(OnlineEventPayload))]
 [JsonSerializable(typeof(HostOnlineMessage))]
 [JsonSerializable(typeof(DownloadListResponse))]

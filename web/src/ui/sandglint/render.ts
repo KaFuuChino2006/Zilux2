@@ -3,12 +3,17 @@ import type { colors, Settings } from './settings';
 import common from './common.glsl?raw';
 import fluid from './fluid.glsl?raw';
 import flakes from './flakes.glsl?raw';
+import origins from './origins.glsl?raw';
 import lens from './lens.glsl?raw';
 import refine from './refine.glsl?raw';
 import image from './image.glsl?raw';
+import grain from './grain.glsl?raw';
 import ink from './ink.glsl?raw';
 import arrival from './arrival.glsl?raw';
 import arrivalVertex from './arrival.vert.glsl?raw';
+import gather from './gather.glsl?raw';
+import motesVertex from './motes.vert.glsl?raw';
+import motes from './motes.glsl?raw';
 import type { Lettering } from './score';
 
 const vertex = `#version 300 es
@@ -21,7 +26,6 @@ uniform sampler2D iChannel0,iChannel1,iChannel2;
 uniform vec3 iResolution;
 uniform float iTime,iTimeDelta;
 uniform int iFrame;
-out vec4 resultColor;
 `;
 const main = '\nvoid main(){mainImage(resultColor,gl_FragCoord.xy);}';
 
@@ -29,7 +33,7 @@ function compileProgram(gl: WebGL2RenderingContext, body: string, vert = vertex)
   const p = gl.createProgram()!;
   for (const [kind, src] of [
     [gl.VERTEX_SHADER, vert],
-    [gl.FRAGMENT_SHADER, header + common + '\n' + body + main],
+    [gl.FRAGMENT_SHADER, header + 'layout(location=0) out vec4 resultColor;\n' + common + '\n' + body + main],
   ] as const) {
     const shader = gl.createShader(kind)!;
     gl.shaderSource(shader, src);
@@ -56,8 +60,10 @@ function finishProgram(gl: WebGL2RenderingContext, p: WebGLProgram) {
     'iChannel1',
     'iChannel2',
     'iResolution',
+    'sheetSize',
     'iTime',
     'iTimeDelta',
+    'frameCost',
     'iFrame',
     'lyricDelta',
     'wordCount',
@@ -84,9 +90,11 @@ function finishProgram(gl: WebGL2RenderingContext, p: WebGLProgram) {
     'WORD_SHADOW',
     'bevel',
     'letterTint',
+    'sandStyle',
     'flyingMask',
     'bloomAmount',
     'filmGrain',
+    'grainMap',
     'brightness',
     'sceneTint',
     'glyph3D',
@@ -96,18 +104,30 @@ function finishProgram(gl: WebGL2RenderingContext, p: WebGLProgram) {
   const u = Object.fromEntries(uniforms.map((k) => [k, gl.getUniformLocation(p, k)]));
   gl.useProgram(p);
   for (let i = 0; i < 3; i++) gl.uniform1i(u['iChannel' + i], i);
+  if (u.grainMap) gl.uniform1i(u.grainMap, 3);
   return { p, u };
 }
 
+const GRAIN = 7,
+  FLOW_GRID = 8;
+
 /**
- * Linking six large programs synchronously blocks the main thread for about a
+ * Linking large programs synchronously blocks the main thread for about a
  * second in ANGLE/WebView2. Queue all links, then wait for
  * KHR_parallel_shader_compile so opening the lyrics page keeps painting its
  * transition instead of freezing on the first shader.
  */
-async function linkPrograms(gl: WebGL2RenderingContext) {
-  const bodies = [fluid, flakes, lens, refine, ink + image, ink + arrival];
-  const compiled = bodies.map((body, i) => compileProgram(gl, body, i === 5 ? arrivalVertex : vertex));
+async function linkPrograms(gl: WebGL2RenderingContext, grid: boolean) {
+  const flakesPass = (grid ? '#define READ_GRID\n' : '') + origins + '\n' + flakes;
+  const bodies = [fluid, flakesPass, lens, refine, gather + ink + image, gather + ink + arrival, motes, grain];
+  if (grid) bodies.push('#define WRITE_GRID\n' + origins);
+  const compiled = bodies.map((body, i) =>
+    compileProgram(
+      gl,
+      body,
+      i === 6 ? header + common + gather + motesVertex : i === 5 ? arrivalVertex : vertex,
+    ),
+  );
   const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null;
   if (parallel) {
     while (compiled.some((p) => !gl.getProgramParameter(p, parallel.COMPLETION_STATUS_KHR))) {
@@ -141,7 +161,10 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
   )
     throw Error('流麻闪粉需要 WebGL2 浮点渲染');
   const gl = context;
-  const programs = await linkPrograms(gl);
+  // Half floats can't preserve sub-pixel motion at world-space distances.
+  // Keep the original per-pixel backtrace on half-float-only devices.
+  const grid = !!gl.getExtension('EXT_color_buffer_float');
+  const programs = await linkPrograms(gl, grid);
   if (gl.isContextLost()) throw Error('流麻闪粉 WebGL 上下文已丢失');
   const quads = gl.createVertexArray();
   const instances = gl.createBuffer();
@@ -159,23 +182,39 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     lastTime = -1,
     w = 0,
     h = 0;
-  function target(mips: boolean) {
-    const tex = texture(gl, mips);
+  function target(maxLod = 0, width = w, height = h, kind: 'layer' | 'flow' | 'grain' = 'layer') {
     const fbo = gl.createFramebuffer()!;
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    function attach(index: number) {
+      const tex = texture(gl, maxLod > 0);
+      if (maxLod) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, maxLod);
+      if (kind === 'flow') {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, index ? gl.RG32F : gl.RGBA32F, width, height);
+      } else if (kind === 'grain') {
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB10_A2, width, height);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      }
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + index, gl.TEXTURE_2D, tex, 0);
+      return tex;
+    }
+    const tex = attach(0);
+    const distant = kind === 'flow' ? attach(1) : null;
+    if (distant) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('浮点帧缓冲不可用');
-    return { tex, fbo, mips };
+    return { tex, fbo, maxLod, width, height, distant };
   }
   type Target = ReturnType<typeof target>;
   let layers: Target[] = [];
-  function clear() {
-    for (const layer of layers) {
-      gl.deleteTexture(layer.tex);
-      gl.deleteFramebuffer(layer.fbo);
-    }
-    layers = [];
+  let field: Target | undefined, grainLayer: Target | undefined;
+  let denseField = false;
+  function free(layer?: Target) {
+    if (!layer) return;
+    gl.deleteTexture(layer.tex);
+    gl.deleteTexture(layer.distant);
+    gl.deleteFramebuffer(layer.fbo);
   }
   let previous: Camera | undefined;
   function draw(
@@ -187,6 +226,7 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     view: Camera,
     palette: ReturnType<typeof colors>,
     glyphView?: Camera,
+    frameCost = dt,
   ) {
     const s = settings;
     const ratio = Math.min(
@@ -196,10 +236,11 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     const width = Math.max(2, 2 * Math.round((canvas.width * ratio) / 2)),
       height = Math.max(2, 2 * Math.round((canvas.height * ratio) / 2));
     if (width !== w || height !== h) {
-      clear();
+      layers.forEach(free);
       w = width;
       h = height;
-      layers = [target(false), target(false), target(true), target(false), target(true)];
+      // The lens reads up to LOD .9 and bloom up to LOD 5.
+      layers = [target(), target(), target(1), target(), target(5)];
       reset = true;
     }
     if (reset) frame = 0;
@@ -227,8 +268,8 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
       const ctx = gl;
       const { p, u } = programs[index];
       ctx.bindFramebuffer(ctx.FRAMEBUFFER, out?.fbo ?? null);
-      const x = out ? w : canvas.width,
-        y = out ? h : canvas.height;
+      const x = out ? out.width : canvas.width,
+        y = out ? out.height : canvas.height;
       ctx.viewport(0, 0, x, y);
       ctx.useProgram(p);
       ctx.uniform3f(u.iResolution, x, y, 1);
@@ -240,12 +281,14 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
       if (u.glyph3D) ctx.uniform1i(u.glyph3D, glyph3D);
       if (u.glyphBasis) ctx.uniformMatrix3fv(u.glyphBasis, false, glyphMatrix);
       if (u.glyphEye) ctx.uniform3fv(u.glyphEye, glyphLive.eye);
-      if (index === 0 || index === 1) {
+      if (index === FLOW_GRID) ctx.uniform2f(u.sheetSize, w, h);
+      if (index === 0 || index === 1 || index === FLOW_GRID) {
         ctx.uniform1f(u.FLOW_SPEED, s.speed * 0.01);
         ctx.uniform1f(u.swirlAmount, s.swirl * 0.01);
         ctx.uniform1i(u.flowMode, s.flow);
       }
       if (index === 0) {
+        ctx.uniform1f(u.frameCost, frameCost);
         ctx.uniformMatrix3fv(u.prevBasis, false, [...old.right, ...old.up, ...old.forward]);
         ctx.uniform3fv(u.prevEye, old.eye);
         ctx.uniform1f(u.WELL_INK, s.ink * 0.01);
@@ -258,7 +301,8 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
         ctx.uniform1f(u.FOCUS, 1 + view.distance * (1.2 + s.focus * 0.006));
         ctx.uniform1f(u.APERTURE, (0.00059 * s.aperture * view.distance) / 2.129);
       }
-      if (index >= 4) {
+      if (index >= 4 && index <= 6) {
+        ctx.uniform4f(u.sandStyle, s.finish, s.luster * 0.01, s.foil * 0.01, s.motion * 0.01);
         ctx.uniform1f(u.WORD_SHADOW, s.shadow * 0.01);
         ctx.uniform1f(u.bevel, s.bevel * 0.25);
         ctx.uniform1f(u.letterTint, s.tint * 0.01);
@@ -273,7 +317,7 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
         ctx.uniform1i(u.vortexCount, text.vortexCount);
         if (text.vortexCount) ctx.uniform4fv(u.vortices, text.vortices, 0, text.vortexCount * 4);
       }
-      if (u.wordCount || index === 5) {
+      if (u.wordCount || index === 5 || index === 6) {
         ctx.uniform1i(u.wordCount, text.count);
         ctx.uniform1f(u.RELEASE, s.dissolve * 0.001);
         ctx.uniform3fv(u.WORD_COLORS, palette.rgb);
@@ -284,34 +328,62 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
         ctx.activeTexture(ctx.TEXTURE0 + i);
         ctx.bindTexture(ctx.TEXTURE_2D, texture);
       });
-      if (index === 5) {
+      if (index === 5 || index === 6) {
         const { values, count } = text.flights;
         ctx.bindVertexArray(quads);
         ctx.bindBuffer(ctx.ARRAY_BUFFER, instances);
-        ctx.bufferData(ctx.ARRAY_BUFFER, values, ctx.STREAM_DRAW, 0, count * 12);
         ctx.enable(ctx.BLEND);
-        ctx.blendFunc(ctx.ONE, ctx.ONE_MINUS_SRC_ALPHA);
-        ctx.drawArraysInstanced(ctx.TRIANGLE_STRIP, 0, 4, count);
+        if (index === 6) {
+          const { grains, gathering } = text.flights;
+          ctx.bufferData(ctx.ARRAY_BUFFER, grains, ctx.STREAM_DRAW, 0, gathering * 12);
+          ctx.blendFunc(ctx.ONE, ctx.ONE);
+          ctx.drawArraysInstanced(ctx.POINTS, 0, Math.round([11, 23, 32][s.quality] * s.grains), gathering);
+        } else {
+          ctx.bufferData(ctx.ARRAY_BUFFER, values, ctx.STREAM_DRAW, 0, count * 12);
+          ctx.blendFunc(ctx.ONE, ctx.ONE_MINUS_SRC_ALPHA);
+          ctx.drawArraysInstanced(ctx.TRIANGLE_STRIP, 0, 4, count);
+        }
         ctx.disable(ctx.BLEND);
         ctx.bindVertexArray(null);
       } else ctx.drawArrays(ctx.TRIANGLES, 0, 3);
-      if (out?.mips) {
+      if (out?.maxLod) {
         ctx.bindTexture(ctx.TEXTURE_2D, out.tex);
         ctx.generateMipmap(ctx.TEXTURE_2D);
       }
     }
+    if (s.grain && (grainLayer?.width !== canvas.width || grainLayer.height !== canvas.height)) {
+      free(grainLayer);
+      grainLayer = target(0, canvas.width, canvas.height, 'grain');
+      pass(GRAIN, grainLayer, []);
+    }
+    if (grid) {
+      // Oblique views and tight vortices have more curvature in screen space.
+      // Use hysteresis so camera breathing cannot churn allocations at the boundary.
+      denseField = !!s.swirl || -view.forward[1] < (denseField ? 0.76 : 0.68);
+      const pitch = denseField ? 2 : 5;
+      const cols = Math.ceil(w / pitch) + 3,
+        rows = Math.ceil(h / pitch) + 3;
+      if (field?.width !== cols || field.height !== rows) {
+        free(field);
+        field = target(0, cols, rows, 'flow');
+      }
+    }
     pass(0, a, [prev.tex, atlas]);
-    pass(1, b, [a.tex]);
+    if (field) pass(FLOW_GRID, field, []);
+    pass(1, b, field ? [a.tex, field.tex, field.distant!] : [a.tex]);
     pass(2, c, [b.tex, a.tex]);
     pass(3, d, [c.tex, b.tex, a.tex]);
-    pass(4, null, [d.tex, atlas, a.tex]);
+    pass(4, null, [d.tex, atlas, a.tex, grainLayer?.tex ?? d.tex]);
     if (text.flights.count) pass(5, null, [d.tex, atlas]);
+    if (text.flights.gathering && s.grains > 0) pass(6, null, [d.tex, atlas]);
     frame++;
   }
   return {
     draw,
     dispose() {
-      clear();
+      layers.forEach(free);
+      free(field);
+      free(grainLayer);
       gl.deleteBuffer(instances);
       gl.deleteVertexArray(quads);
       gl.deleteTexture(atlas);

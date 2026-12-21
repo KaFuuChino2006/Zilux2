@@ -111,7 +111,7 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
         set => _queryInterval = value < MinQueryInterval ? MinQueryInterval : value;
     }
 
-    /// <summary>单次接收阻塞切片，默认 250ms；决定 Stop/Refresh 的响应延迟与快照刷新节奏。</summary>
+    /// <summary>单次接收阻塞切片，默认 100ms；决定 Stop/Refresh 的响应延迟与追问/快照刷新节奏。</summary>
     public TimeSpan ReceiveSlice
     {
         get => _receiveSlice;
@@ -124,7 +124,7 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
     private static readonly TimeSpan MinReceiveSlice = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan MaxReceiveSlice = TimeSpan.FromSeconds(5);
     private TimeSpan _queryInterval = TimeSpan.FromSeconds(5);
-    private TimeSpan _receiveSlice = TimeSpan.FromMilliseconds(250);
+    private TimeSpan _receiveSlice = TimeSpan.FromMilliseconds(100);
 
     /// <summary>本次浏览的服务类型。</summary>
     public IReadOnlyList<string> ServiceTypes => _serviceTypes;
@@ -342,20 +342,84 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
             Trace($"[discovery] 本机参与组播的网卡:\n{probe.DescribeInterfaces()}");
 
             var packets = new List<MdnsProbePacket>(8);
-            DateTimeOffset lastQuery = DateTimeOffset.MinValue;
+            DateTimeOffset nextQuery = DateTimeOffset.MinValue;
             DateTimeOffset lastSnapshot = DateTimeOffset.MinValue;
             DateTimeOffset lastNetworkCheck = DateTimeOffset.UtcNow;
             bool firstCycle = true;
+            int quickQueriesRemaining = 0;
+            var followUps = new Dictionary<string, (DateTimeOffset LastAsked, int Attempts)>(StringComparer.OrdinalIgnoreCase);
+            const int MaxFollowUpAttempts = 4;
+            const int MaxFollowUpsPerBurst = 48;
+            TimeSpan followUpCooldown = TimeSpan.FromMilliseconds(600);
+
+            void SendDueFollowUps()
+            {
+                var missing = _resolver.FindMissingQuestions();
+                if (missing.Count == 0)
+                {
+                    followUps.Clear();
+                    return;
+                }
+
+                DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+                var missingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var due = new List<(string Name, DnsRecordType Type)>(16);
+                foreach (var question in missing)
+                {
+                    string key = $"{question.Type}|{question.Name}";
+                    missingKeys.Add(key);
+                    if (!followUps.TryGetValue(key, out var state))
+                    {
+                        if (due.Count < MaxFollowUpsPerBurst)
+                        {
+                            due.Add(question);
+                            followUps[key] = (nowUtc, 1);
+                        }
+                    }
+                    else if (state.Attempts < MaxFollowUpAttempts && nowUtc - state.LastAsked >= followUpCooldown)
+                    {
+                        if (due.Count < MaxFollowUpsPerBurst)
+                        {
+                            due.Add(question);
+                            followUps[key] = (nowUtc, state.Attempts + 1);
+                        }
+                    }
+                }
+
+                if (followUps.Count > missingKeys.Count)
+                {
+                    foreach (var key in followUps.Keys.Where(key => !missingKeys.Contains(key)).ToList())
+                    {
+                        followUps.Remove(key);
+                    }
+                }
+
+                if (due.Count > 0)
+                {
+                    int sent = probe.SendQuestions(due);
+                    Trace($"[discovery] 按需追问缺失记录 questions={due.Count} sent={sent}");
+                }
+            }
 
             while (!stopEvent.IsSet)
             {
                 DateTimeOffset now = DateTimeOffset.UtcNow;
                 bool forced = Interlocked.Exchange(ref _refreshRequested, 0) != 0;
-                if (firstCycle || forced || now - lastQuery >= QueryInterval)
+                if (firstCycle || forced || now >= nextQuery)
                 {
                     probe.SendQueries();
-                    lastQuery = now;
-                    firstCycle = false;
+                    if (firstCycle)
+                    {
+                        firstCycle = false;
+                        // 冷启动/切网时 Wi-Fi 多播可能丢第一包：首轮之后补两轮 1 秒间隔的 PTR，
+                        // 通常约 0.3~1 秒内出设备，而不是空等完整的 5 秒周期。
+                        quickQueriesRemaining = 2;
+                    }
+                    else if (!forced && quickQueriesRemaining > 0)
+                    {
+                        quickQueriesRemaining--;
+                    }
+                    nextQuery = now + (quickQueriesRemaining > 0 ? TimeSpan.FromSeconds(1) : QueryInterval);
                 }
 
                 // Wi-Fi/VPN/网线切换后继续在旧网卡上收包会让扫描永久为空；每 30 秒比对一次
@@ -367,7 +431,7 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
                     {
                         Trace("[discovery] 网络接口变化，已重建 mDNS socket");
                         probe.SendQueries();
-                        lastQuery = now;
+                        nextQuery = now + QueryInterval;
                     }
                 }
 
@@ -377,9 +441,20 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
                     foreach (var packet in packets)
                     {
                         TracePacket(probe, packet);
-                        _resolver.AddRecords(packet, packet.ReceivedAt);
+                        try
+                        {
+                            _resolver.AddRecords(packet, packet.ReceivedAt);
+                        }
+                        catch (Exception ex) when (ex is not OutOfMemoryException)
+                        {
+                            // 一台设备发出的畸形记录不能让同一批里其它正常设备一起消失。
+                            Trace($"[discovery] 忽略无法解析的记录: {ex.GetType().Name}: {ex.Message}");
+                        }
                     }
                 }
+
+                // PTR 响应里常常没有 SRV/TXT/A；拿到新线索后立即按名字追问，不等 5 秒周期。
+                SendDueFollowUps();
 
                 // 收到新记录立即重算；否则至少每秒检查一次缓存过期（TTL/goodbye 会让设备消失）。
                 if (received > 0 || (DateTimeOffset.UtcNow - lastSnapshot) >= TimeSpan.FromSeconds(1))
@@ -520,6 +595,7 @@ internal sealed class AirPlayDiscovery : IAirPlayDeviceDiscovery
             Id = id,
             Name = string.IsNullOrWhiteSpace(device.Name) ? device.ServiceName : device.Name,
             Host = device.Host,
+            HardwareAddress = device.DeviceId ?? device.MacAddress,
             // 契约默认 7000：有 RAOP SRV 端口（通常 5000）就用它，否则用 AirPlay 端口（7000）。
             Port = device.Port > 0 ? device.Port : 7000,
             Model = string.IsNullOrEmpty(model) ? null : model,
@@ -728,6 +804,104 @@ internal sealed class MdnsServiceResolver
             {
                 _byOwner.Remove(key);
             }
+        }
+    }
+
+    /// <summary>
+    /// 找出缓存里已经知道实例名、但还缺 SRV/TXT，或知道 SRV target、但还缺 A/AAAA 的问题。
+    /// 只读缓存，不会访问网络；发现线程据此发送精准追问。
+    /// </summary>
+    public List<(string Name, DnsRecordType Type)> FindMissingQuestions()
+    {
+        var result = new List<(string Name, DnsRecordType Type)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(string? name, DnsRecordType type)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+            string key = $"{type}|{name}";
+            if (seen.Add(key))
+            {
+                result.Add((name, type));
+            }
+        }
+
+        foreach (var serviceBase in new[] { AirPlayDiscovery.RaopServiceType, AirPlayDiscovery.AirPlayServiceType })
+        {
+            if (_byOwner.TryGetValue(serviceBase, out var ptrOwners))
+            {
+                foreach (var entry in ptrOwners)
+                {
+                    if (entry.Record.Type == DnsRecordType.Ptr)
+                    {
+                        AddMissingForInstance(entry.Record.PtrTarget, Add);
+                    }
+                }
+            }
+
+            // 没有 PTR、但已经收到过 SRV 的实例同样要补齐 TXT / 地址。
+            string suffix = "." + serviceBase;
+            foreach (var pair in _byOwner)
+            {
+                if (!pair.Key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                foreach (var entry in pair.Value)
+                {
+                    if (entry.Record.Type == DnsRecordType.Srv)
+                    {
+                        AddMissingForInstance(pair.Key, Add);
+                        break;
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private void AddMissingForInstance(string? instanceName, Action<string?, DnsRecordType> add)
+    {
+        if (string.IsNullOrWhiteSpace(instanceName))
+        {
+            return;
+        }
+
+        bool hasSrv = false;
+        bool hasTxt = false;
+        string? target = null;
+        if (_byOwner.TryGetValue(instanceName, out var entries))
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.Record.Type == DnsRecordType.Srv)
+                {
+                    hasSrv = true;
+                    target ??= entry.Record.SrvTarget;
+                }
+                else if (entry.Record.Type == DnsRecordType.Txt)
+                {
+                    hasTxt = true;
+                }
+            }
+        }
+
+        if (!hasSrv)
+        {
+            add(instanceName, DnsRecordType.Srv);
+        }
+        if (!hasTxt)
+        {
+            add(instanceName, DnsRecordType.Txt);
+        }
+        if (hasSrv && !string.IsNullOrWhiteSpace(target) && ResolveAddress(target) is null)
+        {
+            add(target, DnsRecordType.A);
+            add(target, DnsRecordType.Aaaa);
         }
     }
 

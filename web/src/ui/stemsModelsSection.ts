@@ -1,7 +1,9 @@
 /**
- * 设置 → 模型：两个分离模型（六轨 / 人声分离）的下载与校验，以及推理后端切换。
+ * 设置 → 模型：两个分离模型（六轨 / 人声分离）的下载与校验、推理后端切换，
+ * 以及随包自带的逐词对齐模型（自动逐词歌词）的状态查看与校验。
  *
- * 数据全部来自宿主 /api/stems/models（GET 快照，POST 动作），见 docs/zilux2-stems-contract.md。
+ * 分离模型数据来自宿主 /api/stems/models（GET 快照，POST 动作），见 docs/zilux2-stems-contract.md；
+ * 逐词对齐模型来自 /api/lyric-align/status|verify|reveal。
  * 这里只做展示与触发：真正的下载、SHA256 校验在宿主里跑，页面按 1 s 轮询读进度。
  */
 
@@ -15,6 +17,12 @@ import {
   type StemModelSettingsInfo,
   type StemModelsPayload,
 } from '../core/stemsClient';
+import {
+  fetchLyricAlignModelStatus,
+  revealLyricAlignModel,
+  verifyLyricAlignModel,
+  type LyricAlignModelStatus,
+} from '../online/lyricAlign';
 import { h, toast, type Disposers } from './dom';
 
 const BACKENDS: Array<{ key: 'auto' | 'cpu' | 'cuda'; label: string; hint: string }> = [
@@ -64,7 +72,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   root.append(
     h('p', {
       class: 'stems-models-lead',
-      text: '两个分离模型：六轨用于 V3 六轨播放，人声分离用于把人声与伴奏分开。模型随安装包自带，这里可以单独重新下载或校验。',
+      text: '两个分离模型：六轨用于 V3 六轨播放，人声分离用于把人声与伴奏分开。模型随安装包自带，这里可以单独重新下载或校验。「模型文件」最下方是「自动逐词歌词」用的逐词对齐模型，同样随安装包提供，可查看与校验。',
     }),
     summary,
     directoryBox,
@@ -79,6 +87,9 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
   let pollTimer = 0;
   let busy = false;
   let currentSettings: StemModelSettingsInfo | null = null;
+  let lyricStatus: LyricAlignModelStatus | null = null;
+  let lyricError = '';
+  let lastPayload: StemModelsPayload | null = null;
   /** 镜像输入框草稿：轮询刷新时不打断正在编辑的内容。 */
   const drafts = new Map<string, string>();
 
@@ -224,6 +235,78 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
 
   };
 
+  /** 逐词对齐模型卡（随包自带、无下载镜像）：状态、版本、文件与大小、目录、SHA256、校验 / 打开文件夹。 */
+  const buildLyricCard = (): HTMLElement => {
+    const info = lyricStatus;
+    const ready = info?.ready === true;
+    const card = h('div', { class: 'stems-models-card', 'data-qa': 'lyric-align-model' });
+    const head = h('div', { class: 'stems-models-card-head' });
+    head.append(
+      h('div', { class: 'stems-models-card-name', text: '逐词对齐模型（自动逐词歌词）' }),
+      h('div', {
+        class: `stems-models-state is-${ready ? 'ready' : info ? 'failed' : 'idle'}`,
+        text: ready ? '已就绪' : info ? '未安装' : '状态不可用',
+      }),
+    );
+    const meta = h('div', { class: 'stems-models-card-meta' });
+    meta.append(
+      h('div', {
+        text: '为「自动逐词歌词」在本机按歌声把歌词对齐成逐词时间，支持中文、英文、日文、韩文；自研模型（MIT），不联网、不上传音频。',
+      }),
+    );
+    if (info) {
+      const modelFile = info.modelFile || 'model.onnx';
+      const pronFile = info.pronunciationFile || 'pron.json.gz';
+      meta.append(
+        h('div', { class: 'stems-models-file', text: `${modelFile} · ${pronFile}` }),
+        h('div', { text: `版本 ${info.model} · 对齐器 ${info.alignerVersion}` }),
+      );
+      if (ready) {
+        meta.append(
+          h('div', {
+            class: 'stems-models-size',
+            text: `${modelFile} ${bytesLabel(info.modelBytes)} · ${pronFile} ${bytesLabel(info.pronunciationBytes ?? 0)}`,
+          }),
+        );
+      }
+      if (info.directory) {
+        meta.append(h('div', { class: 'stems-models-path', text: info.directory }));
+      }
+      if (info.sha256) {
+        const shaEl = h('div', { class: 'stems-models-sha', text: `SHA256 ${info.sha256.slice(0, 16)}…` });
+        shaEl.title = info.sha256;
+        meta.append(shaEl);
+      }
+      if (!ready) {
+        meta.append(h('div', { class: 'stems-models-msg', text: info.error || '模型文件不完整' }));
+      }
+    } else if (lyricError) {
+      meta.append(h('div', { class: 'stems-models-msg', text: lyricError }));
+    }
+    meta.append(
+      h('div', {
+        class: 'stems-models-hint',
+        text: '随安装包提供，不使用上方的「模型存放目录」。可用环境变量 ZILUX2_LYRIC_ALIGN_DIR 或 %LOCALAPPDATA%\\Zilux2\\lyric-align-model 里的文件覆盖程序目录自带的模型。',
+      }),
+    );
+
+    const actions = h('div', { class: 'stems-models-actions' });
+    const verify = h('button', { class: 'btn stems-models-btn', type: 'button', text: '校验' });
+    verify.disabled = !info;
+    verify.title = '重新读取磁盘上的模型文件并校验 SHA256（会丢弃已加载的会话）';
+    verify.addEventListener('click', () => {
+      void verifyLyric();
+    });
+    const reveal = h('button', { class: 'btn stems-models-btn', type: 'button', text: '打开文件夹' });
+    reveal.disabled = !ready || !info?.directory;
+    reveal.addEventListener('click', () => {
+      void revealLyric();
+    });
+    actions.append(verify, reveal);
+    card.append(head, meta, actions);
+    return card;
+  };
+
   const renderModels = (models: StemModelEntry[]): void => {
     const activeEl = document.activeElement;
     let activeId = '';
@@ -242,7 +325,6 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     list.replaceChildren();
     if (models.length === 0) {
       list.append(h('div', { class: 'stems-models-note', text: '宿主没有返回模型列表。' }));
-      return;
     }
     for (const entry of models) {
       const card = h('div', { class: 'stems-models-card' });
@@ -373,6 +455,7 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
       card.append(head, meta, actions, mirrorBox);
       list.append(card);
     }
+    list.append(buildLyricCard());
 
     if (activeId) {
       const textareas = list.querySelectorAll<HTMLTextAreaElement>('.stems-models-mirror-input');
@@ -391,8 +474,10 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
 
   const render = (next: StemModelsPayload): void => {
     if (disposed) return;
+    lastPayload = next;
     const ready = next.models.filter((model) => model.state === 'ready' || (model.exists && model.state === 'idle'));
-    summary.textContent = `${ready.length} / ${next.models.length} 个模型已就绪 · ${providerLabel(next.backend)}`;
+    const lyricReady = lyricStatus?.ready === true ? 1 : 0;
+    summary.textContent = `${ready.length + lyricReady} / ${next.models.length + 1} 个模型已就绪 · ${providerLabel(next.backend)}`;
     currentSettings = next.settings ?? null;
     renderDirectory(next.settings);
     renderBackend(next.backend);
@@ -421,12 +506,52 @@ export function buildStemsModelsSection(scope: Disposers | null): HTMLElement {
     refreshing = true;
     const version = revision;
     try {
-      const next = await fetchStemModels();
-      if (version === revision) render(next);
+      const [next, lyric] = await Promise.all([
+        fetchStemModels(),
+        fetchLyricAlignModelStatus().then(
+          (status) => ({ status: status as LyricAlignModelStatus | null, error: '' }),
+          (error: unknown) => ({ status: null as LyricAlignModelStatus | null, error: error instanceof Error ? error.message : String(error) }),
+        ),
+      ]);
+      if (version !== revision) return;
+      lyricStatus = lyric.status;
+      lyricError = lyric.error;
+      render(next);
     } catch (error) {
       if (version === revision) summary.textContent = `读取模型状态失败：${error instanceof Error ? error.message : String(error)}`;
     } finally {
       refreshing = false;
+    }
+  };
+
+  /** 逐词对齐模型「校验」：宿主重新读盘并重算 SHA256，返回最新状态。 */
+  const verifyLyric = async (): Promise<void> => {
+    if (busy) return;
+    busy = true;
+    revision++;
+    try {
+      const status = await verifyLyricAlignModel();
+      lyricStatus = status;
+      lyricError = '';
+      if (lastPayload) render(lastPayload);
+      if (status.ready) {
+        const sha = status.sha256 ? ` · SHA256 ${status.sha256.slice(0, 16)}…` : '';
+        toast(`逐词对齐模型校验通过（${status.model}${sha}）`);
+      } else {
+        toast(`未找到逐词对齐模型：${status.error || '模型文件不完整'}`);
+      }
+    } catch (error) {
+      toast(`校验失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const revealLyric = async (): Promise<void> => {
+    try {
+      await revealLyricAlignModel();
+    } catch (error) {
+      toast(`打开文件夹失败：${error instanceof Error ? error.message : String(error)}`);
     }
   };
 

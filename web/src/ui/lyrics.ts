@@ -17,7 +17,16 @@ import {
 } from '../online/lrc';
 import { SOURCE_LABEL, type OnlineTrack } from '../online/types';
 import { onlineArtwork } from '../online/artwork';
-import { fetchLocalLrc, localLibrary, lrcOf, onLocalLibraryChange } from './local';
+import { normalizeCustomLines, type CustomLyricLine, type CustomLyricWord } from '../online/customLyric';
+import { fetchLocalLrc, localLibrary, lrcOf, onLocalLibraryChange, relOf } from './local';
+import {
+  lyricAlignEnabled,
+  lyricAlignMode,
+  needsAutoAlign,
+  requestLyricAlign,
+  setLyricAlignMode,
+  type LyricAlignMode,
+} from '../online/lyricAlign';
 import { fmtTime, h, icon } from './dom';
 import { displayPositionMs, lyricClockPositionMs, lyricClockRate, onPlayer, playerState, seek, type PlayerState } from './player';
 import { getSettings, onSettingsChange } from '../core/settings';
@@ -307,6 +316,8 @@ export interface LyricWord {
   endMs: number;
   /** 词前是否有空格（英文单词间距用，渲染时加 has-gap 类）。 */
   spaceBefore?: boolean;
+  /** splitEvenly 生成的等分占位逐字，不是真实演唱时间；自动逐词对齐可以替换它。 */
+  synthetic?: boolean;
 }
 
 export interface LyricLine {
@@ -334,6 +345,18 @@ export interface LyricDoc {
   /** 数据来源，便于排查（qrc/yrc/lrc/none） */
   kind: 'qrc' | 'yrc' | 'lrc' | 'none';
   trackKey: string;
+  /** 自定义歌词的修订号（= 最后保存时间），让歌词页在内容相近时也能识别出编辑。 */
+  revision?: number;
+  /** 这份歌词的逐字时间来自本地自动对齐（见 tools/lyric-align）。 */
+  aligned?: boolean;
+  /** 用户的自定义歌词：自动逐词对齐不会再覆盖它的逐词时间（编辑器里可手动「模型逐词 / 强制逐词」）。 */
+  custom?: boolean;
+  align?: {
+    model: string;
+    offsetMs: number | null;
+    trustedLines: number;
+    totalLines: number;
+  };
 }
 
 const EMPTY: LyricDoc = { lines: [], kind: 'none', trackKey: '' };
@@ -366,6 +389,8 @@ let prefetchKey = '';
 let lyricMatchInfo: LyricMatchResult | null = null;
 let lyricMatchSkipped = false;
 let lyricMatchDone = false;
+/** 自动逐词歌词已开启：跨平台逐字匹配让位给本机对齐（只补翻译）。 */
+let lyricMatchAlign = false;
 /** 'word' = 找逐字替换；'translation' = 已有逐字、只补翻译。 */
 let lyricMatchMode: 'word' | 'translation' | 'direct' = 'word';
 /** 手动选择的歌词来源（非空时不再自动匹配）。 */
@@ -393,6 +418,128 @@ function writeManual(map: Record<string, ManualLyric>): void {
   } catch {
     /* 忽略写入失败 */
   }
+}
+
+/* ------------------------------ 自定义歌词 ------------------------------ */
+
+/** 每首歌的自定义歌词：trackKey -> { lines, active, updatedAt }。 */
+const CUSTOM_KEY = 'zilux2.lyricCustom';
+export interface CustomLyricEntry {
+  lines: CustomLyricLine[];
+  /** 是否作为该曲目的当前歌词来源（取消启用时保留歌词内容，可随时重新启用）。 */
+  active: boolean;
+  /** 最后保存时间；同时用作预载缓存的失效键与歌词文档修订号。 */
+  updatedAt: number;
+}
+
+function readCustom(): Record<string, CustomLyricEntry> {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const result: Record<string, CustomLyricEntry> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!key || !value || typeof value !== 'object') continue;
+      const item = value as { lines?: unknown; active?: unknown; updatedAt?: unknown };
+      if (!Array.isArray(item.lines)) continue;
+      const lines: CustomLyricLine[] = [];
+      for (const row of item.lines) {
+        if (!row || typeof row !== 'object') continue;
+        const line = row as { timeMs?: unknown; text?: unknown; translation?: unknown; words?: unknown };
+        const timeMs = Number(line.timeMs);
+        if (!Number.isFinite(timeMs)) continue;
+        const text = typeof line.text === 'string' ? line.text : '';
+        if (!text.trim()) continue;
+        const entryLine: CustomLyricLine = { timeMs: Math.max(0, timeMs), text };
+        if (typeof line.translation === 'string' && line.translation.trim()) entryLine.translation = line.translation;
+        if (Array.isArray(line.words) && line.words.length > 0) {
+          const words: CustomLyricWord[] = [];
+          for (const rawWord of line.words) {
+            if (!rawWord || typeof rawWord !== 'object') continue;
+            const word = rawWord as { text?: unknown; timeMs?: unknown; spaceBefore?: unknown };
+            if (typeof word.text !== 'string' || !word.text.trim()) continue;
+            const wordTime = Number(word.timeMs);
+            if (!Number.isFinite(wordTime)) continue;
+            const entry: CustomLyricWord = { text: word.text, timeMs: Math.max(0, wordTime) };
+            if (word.spaceBefore === true) entry.spaceBefore = true;
+            words.push(entry);
+          }
+          if (words.length > 0) entryLine.words = words;
+        }
+        // 逐词信息按同一套规则校验（文本能拼回整行、10ms 对齐、单调）；对不上时保留整行歌词
+        const normalized = normalizeCustomLines([entryLine])[0];
+        if (normalized) lines.push(normalized);
+      }
+      if (lines.length === 0) continue;
+      result[key] = {
+        lines,
+        active: item.active === true,
+        updatedAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+      };
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeCustom(map: Record<string, CustomLyricEntry>): boolean {
+  try {
+    window.localStorage.setItem(CUSTOM_KEY, JSON.stringify(map));
+    return true;
+  } catch (err) {
+    console.warn('[lyrics] custom lyric save failed', err);
+    return false;
+  }
+}
+
+/** 当前启用且有效的自定义歌词条目。 */
+function activeCustomEntry(key: string): CustomLyricEntry | null {
+  if (!key) return null;
+  const entry = readCustom()[key];
+  return entry && entry.active && entry.lines.length > 0 ? entry : null;
+}
+
+/** 当前曲目所选歌词来源的缓存键（在预载缓存里用来判断缓存是否过期）。 */
+function lyricChoiceOf(key: string): string {
+  const custom = activeCustomEntry(key);
+  if (custom) return `custom:${custom.updatedAt}`;
+  const manual = readManual()[key];
+  return manual ? `${manual.source}:${manual.id}` : '';
+}
+
+/** 把自定义歌词行转成歌词页/舞台共用的统一歌词文档。 */
+function customDocFromLines(track: OnlineTrack, entry: CustomLyricEntry): LyricDoc {
+  const key = trackKeyOf(track);
+  const source = normalizeCustomLines(entry.lines);
+  const lines = toDocLines(
+    source.map((line) => ({
+      timeMs: line.timeMs,
+      text: line.text,
+      translation: line.translation,
+      // 逐词时间交给 toDocLines：每个词的结束时间取下一个词的开始，最后一个词延伸到行尾
+      words: line.words?.length
+        ? line.words.map((word) => ({ text: word.text, startMs: word.timeMs, spaceBefore: word.spaceBefore }))
+        : undefined,
+    })),
+  );
+  return { kind: 'lrc', trackKey: key, lines, revision: entry.updatedAt, custom: true };
+}
+
+/** 只在当前曲目就是这份歌词所属曲目时更新运行时歌词状态（并通知各处刷新）。 */
+function applyCustomRuntime(track: OnlineTrack, entry: CustomLyricEntry): void {
+  const key = trackKeyOf(track);
+  if (trackKeyOf(playerState().track) !== key) return;
+  lyricGeneration += 1;
+  manualLyricLabel = '自定义歌词';
+  lyricSource = '自定义歌词';
+  lyricMatchInfo = null;
+  lyricMatchSkipped = true;
+  lyricMatchDone = true;
+  lastDoc = customDocFromLines(track, entry);
+  updateCurrentLyricLine();
+  notifyMatch();
+  maybeAutoAlignLyrics(track, lastDoc);
 }
 const matchListeners = new Set<() => void>();
 
@@ -424,7 +571,10 @@ function basePlatformName(): string {
 
 /** 快捷设置里显示的匹配度文案。 */
 export function lyricMatchText(): string {
+  if (manualLyricLabel === '自定义歌词') return '自定义歌词 · 可在歌词匹配中编辑';
   if (manualLyricLabel) return `手动选择：${manualLyricLabel}`;
+  if (lyricMatchAlign) return '自动逐词歌词已开启 · 跨平台逐字不再替换';
+  if (lastDoc?.aligned) return '没有可用的逐字歌词 · 已由本机模型补全';
   const translationMode = lyricMatchMode === 'translation';
   const directMode = lyricMatchMode === 'direct';
   if (lyricMatchSkipped) return '当前平台已自带逐字与翻译，无需匹配';
@@ -464,7 +614,8 @@ export function lyricSourceText(): string {
   const info = lyricMatchInfo;
   const translationMode = lyricMatchMode === 'translation';
   const directMode = lyricMatchMode === 'direct';
-  if (manualLyricLabel) return `${lyricSource} · 手动选择`;
+  if (manualLyricLabel) return manualLyricLabel === '自定义歌词' ? '自定义歌词 · 用户编辑' : `${lyricSource} · 手动选择`;
+  if (lyricMatchAlign) return `${lyricSource} · 逐词来自本机对齐`;
   if (lyricMatchSkipped) return `${lyricSource} · 已自带逐字与翻译`;
   if (!lyricMatchDone) {
     return directMode ? '线上歌词 · 正在查找…' : `${lyricSource} · ${translationMode ? '正在搜索翻译…' : '正在匹配逐字…'}`;
@@ -529,8 +680,13 @@ function startLyricMatch(track: OnlineTrack, base: LyricDoc): void {
     lyricMatchSkipped = true;
     lyricMatchDone = true;
     notifyMatch();
+    maybeAutoAlignLyrics(track, base);
     return;
   }
+  const alignOn = lyricAlignEnabled();
+  // 只有「仅用模型」模式让跨平台逐字匹配让位；兜底模式先正常匹配逐字歌词，找不到逐字才用模型。
+  const alignOnly = alignOn && lyricAlignMode() === 'only';
+  lyricMatchAlign = alignOnly;
   const baseHasTranslation = base.lines.some((line) => (line.translation ?? '').trim().length > 0);
   // 当前平台歌词本身就有逐字数据：有翻译就不用再匹配，没翻译仍去其它平台找翻译。
   const alreadyWordLevel = base.kind === 'qrc' || base.kind === 'yrc';
@@ -540,22 +696,25 @@ function startLyricMatch(track: OnlineTrack, base: LyricDoc): void {
   lyricMatchSkipped = hasLyrics && alreadyWordLevel && baseHasTranslation;
   lyricMatchDone = false;
   notifyMatch();
-  if (alreadyWordLevel) {
-    if (baseHasTranslation) return;
+  if ((alreadyWordLevel || alignOnly) && hasLyrics) {
+    // 「仅用模型」模式：逐词时间交给本机对齐，不再用其它平台的逐字歌词替换当前歌词
+    // （平台自带逐字也一样被对齐结果接管），只补翻译，翻译匹配结束后发起对齐。
+    // 平台自带逐字（非仅用模型模式）沿用原流程：只补翻译，对齐由 needsAutoAlign 判断是否兜底。
+    if (lyricMatchSkipped || baseHasTranslation) {
+      maybeAutoAlignLyrics(track, base);
+      return;
+    }
+    const finishTranslation = (result: LyricMatchResult | null): void => {
+      if (gen !== lyricGeneration || lastDoc?.trackKey !== base.trackKey) return;
+      lyricMatchDone = true;
+      lyricMatchInfo = result;
+      if (result) updateCurrentLyricLine();
+      notifyMatch();
+      maybeAutoAlignLyrics(track, base);
+    };
     void matchTranslation(track, base.lines)
-      .then((result) => {
-        if (gen !== lyricGeneration || lastDoc?.trackKey !== base.trackKey) return;
-        lyricMatchDone = true;
-        lyricMatchInfo = result;
-        if (result) updateCurrentLyricLine();
-        notifyMatch();
-      })
-      .catch(() => {
-        if (gen !== lyricGeneration || lastDoc?.trackKey !== base.trackKey) return;
-        lyricMatchDone = true;
-        lyricMatchInfo = null;
-        notifyMatch();
-      });
+      .then(finishTranslation)
+      .catch(() => finishTranslation(null));
     return;
   }
   void matchWordLyrics(track, base.lines)
@@ -570,6 +729,7 @@ function startLyricMatch(track: OnlineTrack, base: LyricDoc): void {
           updateCurrentLyricLine();
         }
         notifyMatch();
+        maybeAutoAlignLyrics(track, lastDoc);
         return;
       }
       // 没匹配到逐字（本地 LRC / 在线整行歌词同理）：再向其它平台借一份翻译贴到现有歌词上
@@ -583,12 +743,14 @@ function startLyricMatch(track: OnlineTrack, base: LyricDoc): void {
             updateCurrentLyricLine();
           }
           notifyMatch();
+          maybeAutoAlignLyrics(track, lastDoc);
         })
         .catch(() => {
           if (gen !== lyricGeneration || lastDoc?.trackKey !== base.trackKey) return;
           lyricMatchDone = true;
           lyricMatchInfo = result;
           notifyMatch();
+          maybeAutoAlignLyrics(track, lastDoc);
         });
     })
     .catch(() => {
@@ -596,6 +758,7 @@ function startLyricMatch(track: OnlineTrack, base: LyricDoc): void {
       lyricMatchDone = true;
       lyricMatchInfo = null;
       notifyMatch();
+      maybeAutoAlignLyrics(track, lastDoc);
     });
 }
 let lastDoc: LyricDoc | null = null;
@@ -666,9 +829,15 @@ export function prefetchUpcomingLyric(track: OnlineTrack | null): void {
   void preloadLyricSong(track)
     .then((input) => {
       if (input.lines.length === 0) return;
-      // 手动来源由用户指定，不预跑自动匹配（换歌后会沿用同一份手动歌词）。
-      if (readManual()[key]) return;
+      // 手动来源/自定义歌词由用户指定，不预跑自动匹配（换歌后会沿用同一份歌词）。
+      if (readManual()[key] || activeCustomEntry(key)) return;
       const baseLines = input.lines as LyricLine[];
+      const baseHasTranslation = baseLines.some((line) => (line.translation ?? '').trim().length > 0);
+      if (lyricAlignEnabled() && lyricAlignMode() === 'only') {
+        // 「仅用模型」模式：跨平台逐字匹配让位给本机对齐，预取只补翻译。
+        if (baseHasTranslation) return;
+        return matchTranslation(track, baseLines);
+      }
       return matchWordLyrics(track, baseLines).then((result) => {
         if (result?.lines) {
           // 预匹配到的逐字歌词要写回缓存：备场舞台是按 preloadLyricSong 的这份歌词建的，
@@ -685,7 +854,6 @@ export function prefetchUpcomingLyric(track: OnlineTrack | null): void {
           }
           return;
         }
-        const baseHasTranslation = baseLines.some((line) => (line.translation ?? '').trim().length > 0);
         if (baseHasTranslation) return;
         return matchTranslation(track, baseLines);
       });
@@ -755,7 +923,7 @@ export function primeLyrics(track: OnlineTrack | null): void {
     });
 }
 
-function trackKeyOf(track: OnlineTrack | null): string {
+export function trackKeyOf(track: OnlineTrack | null): string {
   if (!track) return '';
   return `${track.source}:${track.id}`;
 }
@@ -780,6 +948,7 @@ function splitEvenly(text: string, start: number, end: number): LyricWord[] {
     text: char,
     startMs: Math.round(start + index * step),
     endMs: Math.round(start + (index + 1) * step),
+    synthetic: true,
   }));
 }
 
@@ -1030,16 +1199,130 @@ function docFromLyric(
 const upcomingLyrics=new Map<string,{doc:LyricDoc;label:string;manualLabel:string;choice:string}>();
 const upcomingLoads=new Map<string,Promise<LumiereSongInput>>();
 
+/* ---------------------------- 自动逐词对齐 ---------------------------- */
+
+interface AlignFlight {
+  doc: LyricDoc;
+  promise: Promise<LyricDoc | null>;
+}
+
+const alignFlights = new Map<string, AlignFlight>();
+
+/** 对齐前的原始歌词（平台逐字 / 跨平台匹配 / 均分占位）：关闭自动逐词歌词时恢复用。 */
+let alignBaseDoc: { key: string; doc: LyricDoc } | null = null;
+
+function applyAutoAlignedDoc(track: OnlineTrack, baseDoc: LyricDoc, aligned: LyricDoc): boolean {
+  const key = trackKeyOf(track);
+  if (!needsAutoAlign(baseDoc)) return false;
+  if (trackKeyOf(playerState().track) !== key) return false;
+  if (lastDoc !== baseDoc) return false;
+  alignBaseDoc = { key, doc: baseDoc };
+  lastDoc = aligned;
+  const warm = upcomingLyrics.get(key);
+  if (warm) upcomingLyrics.set(key, { ...warm, doc: aligned });
+  updateCurrentLyricLine();
+  notifyMatch();
+  return true;
+}
+
+/** 关闭自动逐词歌词时调用：把当前歌词恢复到对齐前的版本（平台逐字 / 均分占位都回来）。 */
+export function restoreBaseLyricAfterAlign(track: OnlineTrack | null): void {
+  const key = trackKeyOf(track);
+  if (!key || !alignBaseDoc || alignBaseDoc.key !== key) return;
+  if (!lastDoc || lastDoc.trackKey !== key || !lastDoc.aligned) return;
+  lastDoc = alignBaseDoc.doc;
+  const warm = upcomingLyrics.get(key);
+  if (warm) upcomingLyrics.set(key, { ...warm, doc: alignBaseDoc.doc });
+  updateCurrentLyricLine();
+  notifyMatch();
+}
+
+/**
+ * 快捷设置里切换「自动逐词歌词」开关后调用：开启时按当前模式重跑匹配流程（仅用模型模式下跳过跨平台逐字替换）
+ * 并发起对齐；关闭时先恢复对齐前的歌词，再按普通流程重新匹配/补翻译。
+ */
+export function applyLyricAlignToggle(track: OnlineTrack | null, enabled: boolean): void {
+  const key = trackKeyOf(track);
+  if (!track || !key) return;
+  if (enabled) {
+    if (lastDoc && lastDoc.trackKey === key) {
+      if (!lastDoc.aligned) startLyricMatch(track, lastDoc);
+    }
+    return;
+  }
+  restoreBaseLyricAfterAlign(track);
+  if (lastDoc && lastDoc.trackKey === key) startLyricMatch(track, lastDoc);
+}
+
+/**
+ * 快捷设置里切换「模型使用方式」（无逐字时兜底 / 仅用模型）后调用，对当前曲目立即生效：
+ * 切到仅用模型时重跑匹配（跳过跨平台逐字）并让模型接管；切回兜底时先还原对齐前的歌词再按普通流程匹配。
+ */
+export function applyLyricAlignMode(track: OnlineTrack | null, mode: LyricAlignMode): void {
+  if (lyricAlignMode() === mode) return;
+  setLyricAlignMode(mode);
+  if (!lyricAlignEnabled()) return;
+  const key = trackKeyOf(track);
+  if (!track || !key) return;
+  if (mode === 'only') {
+    if (lastDoc && lastDoc.trackKey === key && !lastDoc.aligned) startLyricMatch(track, lastDoc);
+    return;
+  }
+  // 兜底模式：把模型接管过的歌词还原成平台/匹配版本的歌词，再按普通流程匹配逐字歌词。
+  restoreBaseLyricAfterAlign(track);
+  if (lastDoc && lastDoc.trackKey === key) startLyricMatch(track, lastDoc);
+}
+
+/**
+ * 切换「置信度过滤」开关后调用：先还原对齐前的歌词（如已接管），再按当前设置重新匹配并对齐。
+ */
+export function refreshLyricAlign(track: OnlineTrack | null, restoreFirst = false): void {
+  const key = trackKeyOf(track);
+  if (!track || !key || !lyricAlignEnabled()) return;
+  if (restoreFirst) restoreBaseLyricAfterAlign(track);
+  if (lastDoc && lastDoc.trackKey === key) startLyricMatch(track, lastDoc);
+}
+
+/**
+ * 开关打开且需要模型兜底 / 接管时（见 needsAutoAlign），向宿主请求离线逐词对齐。
+ * 结果回来时如果歌曲、歌词来源或开关/模式已经变了，直接丢弃，不覆盖用户刚选的歌词。
+ */
+export function maybeAutoAlignLyrics(track: OnlineTrack | null, baseDoc?: LyricDoc | null): void {
+  const key = trackKeyOf(track);
+  const doc = baseDoc ?? lastDoc;
+  if (!track || !key || !doc || doc.trackKey !== key) return;
+  if (!needsAutoAlign(doc)) return;
+  const flight = alignFlights.get(key);
+  if (flight && flight.doc === doc) return;
+  const rel = track.source === 'local' ? relOf(track) : null;
+  const promise = requestLyricAlign(track, doc, rel)
+    .then((aligned) => {
+      if (!aligned) return null;
+      return applyAutoAlignedDoc(track, doc, aligned) ? aligned : null;
+    })
+    .catch((err) => {
+      console.warn('[lyrics] auto align failed', err);
+      return null;
+    })
+    .finally(() => {
+      const current = alignFlights.get(key);
+      if (current && current.promise === promise) alignFlights.delete(key);
+    });
+  alignFlights.set(key, { doc, promise });
+}
+
 /** Prepare only the queued song; never overwrite the current lyric document or source label. */
 export function preloadLyricSong(track:OnlineTrack):Promise<LumiereSongInput>{
- const key=trackKeyOf(track),manual=readManual()[key],choice=manual?`${manual.source}:${manual.id}`:'';
+ const key=trackKeyOf(track),custom=activeCustomEntry(key),manual=custom?undefined:readManual()[key],choice=lyricChoiceOf(key);
  const requestKey=`${key}|${choice}`;
  const pending=upcomingLoads.get(requestKey);if(pending)return pending;
  const request=(async()=>{
   let cached=upcomingLyrics.get(key);
   if(!cached||cached.choice!==choice){
    let built:{doc:LyricDoc;label:string}|null=null;
-   if(track.source==='local'){
+   if(custom){
+    built={doc:customDocFromLines(track,custom),label:'自定义歌词'};
+   }else if(track.source==='local'){
     if(!localLibrary())throw new Error('Local lyric library is not ready');
     const rel=lrcOf(track);
     built={doc:{...EMPTY,trackKey:key,lines:rel?toDocLines(parseLrc(await fetchLocalLrc(rel))):[]},label:'本地 LRC 文件'};
@@ -1047,7 +1330,7 @@ export function preloadLyricSong(track:OnlineTrack):Promise<LumiereSongInput>{
     if(manual){try{const candidate=docFromLyric(track,await fetchLyric(manual.source,manual.id),`${manual.label} · 手动选择 · `);if(candidate.doc.lines.length)built=candidate;}catch{/* Fall back to the track's own source. */}}
     if(!built)built=docFromLyric(track,await fetchLyric(track.source,track.id));
    }
-   cached={...built,manualLabel:manual&&built.label.includes('手动选择')?manual.label:'',choice};
+   cached={...built,manualLabel:custom?'自定义歌词':(manual&&built.label.includes('手动选择')?manual.label:''),choice};
    upcomingLyrics.set(key,cached);
    while(upcomingLyrics.size>4)upcomingLyrics.delete(upcomingLyrics.keys().next().value!);
   }
@@ -1056,19 +1339,43 @@ export function preloadLyricSong(track:OnlineTrack):Promise<LumiereSongInput>{
  upcomingLoads.set(requestKey,request);return request;
 }
 
-/** 拉取并解析当前曲目歌词。 */
+/**
+ * 拉取并解析当前曲目歌词。
+ * 拉取期间若用户切换了歌词来源（手动选源 / 自定义歌词 / 恢复自动），
+ * 这次自动拉取的结果已经过期，直接返回当前已生效的歌词文档，避免旧结果盖掉用户刚选的歌词。
+ */
 export async function loadLyricDoc(track: OnlineTrack | null, throwOnFetchError = false): Promise<LyricDoc> {
+  const generation = lyricGeneration;
+  const doc = await loadLyricDocCore(track, throwOnFetchError);
+  const key = trackKeyOf(track);
+  if (generation !== lyricGeneration && lastDoc && lastDoc.trackKey === key) return lastDoc;
+  return doc;
+}
+
+async function loadLyricDocCore(track: OnlineTrack | null, throwOnFetchError = false): Promise<LyricDoc> {
   if (!track) return EMPTY;
   const key = trackKeyOf(track);
   lyricSource = '';
   lyricMatchInfo = null;
   lyricMatchSkipped = false;
   lyricMatchDone = false;
+  lyricMatchAlign = false;
   manualLyricLabel = '';
   const warmed=upcomingLyrics.get(key);
-  const selected=readManual()[key];
-  if(warmed&&warmed.choice===(selected?`${selected.source}:${selected.id}`:'')){
+  const choice=lyricChoiceOf(key);
+  if(warmed&&warmed.choice===choice){
     lyricSource=warmed.label;manualLyricLabel=warmed.manualLabel;return warmed.doc;
+  }
+
+  // 0) 自定义歌词优先（用户在编辑器里保存并启用的内容）
+  const custom = activeCustomEntry(key);
+  if (custom) {
+    const built = customDocFromLines(track, custom);
+    if (built.lines.length > 0) {
+      manualLyricLabel = '自定义歌词';
+      lyricSource = '自定义歌词';
+      return built;
+    }
   }
 
   // 本地曲目：同名 .lrc
@@ -1090,7 +1397,7 @@ export async function loadLyricDoc(track: OnlineTrack | null, throwOnFetchError 
     }
   }
 
-  // 0) 手动选择的来源优先（记住到本曲目）
+  // 1) 手动选择的在线来源（记住到本曲目）
   const manual = readManual()[key];
   if (manual) {
     try {
@@ -1161,6 +1468,8 @@ export async function applyManualLyric(
     const map = readManual();
     map[key] = { source, id, label };
     writeManual(map);
+    // 选用了在线平台的歌词：保留自定义歌词内容，但取消其启用状态，避免两边互相覆盖。
+    deactivateCustom(key);
     manualLyricLabel = label;
     lyricSource = built.label;
     lyricMatchInfo = null;
@@ -1169,6 +1478,7 @@ export async function applyManualLyric(
     lastDoc = built.doc;
     updateCurrentLyricLine();
     notifyMatch();
+    maybeAutoAlignLyrics(track, lastDoc);
     return true;
   } catch (err) {
     console.warn('[lyrics] apply manual failed', err);
@@ -1176,30 +1486,123 @@ export async function applyManualLyric(
   }
 }
 
-/** 恢复自动匹配（清掉本曲目的手动选择）。 */
-export function clearManualLyric(track: OnlineTrack): void {
+/** 把某曲目的自定义歌词标记为「未启用」（保留内容，不删除）。 */
+function deactivateCustom(key: string): void {
+  if (!key) return;
+  const store = readCustom();
+  const entry = store[key];
+  if (!entry || !entry.active) return;
+  store[key] = { ...entry, active: false };
+  writeCustom(store);
+}
+
+/** 恢复到自动获取：重新拉取歌词并重跑逐字匹配。 */
+function restoreAutomaticLyric(track: OnlineTrack): void {
   lyricGeneration += 1;
   const key = trackKeyOf(track);
-  const map = readManual();
-  if (map[key]) {
-    delete map[key];
-    writeManual(map);
-  }
   manualLyricLabel = '';
-  // 恢复自动匹配后必须重新拉一次歌词，否则来源注释还停留在手动选择上
   lyricMatchInfo = null;
   lyricMatchSkipped = false;
   lyricMatchDone = false;
   primeKey = '';
+  lastDoc = null;
+  if (trackKeyOf(playerState().track) !== key) return;
+  // 恢复自动匹配后必须重新拉一次歌词，否则来源注释还停留在手动选择上
   void loadLyricDoc(track)
     .then((doc) => {
-      if (doc.trackKey !== key) return;
+      if (doc.trackKey !== key || trackKeyOf(playerState().track) !== key) return;
       lastDoc = doc;
       updateCurrentLyricLine();
       notifyMatch();
       startLyricMatch(track, doc);
     })
     .catch(() => undefined);
+}
+
+/** 恢复自动匹配（清掉本曲目的手动选择，并取消自定义歌词的启用；自定义内容保留可再次启用）。 */
+export function clearManualLyric(track: OnlineTrack): void {
+  const key = trackKeyOf(track);
+  const map = readManual();
+  if (map[key]) {
+    delete map[key];
+    writeManual(map);
+  }
+  deactivateCustom(key);
+  restoreAutomaticLyric(track);
+}
+
+/* ------------------------------ 自定义歌词 API ------------------------------ */
+
+/** 读取某首歌保存的自定义歌词（没有则返回 null）。返回副本，调用方随意修改不会影响存储。 */
+export function readCustomLyric(trackKey: string): CustomLyricEntry | null {
+  if (!trackKey) return null;
+  const entry = readCustom()[trackKey];
+  if (!entry) return null;
+  return {
+    lines: entry.lines.map((line) => ({
+      ...line,
+      ...(line.words ? { words: line.words.map((word) => ({ ...word })) } : {}),
+    })),
+    active: entry.active,
+    updatedAt: entry.updatedAt,
+  };
+}
+
+/** 某首歌的自定义歌词当前是否启用中。 */
+export function customLyricActiveOf(trackKey: string): boolean {
+  return activeCustomEntry(trackKey) !== null;
+}
+
+/**
+ * 保存自定义歌词草稿：不改变该曲目是否已启用自定义歌词。
+ * 若该曲目已启用自定义歌词，会同时刷新正在显示的歌词（实时生效）。
+ * 传入空内容等同于移除这份自定义歌词；若原本启用中则恢复自动获取。返回是否持久化成功。
+ */
+export function saveCustomLyricDraft(track: OnlineTrack, lines: readonly CustomLyricLine[]): boolean {
+  const key = trackKeyOf(track);
+  if (!key) return false;
+  const normalized = normalizeCustomLines(lines);
+  const store = readCustom();
+  const prev = store[key];
+  if (normalized.length === 0) {
+    if (!prev) return true;
+    const wasActive = prev.active;
+    delete store[key];
+    if (!writeCustom(store)) return false;
+    if (wasActive) restoreAutomaticLyric(track);
+    return true;
+  }
+  const now = Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1);
+  const entry: CustomLyricEntry = { lines: normalized, active: prev?.active === true, updatedAt: now };
+  store[key] = entry;
+  if (!writeCustom(store)) return false;
+  if (entry.active) applyCustomRuntime(track, entry);
+  return true;
+}
+
+/**
+ * 保存并启用为这首歌的当前歌词来源：优先于在线手动选择、自动获取与逐字匹配。
+ * 返回是否持久化成功。
+ */
+export function applyCustomLyric(track: OnlineTrack, lines: readonly CustomLyricLine[]): boolean {
+  const key = trackKeyOf(track);
+  if (!key) return false;
+  const normalized = normalizeCustomLines(lines);
+  if (normalized.length === 0) return false;
+  const store = readCustom();
+  const prev = store[key];
+  const now = Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1);
+  const entry: CustomLyricEntry = { lines: normalized, active: true, updatedAt: now };
+  store[key] = entry;
+  if (!writeCustom(store)) return false;
+  const manualMap = readManual();
+  if (manualMap[key]) {
+    delete manualMap[key];
+    writeManual(manualMap);
+  }
+  lyricGeneration += 1;
+  applyCustomRuntime(track, entry);
+  return true;
 }
 
 /** 找出当前应高亮的行（最近一条 timeMs ≤ position + 60ms）。 */
@@ -1756,10 +2159,8 @@ export class LyricsView {
     // 匹配只在「真的换了内容」时才重画：预匹配结果写回缓存后，切歌后的再次匹配内容相同，
     // 不该再重建一遍整份歌词 DOM 与画面。
     const contentKey = (doc: LyricDoc | null): string => doc
-      ? [doc.kind, doc.trackKey, doc.lines.length,
-        doc.lines.reduce((sum, line) => sum + line.text.length + (line.translation?.length ?? 0) + (line.words?.length ?? 0) * 4, 0),
-        doc.lines.map(line => line.timeMs).join(','),
-        doc.lines[0]?.text ?? '', doc.lines[doc.lines.length - 1]?.text ?? ''].join('|')
+      ? [doc.kind, doc.trackKey, doc.revision ?? '', doc.lines.length,
+        doc.lines.map(line => `${line.timeMs}:${line.durationMs}:${line.text}:${line.translation ?? ''}:${line.words?.length ?? 0}`).join('\u001e')].join('|')
       : '';
     this.matchUnsub = onLyricMatch(() => {
       if (this.disposed) return;
@@ -2788,6 +3189,7 @@ export class LyricsView {
       this.palette = solid
         ? [solid, this.mixColor(solid, '#ffffff', 0.18), this.mixColor(solid, '#ffffff', 0.34)]
         : null;
+      this.publishInkPalette();
       this.applyLumiereTheme();
       this.paintActiveLineTint();
       this.colorKey = '';
@@ -2798,10 +3200,26 @@ export class LyricsView {
     const colors = (await coverColorsOf(track)) ?? fallbackColors(`${track?.title ?? ''}|${track?.artist ?? ''}`);
     if (this.disposed || token !== this.bgToken || mode !== this.bgMode) return;
     this.palette = colors.palette;
+    this.publishInkPalette();
     this.applyLumiereTheme();
     this.paintActiveLineTint();
     this.colorKey = '';
     this.paintLyricColors(Math.max(0, this.activeIndex));
+  }
+
+  /**
+   * 把当前歌词配色发布给自动墨色采样器。舞台画面是 WebGL / iframe 等
+   * 不可回读图层时，玻璃面板据此估算当前舞台明暗，并在主题、歌曲或
+   * 自定义颜色切换后自动重新判断深浅文字。
+   */
+  private publishInkPalette(): void {
+    const palette = this.palette?.slice(0, 4) ?? [];
+    for (let i = 0; i < 4; i += 1) {
+      const key = `--lyrics-ink-palette-${i + 1}`;
+      const color = palette[i];
+      if (color) this.root.style.setProperty(key, color);
+      else this.root.style.removeProperty(key);
+    }
   }
 
   /** 混合两个 #rrggbb 颜色。 */
@@ -3070,6 +3488,7 @@ export class LyricsView {
     this.render();
     this.applyLumiereTheme();
     if (track && !cached) startLyricMatch(track, doc);
+    else if (track) maybeAutoAlignLyrics(track, doc);
   }
 
   /** 背景场景：直接应用外部（共享快照）送来的歌词文档。 */
