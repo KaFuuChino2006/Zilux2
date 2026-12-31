@@ -65,9 +65,50 @@ internal sealed class LocalMonitorRenderer : IDisposable
     /// <summary>已经写进声卡缓冲的总帧数（含补的静音），时间线的「已消费」计数。</summary>
     /// <summary>声卡自身的输出延迟（GetStreamLatency，换算成 QPC tick）。</summary>
     private long _deviceLatencyTicks;
+    /// <summary>最近一次 GetCurrentPadding 读到的端点缓冲里尚未被声卡消费的帧数（渲染线程写入，任意线程读取）。</summary>
+    private volatile int _lastPadding;
 
     /// <summary>声卡自身报告的输出延迟（毫秒），只用于日志与诊断。</summary>
     public double EngineLatencyMilliseconds => _deviceLatencyTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>
+    /// 已收到但还没真正出声的帧数换算成毫秒：环形缓冲排队 + 端点缓冲存量 + 声卡自身延迟。
+    /// 页面把「已渲染但尚未听到」的这段时间从歌词/展示时钟里扣掉（原生输出下歌词才会对齐到实际演唱）。
+    /// </summary>
+    public double BufferedMilliseconds
+    {
+        get
+        {
+            if (_disposed || !_running) return 0;
+            int count;
+            lock (_sync)
+            {
+                count = _count;
+            }
+
+            var latencyFrames = _deviceLatencyTicks * _deviceRate / System.Diagnostics.Stopwatch.Frequency;
+            var frames = Math.Max(0, count) + Math.Max(0, _lastPadding) + Math.Max(0, latencyFrames);
+            return frames * 1000.0 / Math.Max(1, _deviceRate);
+        }
+    }
+
+    /// <summary>
+    /// 跳转 / 切歌 / 恢复播放时清空尚未播出的缓冲：旧位置的音频不要继续播，读端回到预充状态
+    /// （NativePlayout.Reset 同时把目标水位恢复成初始值，避免欠载抬高的延迟跨曲保留）。
+    /// </summary>
+    public void FlushPlayout()
+    {
+        lock (_sync)
+        {
+            _count = 0;
+            _readFrame = 0;
+            _writeFrame = 0;
+            _primed = false;
+            _playout?.Reset();
+        }
+
+        _lastPadding = 0;
+    }
 
     private long _underrunFrames;
     private long _droppedFrames;
@@ -430,6 +471,7 @@ internal sealed class LocalMonitorRenderer : IDisposable
                     fault = $"GetCurrentPadding failed 0x{hr:X8}";
                     break;
                 }
+                _lastPadding = padding > int.MaxValue ? int.MaxValue : (int)padding;
                 var free = SafeBufferFrames - (int)padding;
                 if (free > 0)
                 {

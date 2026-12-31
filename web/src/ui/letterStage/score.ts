@@ -2,6 +2,7 @@ import { extractLyricKeywords, keywordForWord } from '../keywords';
 import type { LumiereSongInput } from '../lyricStage';
 import type { StageSegment } from './layout';
 import type { Phrase } from './phrase';
+import { songCredit, vocalLines } from '../songCredits';
 import { appendWenflashEndCard, type CardLine } from '../wenflashEndCard';
 import { hashStageSeed, sample } from './inkMath';
 
@@ -62,13 +63,31 @@ export function scoreSong(song:LumiereSongInput, palette:string[], flash:boolean
     split:'whole'|'split'|'mixed', phraseSize:number, order:'time'|'random'|'all-random'='time') {
     const keys = extractLyricKeywords(song.lines, palette.length ? palette : null);
     const timed:CardLine[] = [];
-    for (const line of song.lines) {
+    for (const line of vocalLines(song)) {
         if (credits.test(line.text) || !line.text.trim()) continue;
         timed.push({fullText:line.text, startTime:line.timeMs/1000,
             endTime:(line.timeMs+Math.max(20,line.durationMs))/1000,
             words:line.words.map(w=>({text:w.text,spaceBefore:w.spaceBefore,startTime:w.startMs/1000,endTime:w.endMs/1000}))});
     }
-    const endCard=flash?appendWenflashEndCard(timed,song.title,song.artist):-1;
+    const {title,byline,label}=songCredit(song);
+    const zero=(song.lyricOffsetMs||0)/1000;
+    const intro=flash && !!title && timed.length>0 && timed[0].startTime-zero>=1.4;
+    if(intro){
+        // A separate opening page in the same type, ink and camera as the lyrics.
+        const span=Math.min(2.6,(timed[0].startTime-zero)*.48);
+        timed.unshift({fullText:label,startTime:zero,endTime:zero+span,words:[]});
+    }
+    const endCard=flash?appendWenflashEndCard(timed,title,byline):-1;
+    if(endCard>0 && song.durationMs>0){
+        const stop=zero+song.durationMs/1000;
+        const last=timed[endCard-1].endTime;
+        const available=stop-last;
+        if(available<1.45)timed.splice(endCard);
+        else if(timed.at(-1)!.endTime>stop-.35){
+            // On short tails, write the two credits together before the cut.
+            timed.splice(endCard,2,{fullText:label,words:[],startTime:last+.28,endTime:stop-.35});
+        }
+    }
     const phrases:ScoreLine[]=[];
     const mixed = new Set<number>();
     if (split==='mixed') {
@@ -96,8 +115,8 @@ export function scoreSong(song:LumiereSongInput, palette:string[], flash:boolean
         alignSpaces(letters, line.fullText);
         markWords(letters);
         const count=letters.length;
-        const divide=!card && (split==='split'||mixed.has(lineIndex));
-        if(lineIndex && (lineIndex===endCard || lineIndex-pageStart>=6 ||
+        const divide=!card && !(intro && !lineIndex) && (split==='split'||mixed.has(lineIndex));
+        if(lineIndex && ((intro && lineIndex===1) || lineIndex===endCard || lineIndex-pageStart>=6 ||
             line.startTime-timed[lineIndex-1].endTime>2.5 || (split==='mixed' && mixed.has(lineIndex-1)!==divide && !card))) {
             page++;
             pageStart=lineIndex;
@@ -151,7 +170,7 @@ export function scoreSong(song:LumiereSongInput, palette:string[], flash:boolean
                         [a.endTime,b.endTime]=[b.endTime,a.endTime];
                     }
                 }
-                phrases.push({id, page, ordinal:ordinal++, letters:slice, card, startTime, endTime,
+                phrases.push({id, page, ordinal:ordinal++, letters:slice, card, songCard:card || (intro && !lineIndex), startTime, endTime,
                     lyricEndTime:endTime,holdUntil:endTime,slices:[{lineIndex,segmentStart:start}]});
             }
             start=stop;
@@ -163,6 +182,10 @@ export function scoreSong(song:LumiereSongInput, palette:string[], flash:boolean
     phrases.forEach((p,i)=>{
         const next=phrases[i+1];
         if (flash) {
+            if(intro && !i && next){
+                p.exitAt=p.holdUntil=Math.max(p.endTime,next.startTime-.85);
+                return;
+            }
             const release=next&&!next.card?next.startTime:p.endTime;
             p.exitAt=p.holdUntil=p.card?Infinity:Math.max(p.endTime,release+.5);
         } else {

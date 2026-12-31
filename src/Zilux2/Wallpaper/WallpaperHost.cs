@@ -117,6 +117,15 @@ internal sealed class WallpaperHost : IDisposable
     /// <summary>桌面层推送要用的绝对地址前缀（端口 + token）；由 MainWindow 注入。</summary>
     internal Func<(int Port, string Token)?>? OnlineSource { get; set; }
 
+    /// <summary>
+    /// 桌面渲染页来自可卸载的 wallpaper.desktop 插件：MainWindow 注入「插件当前是否可用」。
+    /// 未安装时拒绝接管桌面（也不允许回退旧 WPF 位图管线），软件内层不受影响。
+    /// </summary>
+    internal Func<bool>? DesktopRendererAvailable { get; set; }
+
+    /// <summary>桌面层当前是否已挂上（WebView2 表面或回退表面）。</summary>
+    public bool DesktopAttached => _runtime is not null || _desktop is not null;
+
     public WallpaperHost(SettingsService settings)
     {
         _settings = settings;
@@ -899,6 +908,14 @@ internal sealed class WallpaperHost : IDisposable
 
         try
         {
+            if (DesktopRendererAvailable is { } available && !available())
+            {
+                _desktopError = "动态桌面壁纸插件未安装";
+                HostLog.Info("[wallpaper] desktop plugin missing, attach skipped");
+                RaiseStateChanged();
+                return false;
+            }
+
             // 首选 WebView2：桌面层和软件内共用页面里的 <video>，CPU 只有个位数。
             // 多屏（第 88 轮）：每块屏一块表面，统一交给 WallpaperRuntime。
             if (_runtime is null && !_webSurfacesFailed)
@@ -1231,6 +1248,9 @@ internal sealed class WallpaperHost : IDisposable
         // smoothstep：两端各留缓入缓出，听感上不会有硬拐点
         var eased = t * t * (3 - 2 * t);
         var next = _audioGainFrom + (_audioGainTo - _audioGainFrom) * eased;
+        // 壁纸音频没开时，增益包络只影响将来开启后的起始音量，没有任何页面需要这份
+        // 30Hz 的中间值：更新内部值即可，省掉整条状态推送（含 WPF 状态与 JSON 序列化）。
+        var audioLive = _settings.WallpaperSnapshot.AudioEnabled;
 
         if (t >= 1)
         {
@@ -1240,7 +1260,7 @@ internal sealed class WallpaperHost : IDisposable
             if (Math.Abs(_audioGainTo - _audioGain) > 0.0005)
             {
                 _audioGain = _audioGainTo;
-                RaiseStateChanged();
+                if (audioLive) RaiseStateChanged();
             }
 
             return;
@@ -1248,7 +1268,7 @@ internal sealed class WallpaperHost : IDisposable
 
         if (Math.Abs(next - _audioGain) < 0.005) return;
         _audioGain = next;
-        RaiseStateChanged();
+        if (audioLive) RaiseStateChanged();
     }
 
     /// <summary>把桌面层状态推给每块屏上的页面（各自一份，互不干扰）。</summary>

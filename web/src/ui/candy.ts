@@ -5,6 +5,8 @@ import { onLyricFont } from './lyricFont';
 import { playbackPulse } from '../core/audioTap';
 import { usesCover, candyKey, candyOptions, type CandyOptions } from './candySettings';
 import type { candyWorld } from './candyWorld';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyD.css';
 
 export function createCandyStage(): LumiereStage {
   const root = document.createElement('div');
@@ -56,6 +58,27 @@ export function createCandyStage(): LumiereStage {
     dirty = true;
   };
   const offFont = onLyricFont(reset);
+  // 透明背景开关：舞台根节点同步类名供页面 / 预览容器切换底色；绘制在下一帧按 isLyricEffectTransparent 重算。
+  function syncTransparency() {
+    const on = isLyricEffectTransparent('candy');
+    if (root.classList.contains('is-lyric-transparent') !== on) root.classList.toggle('is-lyric-transparent', on);
+    const host = root.parentElement;
+    if (host?.classList.contains('ts-preview-stage') && host.classList.contains('is-lyric-transparent') !== on)
+      host.classList.toggle('is-lyric-transparent', on);
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view?.classList.contains('is-candy')) {
+      const lit = on && root.classList.contains('is-on');
+      if (view.classList.contains('is-lyric-transparent') !== lit) view.classList.toggle('is-lyric-transparent', lit);
+    }
+    dirty = true;
+  }
+  syncTransparency();
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'candy') return;
+    // 已停用的旧舞台不能再改歌词视图的透明类，避免切歌 / 切换效果时覆盖新舞台的状态。
+    if (active) syncTransparency();
+    else root.classList.toggle('is-lyric-transparent', isLyricEffectTransparent('candy'));
+  });
   function configure(event: Event) {
     if (event instanceof StorageEvent && event.key !== candyKey) return;
     options = (event as CustomEvent<CandyOptions>).detail ?? candyOptions();
@@ -144,6 +167,8 @@ export function createCandyStage(): LumiereStage {
     cancelAnimationFrame(frame);
     frame = 0;
     root.classList.remove('is-on', 'is-failed');
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view?.classList.contains('is-candy')) view.classList.remove('is-lyric-transparent');
     timer = window.setTimeout(clear, 760);
   }
   document.fonts.addEventListener('loadingdone', reset);
@@ -167,6 +192,7 @@ export function createCandyStage(): LumiereStage {
       clearTimeout(timer);
       active = true;
       root.classList.add('is-on');
+      syncTransparency();
       observer.observe(root);
       off = onPlayer((s) => {
         state = s;
@@ -182,6 +208,11 @@ export function createCandyStage(): LumiereStage {
       clearTimeout(timer);
       clear();
       offFont();
+      offTransparency();
+      const host = root.parentElement;
+      if (host?.classList.contains('ts-preview-stage')) host.classList.remove('is-lyric-transparent');
+      const view = root.closest<HTMLElement>('.lyrics-view');
+      if (view?.classList.contains('is-candy')) view.classList.remove('is-lyric-transparent');
       document.fonts.removeEventListener('loadingdone', reset);
       reduced.removeEventListener('change', reset);
       window.removeEventListener(candyKey, configure);

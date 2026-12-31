@@ -377,7 +377,15 @@ function makeLine(
       fragmentShader: starFragment,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      // 与 zhaixingGalaxy 的发光层一致：RGB 加法（SrcAlpha + One），alpha 保持目标值（Zero + One）。
+      // 透明模式下字轨星尘才不会用点精灵的整块 alpha=1 盖住页面背景。
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.SrcAlphaFactor,
+      blendDst: THREE.OneFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
     }),
   );
   stars.frustumCulled = false;

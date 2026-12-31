@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -184,8 +185,10 @@ internal sealed class WebContentPlan
     }
 }
 
-internal sealed class WebViewHost : IDisposable
+internal sealed partial class WebViewHost : IDisposable
 {
+    private readonly PluginPlatformBroker _platformBroker;
+
     private const int MaxMessageChars = 64 * 1024;
     private const int MaxAirPlayMessageChars = 8 * 1024;
     // 直播歌词帧包含真实逐字歌词、完整外观快照和当前队列，会超过普通控制消息的 64K 上限。
@@ -221,6 +224,7 @@ internal sealed class WebViewHost : IDisposable
     private readonly LocalMusicService _localMusic;
     private readonly NativeAudioOutput _nativeAudio = new();
     private readonly UpdateService? _updates;
+    private readonly PluginCatalogService _pluginCatalog = new();
     private bool _backdropTransparent;
     private const int OnlineRetryIntervalMs = 500;
     private const int OnlineRetryLimit = 40;
@@ -256,6 +260,13 @@ internal sealed class WebViewHost : IDisposable
     internal string? SharedFolderPath => _plan.Kind == WebContentKind.LocalFolder ? _plan.FolderPath : null;
 
     internal string SharedVirtualHost => WebContentPlan.VirtualHost;
+
+    internal const string WallpaperVirtualHost = "wallpaper.zilux2.local";
+
+    internal PluginRuntimePackage? FindPluginContribution(string contribution) =>
+        _pluginCatalog.FindRuntimePackage(contribution);
+
+    internal string BackgroundLyricEffectsSnapshot() => _pluginCatalog.BuildSnapshotJson(backgroundLyrics: true);
 
     /// <summary>共享环境就绪通知（背景窗口可能比 WebView2 初始化更早被请求）。</summary>
     public event Action? SharedEnvironmentReady;
@@ -413,6 +424,18 @@ internal sealed class WebViewHost : IDisposable
         _window = window;
         _webView = webView;
         _plan = plan;
+        _platformBroker = new PluginPlatformBroker(_pluginCatalog);
+        BundledPlugins.EnsureInstalled(_pluginCatalog);
+        // 凭据仓按平台插件隔离：所有者解析与「是否启用且依赖闭环」都实时取自插件目录状态。
+        PluginCredentialVault.Configure(
+            Path.Combine(HostFolders.Root, "plugin-data"),
+            source => _pluginCatalog.FindLoginOwner(source),
+            source =>
+            {
+                var owner = _pluginCatalog.FindLoginOwner(source);
+                return owner is not null && _pluginCatalog.IsPluginActive(owner) ? owner : null;
+            },
+            pluginId => _pluginCatalog.IsPluginActive(pluginId));
         _settingsBridge = settings is null ? null : new SettingsBridge(settings);
         _settings = settings;
         _audio = audio;
@@ -811,6 +834,7 @@ internal sealed class WebViewHost : IDisposable
         }
 
         _disposed = true;
+        _marketCancellation?.Cancel();
         StopOnlineRetry();
         if (_settings is not null)
         {
@@ -970,6 +994,10 @@ internal sealed class WebViewHost : IDisposable
                     PostJson(ReadyJson(_window.IsMaximized));
                     PostOnlineInfo();
                     PostSettingsSnapshot();
+                    // 前端据此决定是否显示动态壁纸入口/设置，以及桌面场景何时可用。
+                    PostJson(_pluginCatalog.BuildSnapshotJson());
+                    // 手机遥控：页面每次 ready 后重新同步「是否持续发布直播歌词帧」标记（手机歌词效果舞台依赖它）。
+                    Zilux2.Remote.RemoteService.Instance?.NotifyPageReady();
                     // 显示器清单：页面 ready 就推一次，设置里的多选屏直接有数据（不用每次开面板重读）。
                     PostScreens();
                     // 快捷键生效状态（task-13）：启动时 MainWindow 已注册好热键，这里补推一次。
@@ -1113,6 +1141,19 @@ internal sealed class WebViewHost : IDisposable
 
                 case "wallpaper":
                     HandleWallpaperMessage(root);
+                    break;
+
+                case "pluginRuntime":
+                    HandlePluginRuntimeMessage(root);
+                    break;
+
+                case "pluginPlatform":
+                    HandlePluginPlatformMessage(root);
+                    break;
+
+                // 功能插件宿主端口（ctx.host.invoke）：airplay / capsule / remote 统一走这一条。
+                case "hostPort":
+                    HandleHostPortMessage(root);
                     break;
 
                 default:
@@ -1685,7 +1726,7 @@ internal sealed class WebViewHost : IDisposable
     private void UpdateAirPlayNowPlaying(MediaState state)
     {
         var airplay = _airplay;
-        if (airplay is null)
+        if (airplay is null || !AirPlayFeatureAvailable)
         {
             return;
         }
@@ -2046,6 +2087,24 @@ internal sealed class WebViewHost : IDisposable
                 _nativeAudio.Reset();
                 HostLog.Info("[nativeAudio] reset");
                 break;
+
+            case "latency":
+            {
+                // 页面每 ~200 ms 问一次：原生缓冲里还压着多少毫秒没出声，用来把歌词/展示时钟
+                // 扣到「真正听到」的位置（否则原生输出下歌词会稳定早于演唱一个缓冲深度）。
+                var tap = ReadInt(root, "tap", -1);
+                var delayMs = _nativeAudio.BufferedMilliseconds;
+                var payload =
+                    "{\"v\":1,\"type\":\"host\",\"event\":\"nativeAudio\",\"payload\":{\"action\":\"latency\",\"ok\":true,\"tap\":" +
+                    tap + ",\"delayMs\":" + JsonSerializer.Serialize(delayMs) + "}}";
+                PostJson(payload);
+                break;
+            }
+
+            case "flush":
+                // 跳转 / 切歌 / 恢复播放：丢掉旧位置的音频，从新位置重新预充。
+                _nativeAudio.Flush();
+                break;
         }
     }
 
@@ -2285,6 +2344,12 @@ internal sealed class WebViewHost : IDisposable
         if (_airplay is null)
         {
             HostLog.Warn("[airplay] message ignored: service unavailable");
+            return;
+        }
+
+        if (!AirPlayFeatureAvailable)
+        {
+            HostLog.Info("[airplay] message ignored: feature plugin missing or disabled");
             return;
         }
 
@@ -2817,7 +2882,7 @@ internal sealed class WebViewHost : IDisposable
     private void PostAirPlayStatus()
     {
         var airplay = _airplay;
-        if (airplay is null || _disposed || !_pageReady)
+        if (airplay is null || _disposed || !_pageReady || !AirPlayFeatureAvailable)
         {
             return;
         }
@@ -3071,6 +3136,436 @@ internal sealed class WebViewHost : IDisposable
     internal void SendLiveLyricsInfo()
     {
         PostJson("{\"v\":1,\"type\":\"liveLyricsInfo\",\"info\":" + _window.GetLiveLyricsInfoJson() + "}");
+    }
+
+    // ---- 宿主功能端口（hostPort）：功能插件的统一宿主能力通道 -------------------------------
+
+    private sealed class HostPortException(string code, string message) : Exception(message)
+    {
+        public string Code { get; } = code;
+    }
+
+    /// <summary>页面 ctx.host.invoke(port, action, params) 的宿主分发：按端口门禁 + 调用已有原生能力。</summary>
+    private void HandleHostPortMessage(JsonElement root)
+    {
+        var id = ReadInt(root, "id", -1);
+        var port = ReadString(root, "port") ?? string.Empty;
+        var action = ReadString(root, "action") ?? string.Empty;
+        var parameters = root.TryGetProperty("params", out var paramsElement) && paramsElement.ValueKind == JsonValueKind.Object
+            ? paramsElement
+            : default;
+        try
+        {
+            var data = DispatchHostPort(port, action, parameters);
+            PostHostPortReply(id, port, true, data, null, null);
+        }
+        catch (HostPortException exception)
+        {
+            HostLog.Warn($"[hostPort] {port}.{action} rejected: {exception.Code} {exception.Message}");
+            PostHostPortReply(id, port, false, null, exception.Message, exception.Code);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[hostPort] {port}.{action} failed: {exception.GetType().Name}: {exception.Message}");
+            PostHostPortReply(id, port, false, null, "宿主端口调用失败：" + exception.Message, "failed");
+        }
+    }
+
+    private void PostHostPortReply(int id, string port, bool ok, JsonNode? data, string? error, string? code)
+    {
+        try
+        {
+            var payload = new JsonObject
+            {
+                ["v"] = 1,
+                ["type"] = "hostPort",
+                ["id"] = id,
+                ["port"] = port,
+                ["ok"] = ok,
+            };
+            if (ok)
+            {
+                payload["data"] = data;
+            }
+            else
+            {
+                payload["error"] = error ?? "宿主端口调用失败";
+                payload["code"] = code ?? "failed";
+            }
+            PostJson(payload.ToJsonString());
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[hostPort] post reply failed: {exception.Message}");
+        }
+    }
+
+    private JsonNode? DispatchHostPort(string port, string action, JsonElement parameters)
+    {
+        switch (port)
+        {
+            case "airplay":
+                return DispatchAirPlayPort(action, parameters);
+            case "capsule":
+                return DispatchCapsulePort(action, parameters);
+            case "remote":
+                return DispatchRemotePort(action, parameters);
+            default:
+                throw new HostPortException("bad_port", $"未知宿主端口：{port}");
+        }
+    }
+
+    private void RequireFeaturePort(string contribution, string label)
+    {
+        if (FindPluginContribution(contribution) is null)
+        {
+            throw new HostPortException("feature_disabled", $"{label}插件未安装或已停用。");
+        }
+    }
+
+    /// <summary>投送端口：与页面 {{type:'airplay', action, ...}} 走同一个 HandleAirPlayMessage；结果由状态事件推送。</summary>
+    private JsonNode? DispatchAirPlayPort(string action, JsonElement parameters)
+    {
+        RequireFeaturePort(PluginContributions.FeatureAirPlay, "投送");
+        if (_airplay is null)
+        {
+            throw new HostPortException("unavailable", "AirPlay 服务不可用。");
+        }
+        var message = new JsonObject
+        {
+            ["v"] = 1,
+            ["type"] = "airplay",
+            ["action"] = action,
+        };
+        if (parameters.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in parameters.EnumerateObject())
+            {
+                if (property.Name is "v" or "type" or "action") continue;
+                message[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            }
+        }
+        using var document = JsonDocument.Parse(message.ToJsonString());
+        HandleAirPlayMessage(document.RootElement);
+        return null;
+    }
+
+    private JsonObject OsdSettingsJson(OsdSettings osd) => new()
+    {
+        ["enabled"] = osd.Enabled,
+        ["hoverControls"] = osd.HoverControls,
+        ["showLyrics"] = osd.ShowLyrics,
+        ["showSpectrum"] = osd.ShowSpectrum,
+        ["systemVolumeKeys"] = osd.SystemVolumeKeys,
+        ["avoidFullscreen"] = osd.AvoidFullscreen,
+        ["showInScreenshots"] = osd.ShowInScreenshots,
+        ["holdMs"] = osd.HoldMs,
+    };
+
+    /// <summary>桌面胶囊端口：读写宿主持久化的 osd 设置（设置页里的值以宿主为准，写入后回推整份设置快照）。</summary>
+    private JsonNode? DispatchCapsulePort(string action, JsonElement parameters)
+    {
+        RequireFeaturePort(PluginContributions.DesktopCapsule, "桌面胶囊");
+        if (_settings is null)
+        {
+            throw new HostPortException("unavailable", "设置服务不可用。");
+        }
+        switch (action)
+        {
+            case "get":
+                return new JsonObject { ["settings"] = OsdSettingsJson(_settings.OsdSnapshot) };
+            case "patch":
+            {
+                var patch = parameters.ValueKind == JsonValueKind.Object
+                    && parameters.TryGetProperty("patch", out var patchElement)
+                    && patchElement.ValueKind == JsonValueKind.Object
+                    ? patchElement
+                    : default;
+                if (patch.ValueKind != JsonValueKind.Object)
+                {
+                    throw new HostPortException("bad_request", "patch 需要对象。");
+                }
+                var osd = new JsonObject();
+                foreach (var property in patch.EnumerateObject())
+                {
+                    switch (property.Name)
+                    {
+                        case "enabled":
+                        case "hoverControls":
+                        case "showLyrics":
+                        case "showSpectrum":
+                        case "systemVolumeKeys":
+                        case "avoidFullscreen":
+                        case "showInScreenshots":
+                            if (property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                osd[property.Name] = property.Value.GetBoolean();
+                            }
+                            break;
+                        case "holdMs":
+                            if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out var ms))
+                            {
+                                osd["holdMs"] = Math.Clamp(ms, 1500, 6000);
+                            }
+                            break;
+                    }
+                }
+                if (osd.Count > 0)
+                {
+                    var message = new JsonObject
+                    {
+                        ["v"] = 1,
+                        ["type"] = "settings",
+                        ["action"] = "patch",
+                        ["patch"] = new JsonObject { ["osd"] = osd },
+                    };
+                    using var document = JsonDocument.Parse(message.ToJsonString());
+                    HandleSettingsMessage(document.RootElement);
+                }
+                return new JsonObject { ["settings"] = OsdSettingsJson(_settings.OsdSnapshot) };
+            }
+            default:
+                throw new HostPortException("bad_action", $"未知的胶囊端口操作：{action}");
+        }
+    }
+
+    /// <summary>手机遥控端口：开关 / 端口 / 令牌 / 状态；服务实例由 App 启动，插件门禁由贡献点决定。</summary>
+    private JsonNode? DispatchRemotePort(string action, JsonElement parameters)
+    {
+        RequireFeaturePort(PluginContributions.FeatureRemote, "手机遥控");
+        var service = Zilux2.Remote.RemoteService.Instance;
+        if (service is null)
+        {
+            throw new HostPortException("unavailable", "手机遥控服务不可用。");
+        }
+        switch (action)
+        {
+            case "status":
+                break;
+            case "setEnabled":
+                service.SetEnabled(parameters.ValueKind == JsonValueKind.Object
+                    && parameters.TryGetProperty("enabled", out var enabledElement)
+                    && enabledElement.ValueKind == JsonValueKind.True);
+                break;
+            case "setPort":
+            {
+                var port = parameters.ValueKind == JsonValueKind.Object
+                    && parameters.TryGetProperty("port", out var portElement)
+                    && portElement.ValueKind == JsonValueKind.Number
+                    && portElement.TryGetInt32(out var value)
+                    ? value
+                    : 0;
+                service.SetPort(port);
+                break;
+            }
+            case "resetToken":
+                service.ResetToken();
+                break;
+            case "openUrl":
+            {
+                var url = parameters.ValueKind == JsonValueKind.Object
+                    && parameters.TryGetProperty("url", out var urlElement)
+                    && urlElement.ValueKind == JsonValueKind.String
+                    ? urlElement.GetString() ?? string.Empty
+                    : string.Empty;
+                service.OpenInBrowser(url);
+                break;
+            }
+            default:
+                throw new HostPortException("bad_action", $"未知的手机遥控端口操作：{action}");
+        }
+        return JsonNode.Parse(service.StatusJson());
+    }
+
+    private void RefreshPluginWindows()
+    {
+        // 功能插件（轻量岛胶囊 / 动态壁纸 / AirPlay 投送 / 手机遥控）的启停统一收口：
+        // 安装并启用后开放宿主能力，停用或卸载后立即收起窗口 / 停止服务 / 断开投送。
+        _window.RefreshFeaturePluginActivation();
+        _window.RefreshBackgroundLyricEffects();
+    }
+
+    /// <summary>功能插件是否可用：提供对应贡献点且启用的插件存在（宿主门禁与前端权限双保险）。</summary>
+    private bool AirPlayFeatureAvailable => FindPluginContribution(PluginContributions.FeatureAirPlay) is not null;
+
+    private void HandlePluginRuntimeMessage(JsonElement root)
+    {
+        var action = ReadString(root, "action") ?? string.Empty;
+        try
+        {
+            switch (action)
+            {
+                case "list":
+                    PostJson(_pluginCatalog.BuildSnapshotJson());
+                    _window.RefreshBackgroundLyricEffects();
+                    break;
+
+                case "import":
+                    BeginPluginPackageImport();
+                    break;
+
+                case "marketList":
+                case "marketInstall":
+                case "marketSave":
+                    _ = HandleMarketAsync(action, root.Clone());
+                    break;
+
+                case "marketCancel":
+                    _marketCancellation?.Cancel();
+                    break;
+
+                case "listBundles":
+                    PostJson(JsonSerializer.Serialize(new
+                    {
+                        v = 1, type = "pluginRuntime", @event = "bundles",
+                        bundles = BundledPlugins.ListBundles().Select(p => new { id = p.Id, name = p.Name, version = p.Version })
+                    }));
+                    break;
+
+                case "restoreBundle":
+                    PostJson(BundledPlugins.Restore(_pluginCatalog, ReadString(root, "id") ?? "", ReadString(root, "version") ?? ""));
+                    RefreshPluginWindows();
+                    break;
+
+                case "openDirectory":
+                    PostJson(_pluginCatalog.OpenDirectory());
+                    break;
+
+                case "reveal":
+                    PostJson(_pluginCatalog.Reveal(
+                        ReadString(root, "id") ?? string.Empty,
+                        ReadString(root, "version") ?? string.Empty));
+                    break;
+
+                case "remove":
+                    var id = ReadString(root, "id") ?? string.Empty;
+                    var version = ReadString(root, "version") ?? string.Empty;
+                    _window.SuspendWallpaperPlugin(id, version);
+                    PostJson(_pluginCatalog.RemovePackage(id, version));
+                    RefreshPluginWindows();
+                    break;
+
+                case "setEnabled":
+                    var toggleId = ReadString(root, "id") ?? string.Empty;
+                    if (root.TryGetProperty("enabled", out var enabledElement)
+                        && enabledElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        PostJson(_pluginCatalog.SetEnabled(toggleId, enabledElement.GetBoolean()));
+                        RefreshPluginWindows();
+                    }
+                    else
+                    {
+                        PostJson(_pluginCatalog.BuildResultJson("setEnabled", false, "缺少 enabled 布尔值。"));
+                    }
+                    break;
+
+                default:
+                    PostJson(_pluginCatalog.BuildResultJson(action, false, "不支持的插件目录操作。"));
+                    break;
+            }
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("pluginRuntime.message handling failed", exception);
+            PostJson(_pluginCatalog.BuildResultJson(action, false, "处理插件目录请求失败：" + exception.Message));
+        }
+    }
+
+    private void HandlePluginPlatformMessage(JsonElement root)
+    {
+        _ = HandlePluginPlatformMessageAsync(root.Clone());
+    }
+
+    private async Task HandlePluginPlatformMessageAsync(JsonElement root)
+    {
+        try
+        {
+            var response = await _platformBroker.HandleAsync(root).ConfigureAwait(false);
+            PostJson(response);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("pluginPlatform.message handling failed", exception);
+        }
+    }
+
+    /// <summary>
+    /// 只有与程序目录下内置 .zplug 逐字节一致（SHA-256 相同）的归档才被认定为官方受信包；
+    /// 文件名、清单字段或页面上自报的 official 都不参与信任判断。
+    /// </summary>
+    private static bool MatchesBundledArchive(string archivePath)
+    {
+        try
+        {
+            var bundledDirectory = Path.Combine(AppContext.BaseDirectory, "plugins");
+            if (!Directory.Exists(bundledDirectory) || !File.Exists(archivePath)) return false;
+            byte[] incomingHash;
+            using (var incoming = File.OpenRead(archivePath))
+            {
+                incomingHash = SHA256.HashData(incoming);
+            }
+            foreach (var candidate in Directory.EnumerateFiles(bundledDirectory, "*.zplug"))
+            {
+                try
+                {
+                    using var bundled = File.OpenRead(candidate);
+                    if (SHA256.HashData(bundled).AsSpan().SequenceEqual(incomingHash)) return true;
+                }
+                catch
+                {
+                    // 单个内置包不可读不影响其它候选。
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn("pluginCatalog bundled-archive trust check failed: " + exception.Message);
+        }
+        return false;
+    }
+
+    private async void BeginPluginPackageImport()
+    {
+        string? archivePath = null;
+        try
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择要导入的插件包",
+                Filter = "Zilux2 插件包 (*.zplug;*.zip)|*.zplug;*.zip|所有文件 (*.*)|*.*",
+                CheckFileExists = true,
+                Multiselect = false,
+            };
+            if (dialog.ShowDialog(_window) == true) archivePath = dialog.FileName;
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("pluginCatalog dialog failed", exception);
+            PostJson(_pluginCatalog.BuildResultJson("import", false, "无法打开文件选择窗口：" + exception.Message));
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(archivePath))
+        {
+            PostJson(_pluginCatalog.BuildResultJson("import", false, cancelled: true));
+            return;
+        }
+
+        try
+        {
+            var isBundledArchive = await Task.Run(() => MatchesBundledArchive(archivePath));
+            var resultJson = await Task.Run(() => _pluginCatalog.ImportPackage(archivePath, isBundledArchive));
+            await _webView.Dispatcher.InvokeAsync(() =>
+            {
+                PostJson(resultJson);
+                RefreshPluginWindows();
+            });
+        }
+        catch (Exception exception)
+        {
+            HostLog.Error("pluginCatalog import worker failed", exception);
+            PostJson(_pluginCatalog.BuildResultJson("import", false, "导入失败：" + exception.Message));
+        }
     }
 
     private void PostJson(string json)

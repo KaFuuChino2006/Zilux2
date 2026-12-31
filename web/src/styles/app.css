@@ -5300,6 +5300,30 @@ body,
 .world-sheet.is-signal .ts-preview-stage canvas { touch-action:none; cursor:grab; }
 .world-sheet.is-signal .ts-preview-stage canvas:active { cursor:grabbing; }
 .world-sheet.is-signal .world-choices:has(.world-swatch) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+.lyrics-view.is-pmv:has(.is-pmv.is-painted) :is(.lyrics-bg,.lyrics-scrim,.lyrics-transbar) { opacity:0; }
+.lyrics-view.is-inkflight:has(.is-inkflight.is-painted:not(.is-lyric-transparent)) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
+.lyrics-view.is-inkflight:has(.is-inkflight.is-lyric-transparent) .lyrics-bg { opacity:1; filter:none; }
+.lyrics-view.is-inkflight:has(.is-inkflight.is-lyric-transparent) .lyrics-scrim { opacity:.25; }
+.lyrics-view.is-inkflight :is(.lyrics-close,.lyrics-bg-control) { background:#141922b8; color:white; }
+.lyrics-view.is-inkflight :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:#f0f4fc !important;
+  text-shadow:0 1px 6px #01040c;
+}
+.lyrics-view.is-inkflight:has(.is-inkflight.is-paper) :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:#262933 !important;
+  text-shadow:0 1px 5px #fff;
+}
+.lyrics-view.is-inkflight:has(.is-inkflight.is-paper) .lyrics-progress-track { background:#191d2826; }
+.lyrics-view.is-pmv :is(.lyrics-close,.lyrics-bg-control) { background:#11152bcc; color:white; }
+.lyrics-view.is-pmv :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) { color:white !important; text-shadow:0 1px 6px #100c21; }
+.lyrics-view.is-kinetic:has(.is-kinetic.is-painted:not(.is-lyric-transparent)) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
+.lyrics-view.is-kinetic:has(.lyrics-stage.is-lyric-transparent) .lyrics-bg { opacity:1; filter:none; }
+.lyrics-view.is-kinetic:has(.lyrics-stage.is-lyric-transparent) .lyrics-scrim { opacity:.25; }
+.lyrics-view.is-kinetic :is(.lyrics-close,.lyrics-bg-control) { background:#17152bc9; color:white; }
+.lyrics-view.is-kinetic :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:white !important; text-shadow:0 1px 4px #17152b,0 1px 9px #17152b;
+}
 .lyrics-view.is-candy:has(.is-candy.is-painted) :is(.lyrics-bg,.lyrics-scrim) { opacity:0; }
 .lyrics-view.is-candy:has(.is-candy.is-painted) .lyrics-transbar { display:none; }
 .lyrics-view.is-candy :is(.lyrics-close,.lyrics-bg-control) { background:#361347a8; color:white; }
@@ -5360,6 +5384,102 @@ body,
 .lyrics-view.is-sandglint :is(.lyrics-bg,.lyrics-scrim),
 .lyrics-view.is-moonfall :is(.lyrics-bg,.lyrics-scrim),
 .lyrics-view.is-zhaixing :is(.lyrics-bg,.lyrics-scrim) { opacity: 0; }
+/* 播放效果 · 抛物线（封面模糊背景 + 金属字面抛飞、散落与拖拽碰撞） */
+.lyrics-view.is-toss { background: #0a0b13; }
+.lyrics-view.is-toss :is(.lyrics-bg,.lyrics-scrim) { opacity: 0; pointer-events: none; }
+.lyrics-stage.is-toss { background: #0a0d19; isolation: isolate; }
+.lyrics-view.is-toss :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color:#fff !important; text-shadow:0 1px 9px #080916b0;
+}
+.lyrics-stage.is-toss .toss-trail {
+  position:absolute; inset:0 auto auto 0; pointer-events:none; z-index:3; mix-blend-mode:screen;
+}
+.lyrics-stage.is-toss .toss-trail[hidden] { display:none; }
+.lyrics-stage.is-toss .toss-backdrop {
+  position: absolute;
+  inset: -6%;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  filter: blur(var(--toss-bg-blur, 44px)) brightness(var(--toss-bg-bright, .88));
+  transform: translateZ(0);
+}
+.lyrics-stage.is-toss .toss-backdrop-layer {
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity .55s var(--ease);
+}
+.lyrics-stage.is-toss .toss-backdrop-layer.is-on { opacity: 1; }
+.lyrics-stage.is-toss .toss-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow:hidden;
+  background:
+    radial-gradient(ellipse 66% 50% at 48% 44%, #0a0c2040, transparent 85%),
+    radial-gradient(ellipse 60% 55% at 88% 108%, color-mix(in srgb,var(--toss-accent,#98b6ff) 38%,transparent), transparent),
+    radial-gradient(ellipse 80% 65% at 5% -22%, #b8dbff35, transparent),
+    linear-gradient(165deg,#0d102659,#090c2014 54%,#050717c9),
+    rgb(6 8 18 / var(--toss-bg-dim, .34));
+}
+.lyrics-stage.is-toss:not(.is-bg-off) .toss-shade::before,
+.lyrics-stage.is-toss:not(.is-bg-off) .toss-shade::after {
+  content:"";
+  position:absolute;
+  width:160%; height:85%;
+  left:-25%; top:77%;
+  border-radius:50%;
+  transform:rotate(-9deg);
+  background:linear-gradient(to bottom,color-mix(in srgb,var(--toss-accent,#98b6ff) 13%,transparent),transparent 23%);
+  border-top:1px solid #e1efff38;
+  box-shadow:0 -12px 64px color-mix(in srgb,var(--toss-accent,#98b6ff) 12%,transparent);
+  mask-image:linear-gradient(90deg,transparent 20%,#000 62%,transparent 88%);
+}
+.lyrics-stage.is-toss:not(.is-bg-off) .toss-shade::after {
+  left:-37%; top:81%; transform:rotate(8deg);
+  opacity:.65;
+  mask-image:linear-gradient(90deg,transparent 15%,#000 30%,transparent 78%);
+}
+.lyrics-stage.is-toss.is-bg-off .toss-backdrop { display: none; }
+.lyrics-stage.is-toss.is-bg-off .toss-shade { background: transparent; }
+.lyrics-stage.is-toss .toss-word {
+  color:#f7f9ff;
+  text-shadow:0 .025em .16em #05091654;
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-block;
+  line-height: 1;
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  will-change: transform;
+}
+.lyrics-stage.is-toss.is-on.is-playing:not(.is-drag-off) .toss-word {
+  pointer-events: auto;
+  cursor: grab;
+}
+.lyrics-stage.is-toss.is-dragging .toss-word { cursor: grabbing; }
+.lyrics-stage.is-toss .toss-word.has-face { color: transparent; text-shadow: none; }
+.lyrics-stage.is-toss .toss-face {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: block;
+  pointer-events: none;
+  translate: -50% -50%;
+  filter:drop-shadow(0 .025em .052em #05092245);
+}
+.world-sheet.is-toss .world-choices:has(.world-swatch) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
 .world-sheet.is-moonfall .world-choices:has(.world-swatch),
 .world-sheet.is-zhaixing .world-choices:has(.world-swatch) {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -9450,16 +9570,31 @@ html.is-bg-booting .lyrics-view.is-background-lyrics .lyrics-frame{transition: n
   z-index:2;
   background:linear-gradient(90deg,rgb(0 0 0 / .08) 0%,rgb(0 0 0 / .05) 38%,rgb(0 0 0 / .3) 64%,rgb(0 0 0 / .52) 100%);
 }
-.lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-frame{padding:6vh 6vw 6vh 0;justify-content:flex-end}
-.lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right{flex:0 0 auto;width:clamp(560px,42vw,1500px)}
-.lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right .lyrics-lines{align-items:stretch;gap:46px}
+/* 主歌词页那条全局 `.lyrics-frame` 的 !important 左右留白不能套到桌面背景窗，
+   因此这里的内边距也必须带 !important，才能真正按背景窗的视口收缩。 */
+.lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-frame{
+  /* 歌曲信息改成正常文档流、歌词占剩余高度：
+     标题换行后不会再压住第一行歌词；窄屏/竖屏/高 DPI 下也不会把信息挤出屏幕。 */
+  flex-direction:column;align-items:flex-end;justify-content:flex-start;
+  gap:clamp(12px,2vh,28px);
+  padding:clamp(20px,4vh,96px) clamp(20px,6vw,220px) clamp(16px,2.5vh,56px)!important;
+}
+.lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right{
+  flex:1 1 0;min-height:0;align-self:flex-end;
+  width:min(100%,clamp(340px,42vw,1500px));
+  /* 信息已占住容器上方，歌词列不再需要按整屏比例淡出一大段；
+     固定成窄过渡带，起句落在列顶附近也不会被上缘的百分比渐隐吃掉。 */
+  -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 24px,#000 calc(100% - 56px),transparent 100%);
+  mask-image:linear-gradient(180deg,transparent 0,#000 24px,#000 calc(100% - 56px),transparent 100%);
+}
+.lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right .lyrics-lines{align-items:stretch;gap:clamp(22px,3.2vh,46px)}
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right .lyric-line{
-  font-size:clamp(28px,3.3vh,62px)!important;
+  font-size:clamp(26px,min(3.3vh,4.6vw),62px)!important;
   line-height:1.3;
   text-align:left;
 }
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right .lyric-line.is-active{
-  font-size:clamp(34px,3.9vh,74px)!important;
+  font-size:clamp(30px,min(3.9vh,5.6vw),74px)!important;
 }
 /* 壁纸可能是任意画面：补一层柔和投影，保证歌词压在复杂背景上也读得清。 */
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-right .lyric-line{
@@ -9471,22 +9606,23 @@ html.is-bg-booting .lyrics-view.is-background-lyrics .lyrics-frame{transition: n
 
 /* 封面在左：右上角显示歌曲信息与歌词来源（桌面背景层）。 */
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-left{
-  display:block;position:absolute;inset:0;padding:0;pointer-events:none;
+  display:block;position:static;flex:0 0 auto;gap:0;
+  width:min(100%,clamp(340px,42vw,1500px));padding:0;pointer-events:none;
 }
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-cover-wrap{display:none}
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-meta{
-  position:absolute;top:6.5vh;right:6vw;left:auto;width:clamp(560px,42vw,1500px);
-  display:flex;flex-direction:column;align-items:flex-start;gap:.7vh;margin:0;text-align:left;
+  position:static;inset:auto;width:100%;min-height:0;
+  display:flex;flex-direction:column;align-items:stretch;gap:clamp(4px,.65vh,10px);margin:0;text-align:left;
   color:#fff;text-shadow:0 2px 16px rgb(0 0 0 / .55);
 }
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-title{
-  font-size:clamp(26px,2.5vh,44px);font-weight:700;color:#fff;
+  font-size:clamp(20px,min(2.5vh,2.2vw),44px);font-weight:700;line-height:1.28;color:#fff;
 }
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-artist{
-  font-size:clamp(16px,1.6vh,26px);color:rgb(255 255 255 / .78);
+  font-size:clamp(14px,min(1.6vh,1.45vw),26px);line-height:1.32;color:rgb(255 255 255 / .78);
 }
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-source{
-  font-size:clamp(13px,1.2vh,20px);color:rgb(255 255 255 / .6);
+  font-size:clamp(12px,min(1.2vh,1.1vw),20px);line-height:1.35;color:rgb(255 255 255 / .6);
 }
 .lyrics-view.is-background-lyrics.is-bg-cover-left:not(.is-lumiere) .lyrics-progress{display:none}
 
@@ -9533,7 +9669,7 @@ html.is-bg-lyrics-scene body > .lyrics-view{z-index:1}
   padding:0;justify-content:flex-end;gap:0;
 }
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-left{
-  position:absolute;inset:0;width:100%;display:block;padding:0;pointer-events:none;
+  position:absolute;inset:0;width:100%;height:100%;display:block;padding:0;pointer-events:none;
 }
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-cover-wrap{
   position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;
@@ -9549,17 +9685,18 @@ html.is-bg-lyrics-scene body > .lyrics-view{z-index:1}
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-progress{display:none}
 /* 歌曲信息与歌词来源放在右上，和桌面背景层保持一致。 */
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-meta{
-  position:absolute;top:6vh;right:6vw;left:auto;width:clamp(560px,42vw,1500px);
+  position:absolute;top:6vh;right:clamp(20px,6vw,220px);left:auto;
+  width:min(calc(100% - clamp(40px,12vw,440px)),clamp(340px,42vw,1500px));
   display:flex;flex-direction:column;align-items:flex-start;gap:.6vh;margin:0;text-align:left;
 }
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-title{
-  font-size:clamp(26px,2.4vh,42px);font-weight:700;
+  font-size:clamp(20px,min(2.4vh,2.2vw),42px);font-weight:700;line-height:1.28;
 }
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-artist{
-  font-size:clamp(16px,1.6vh,26px);
+  font-size:clamp(14px,min(1.6vh,1.45vw),26px);line-height:1.32;
 }
 .lyrics-view.is-cover-left:not(.is-background-lyrics):not(.is-lumiere) .lyrics-source{
-  font-size:clamp(13px,1.2vh,20px);opacity:.72;
+  font-size:clamp(12px,min(1.2vh,1.1vw),20px);line-height:1.35;opacity:.72;
 }
 /* 歌曲信息反差色：封面右上区域偏亮时自动换成深字，否则浅底浅字会看不清（lyrics.ts refreshMetaTone）。 */
 .lyrics-view:not(.is-lumiere):not(.is-background-lyrics) .lyrics-meta .lyrics-title,
@@ -10463,24 +10600,60 @@ html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiti
 .playerbar .pb-progress {transition: max-width var(--motion-fast) cubic-bezier(.22,.8,.25,1),gap var(--motion-fast) cubic-bezier(.22,.8,.25,1)!important}
 .playerbar .pb-extra {transition: max-width var(--motion-fast) cubic-bezier(.22,.8,.25,1),opacity var(--motion-fast) cubic-bezier(.22,.8,.25,1)!important}
 
-/* Both directions share one clock and one spring response. Explicit stops
-   preserve the 500ms curve through its peak; only the return gains 100ms.
-   A smooth time remap keeps velocity continuous at the join.
-   Keep these values on the base state so collapse never switches to a faster
-   duration/easing. All geometry inherits the same progress. */
+/* Both directions share one clock and one response; every geometry segment
+   inherits the same progress, so the shell and its contents stay in lockstep.
+   The curve is critically damped (1 - (1 + 15.5t)e^(-15.5t)): it approaches
+   the target monotonically and decelerates into it without ever crossing it.
+   Do not put an underdamped spring back here: an overshoot/undershoot curve
+   pushes the shell and every inner width past their final size and rings
+   back, which looks like the content shimmying left-right after the bar has
+   finished expanding. Keep these values on the base state so collapse never
+   switches to a faster duration/easing. */
 .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar {
   --pb-settle-duration:.60s;
-  --pb-settle-curve:linear(0.00000 0.0000%, 0.00176 0.8333%, 0.00835 1.6667%, 0.02041 2.5000%, 0.03797 3.3333%, 0.06076 4.1667%, 0.08838 5.0000%, 0.12032 5.8333%, 0.15600 6.6667%, 0.19484 7.5000%, 0.23622 8.3333%, 0.27956 9.1667%, 0.32428 10.0000%, 0.36984 10.8333%, 0.41574 11.6667%, 0.46151 12.5000%, 0.50673 13.3333%, 0.55103 14.1667%, 0.59409 15.0000%, 0.63561 15.8333%, 0.67538 16.6667%, 0.71320 17.5000%, 0.74892 18.3333%, 0.78243 19.1667%, 0.81365 20.0000%, 0.84256 20.8333%, 0.86914 21.6667%, 0.89340 22.5000%, 0.91539 23.3333%, 0.93516 24.1667%, 0.95280 25.0000%, 0.96840 25.8333%, 0.98205 26.6667%, 0.99388 27.5000%, 1.00400 28.3333%, 1.01253 29.1667%, 1.01960 30.0000%, 1.02534 30.8333%, 1.02986 31.6667%, 1.03329 32.5000%, 1.03575 33.3333%, 1.03735 34.1667%, 1.03820 35.0000%, 1.03840 35.8333%, 1.03805 36.6819%, 1.03724 37.5601%, 1.03604 38.4670%, 1.03454 39.4014%, 1.03279 40.3622%, 1.03087 41.3485%, 1.02882 42.3590%, 1.02669 43.3928%, 1.02453 44.4487%, 1.02237 45.5256%, 1.02023 46.6225%, 1.01816 47.7384%, 1.01616 48.8720%, 1.01425 50.0224%, 1.01245 51.1885%, 1.01076 52.3691%, 1.00919 53.5632%, 1.00774 54.7698%, 1.00642 55.9877%, 1.00522 57.2158%, 1.00415 58.4531%, 1.00319 59.6986%, 1.00234 60.9510%, 1.00160 62.2094%, 1.00096 63.4726%, 1.00042 64.7397%, 0.99996 66.0094%, 0.99957 67.2807%, 0.99926 68.5526%, 0.99902 69.8240%, 0.99883 71.0937%, 0.99869 72.3607%, 0.99860 73.6239%, 0.99855 74.8823%, 0.99853 76.1348%, 0.99853 77.3802%, 0.99856 78.6175%, 0.99861 79.8457%, 0.99867 81.0636%, 0.99874 82.2701%, 0.99882 83.4642%, 0.99891 84.6449%, 0.99899 85.8109%, 0.99908 86.9613%, 0.99917 88.0950%, 0.99926 89.2108%, 0.99935 90.3077%, 0.99943 91.3847%, 0.99950 92.4406%, 0.99957 93.4743%, 0.99964 94.4849%, 0.99970 95.4711%, 0.99975 96.4320%, 0.99980 97.3664%, 0.99985 98.2732%, 0.99988 99.1515%, 1.00000 100.0000%);
+  --pb-settle-curve:linear(0.00000 0.0000%, 0.00285 0.5000%, 0.01084 1.0000%, 0.02318 1.5000%, 0.03918 2.0000%, 0.05823 2.5000%, 0.07978 3.0000%, 0.10336 3.5000%, 0.12853 4.0000%, 0.15494 4.5000%, 0.18225 5.0000%, 0.23851 6.0000%, 0.29547 7.0000%, 0.35178 8.0000%, 0.40644 9.0000%, 0.45877 10.0000%, 0.50831 11.0000%, 0.55478 12.0000%, 0.59804 13.0000%, 0.63806 14.0000%, 0.67487 15.0000%, 0.70857 16.0000%, 0.73930 17.0000%, 0.76721 18.0000%, 0.79248 19.0000%, 0.81530 20.0000%, 0.83584 21.0000%, 0.85429 22.0000%, 0.87082 23.0000%, 0.88562 24.0000%, 0.89882 25.0000%, 0.91060 26.0000%, 0.92107 27.0000%, 0.93038 28.0000%, 0.93865 29.0000%, 0.94598 30.0000%, 0.95820 32.0000%, 0.96775 34.0000%, 0.97518 36.0000%, 0.98094 38.0000%, 0.98539 40.0000%, 0.98882 42.0000%, 0.99146 44.0000%, 0.99349 46.0000%, 0.99504 48.0000%, 0.99623 50.0000%, 0.99714 52.0000%, 0.99783 54.0000%, 0.99835 56.0000%, 0.99875 58.0000%, 0.99906 60.0000%, 0.99946 64.0000%, 0.99969 68.0000%, 0.99983 72.0000%, 0.99990 76.0000%, 0.99994 80.0000%, 0.99997 84.0000%, 0.99998 88.0000%, 0.99999 92.0000%, 0.99999 96.0000%, 1.00000 100.0000%);
 }
 .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar,
 .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar :is(.pb-cover,.pb-artist,.pb-meta,.pb-progress,.pb-extra,.pb-controls .pb-btn,.pb-actions .pb-btn) {
   transition-duration: var(--pb-settle-duration)!important;
   transition-timing-function:var(--pb-settle-curve)!important;
 }
+/* 左侧歌曲信息（歌名 + 歌手）收放只做普通上下位移：
+   - 不再套播放条的弹性归位曲线，也不再靠 max-height 从 0 撑开（撑开时字被竖向裁切，像被拉伸）；
+   - 歌手行常驻完整行高（16px，与 11px 字号实测行高一致），收起态整块 .pb-meta 用 relative top
+     下移半个歌手行（(16+3)/2 = 9.5px），歌名落回正中；展开时 top 回 0，歌手等块快升到位再淡入；
+   - 位移只走 top（不建合成层，文字保持原生栅格清晰度），时长/曲线用常规 ease-out，不用弹性曲线。 */
+html .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar .pb-leading .pb-artist {
+  max-height: none;
+  height: 16px;
+  line-height: 16px;
+  margin-top: 3px;
+  opacity: 0;
+  transition: opacity .08s var(--ease) !important;
+}
+html .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar .pb-leading .pb-meta {
+  top: 9.5px;
+  transition: top .34s var(--ease) .06s, margin-left var(--pb-settle-duration, .6s) var(--pb-settle-curve), max-width var(--pb-settle-duration, .6s) var(--pb-settle-curve) !important;
+}
+html .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar:is(.is-open,:focus-within) .pb-leading .pb-artist,
+html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar .pb-leading .pb-artist {
+  opacity: 1;
+  transition: opacity .16s var(--ease) .14s !important;
+}
+html .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar:is(.is-open,:focus-within) .pb-leading .pb-meta,
+html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar .pb-leading .pb-meta {
+  top: 0;
+  transition: top .42s var(--motion-ease), margin-left var(--pb-settle-duration, .6s) var(--pb-settle-curve), max-width var(--pb-settle-duration, .6s) var(--pb-settle-curve) !important;
+}
+html.reduce-motion .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar .pb-leading :is(.pb-artist,.pb-meta) {
+  transition-duration: var(--motion-instant)!important;
+  transition-delay: 0s!important;
+}
 @media (prefers-reduced-motion:reduce) {
   .app .playerbar {animation: none!important}
   .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar,
   .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar :is(.pb-cover,.pb-artist,.pb-meta,.pb-progress,.pb-extra,.pb-controls .pb-btn,.pb-actions .pb-btn) {transition-duration: var(--motion-instant)!important}
+  html .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiting) .playerbar .pb-leading :is(.pb-artist,.pb-meta) {transition-duration: var(--motion-instant)!important; transition-delay: 0s!important}
 }
 
 /* ── 「界面辉光」开关（设置 → 外观 → 界面辉光，对应 appearance.glow） ──
@@ -10865,7 +11038,21 @@ html.is-pb-expanded .app:not(.is-mini):not(.is-mini-entering):not(.is-mini-exiti
 .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar :is(.pb-stem-label,.pb-time:first-child) {
   transform: translateZ(0);
 }
-/* 「原声」按钮的宽度从 0 展开时，居中的文字会先在窄盒里被裁成一条碎字。
+/* 「原声」标签必须落在整数像素横坐标上：它带 translateZ(0) 是独立合成层，合成器把
+   层坐标相对播放条左缘分别归整（round(条左) + round(标签相对偏移)）。播放条收放时
+   左缘是小数且逐帧在变，居中得到的 631.75 会在相邻帧被归整成 632 / 631 来回跳——
+   这就是展开收尾时「原声」二字左右微抖的来源（布局坐标没动，像素在跳）。
+   改为贴左 12px（两字宽约 24px，视觉上仍居中；620+12=632 为整数），收放全程字形不动；
+   常驻展开态不经收放动画，维持居中。 */
+.app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar .pb-actions .pb-stem .pb-stem-label {
+  justify-self: start;
+  margin-left: 12px;
+}
+html.is-pb-expanded .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar .pb-actions .pb-stem .pb-stem-label {
+  justify-self: center;
+  margin-left: 0;
+}
+/* 「原声」按钮的宽度从 0 展开时，文字会先在窄盒里被裁成一条碎字。
    等按钮宽到能完整放下文字后再淡入；收起时立即淡出，避免末尾再闪一下。 */
 .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar .pb-actions .pb-stem .pb-stem-label {
   opacity: 0;
@@ -10895,7 +11082,7 @@ html.is-pb-expanded .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playe
     color var(--motion-instant) var(--ease),
     transform var(--motion-instant) var(--ease),
     filter var(--motion-fast) var(--ease),
-    scale var(--pb-settle-duration, .6s) var(--pb-settle-curve, cubic-bezier(.22,1.28,.36,1));
+    scale var(--pb-settle-duration, .6s) var(--pb-settle-curve, cubic-bezier(.22,.8,.25,1));
 }
 .app:not(.is-mini,.is-mini-entering,.is-mini-exiting) .playerbar:not(.is-open):not(:focus-within) .pb-btn.is-main {
   scale: 1;
@@ -14997,4 +15184,123 @@ html[data-theme="light"] #am-settings .amx-card{background:rgb(255 255 255 / .55
 @media (prefers-reduced-motion:reduce){
   #am-settings .amx-panel{animation:none}
   #am-settings .amx-step,#am-settings .amx-foot .ts-btn{transition:none}
+}
+
+/* ============================================================
+ * 插件界面槽位（ctx.ui.rail / ctx.ui.quickTab）
+ * 浮层外壳与按钮角标由壳提供，插件只渲染内容；.airplay-pop 等 popoverClass 可追加自己的外观。
+ * ============================================================ */
+.plugin-pop {
+  position: fixed;
+  z-index: 80;
+  width: 344px;
+  max-width: calc(100vw - 32px);
+}
+.plugin-pop[hidden] {
+  display: none;
+}
+.rail-btn .rail-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 12px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent, #6aa7ff);
+  color: #fff;
+  font-size: 9px;
+  line-height: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+/* 插件整页舞台层（ctx.ui.rail({ kind: 'page' })）与内置壁纸页共用 .wallpaper-host 的定位与显隐； */
+/* 这里只补一个可读的标记类，方便调试与后续插件页复用。 */
+.plugin-stage-host {
+  will-change: opacity, transform;
+}
+/* 功能插件设置页里的自定义区域（胶囊 / 遥控面板）：外壳只做分组，不再套用 .field 行的内边距与分隔线，
+   内部由插件自己的设置行排版。 */
+.plugin-full-row.plugin-custom-row {
+  padding: 0;
+  border-bottom: 0;
+  align-items: stretch;
+  gap: 0;
+}
+.plugin-custom-row > .plugin-custom-body {
+  display: block;
+  width: 100%;
+}
+.plugin-capsule-settings,
+.plugin-remote-settings {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+.plugin-remote-link,
+.plugin-remote-port {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+.plugin-remote-link .updates-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.plugin-remote-port .updates-input {
+  flex: 0 0 120px;
+  width: 120px;
+}
+
+/* 插件设置页（ctx.settings.page）通用部件：徽标 / 按钮 / 说明行 */
+.plugin-quick-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(var(--overlay-rgb) / 0.08);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.plugin-full-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 8px;
+}
+.plugin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgb(var(--overlay-rgb) / 0.08);
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--motion-quick) var(--ease), color var(--motion-quick) var(--ease);
+}
+.plugin-btn:hover:not(:disabled) {
+  background: rgb(var(--overlay-rgb) / 0.14);
+  color: var(--text);
+}
+.plugin-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.plugin-full-note {
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plugin-number-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -30,6 +31,9 @@ internal sealed class RemoteService : IDisposable
     private const int LyricsCacheMs = 10 * 60 * 1000;
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(6) };
+    // 个人歌单 / 热门歌单可能串行多跳上游，用更宽的超时（剩余接口仍走 6 秒的 Http）。
+    private static readonly HttpClient HttpLong = new() { Timeout = TimeSpan.FromSeconds(25) };
+    private const int LiveStateMaxChars = 1024 * 1024;
 
     private readonly SettingsService _settings;
     private readonly object _gate = new();
@@ -37,6 +41,8 @@ internal sealed class RemoteService : IDisposable
 
     private RemoteHttpServer? _server;
     private string _token = NewToken();
+    /// <summary>提供 feature.remote 贡献点的功能插件是否可用：不可用时停止监听、不再注入页面探针。</summary>
+    private bool _featureAvailable = true;
     private int _port;
     private string? _portNote;
     private int _lastPreferred;
@@ -55,6 +61,15 @@ internal sealed class RemoteService : IDisposable
     private RemoteAgentState _agentState = RemoteAgentState.Empty;
     private long _agentAt;
 
+    // 手机歌词效果舞台：主页面发出的真实 liveLyricsState 帧（封面已改写为遥控代理地址）+ SSE 订阅者。
+    private string? _webRoot;
+    private Func<string>? _pluginSnapshot;
+    private string? _liveJson;
+    private long _liveSeq;
+    private readonly object _liveClientGate = new();
+    private readonly HashSet<RemoteLiveClient> _liveClients = new();
+    private volatile bool _remoteLivePosted;
+
     private WebView2? _webView;
     private CoreWebView2? _core;
     private bool _injected;
@@ -71,8 +86,12 @@ internal sealed class RemoteService : IDisposable
 
     internal static RemoteService? Instance { get; private set; }
 
-    /// <summary>App.xaml.cs 里的唯一一行启动入口（不抛异常）。</summary>
-    internal static void Start(SettingsService? settings)
+    /// <summary>
+    /// App.xaml.cs 里的唯一一行启动入口（不抛异常）。
+    /// <paramref name="webRoot"/> 是前端构建产物目录（手机歌词效果舞台直接复用主程序入口）；
+    /// <paramref name="pluginSnapshot"/> 提供已安装歌词效果插件的入口源码快照。
+    /// </summary>
+    internal static void Start(SettingsService? settings, string? webRoot = null, Func<string>? pluginSnapshot = null)
     {
         try
         {
@@ -84,12 +103,32 @@ internal sealed class RemoteService : IDisposable
 
             Instance?.Dispose();
             Instance = new RemoteService(settings);
+            Instance._webRoot = ResolveWebRoot(webRoot);
+            Instance._pluginSnapshot = pluginSnapshot;
             Instance.Sync();
-            HostLog.Info($"[remote] service ready token={Instance.MaskToken()} web={RemotePages.ResolveIndex() ?? "-"}");
+            HostLog.Info($"[remote] service ready token={Instance.MaskToken()} web={RemotePages.ResolveIndex() ?? "-"} stage={Instance._webRoot ?? "-"}");
         }
         catch (Exception exception)
         {
             HostLog.Warn($"[remote] start failed err={exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private static string? ResolveWebRoot(string? webRoot)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(webRoot) && File.Exists(Path.Combine(webRoot, "index.html")))
+            {
+                return Path.GetFullPath(webRoot);
+            }
+
+            var bundled = Path.Combine(AppContext.BaseDirectory, "web");
+            return File.Exists(Path.Combine(bundled, "index.html")) ? Path.GetFullPath(bundled) : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -144,9 +183,62 @@ internal sealed class RemoteService : IDisposable
     private string LanUrl(string? address = null) =>
         Port <= 0 ? string.Empty : $"http://{address ?? RemoteNetwork.PreferredLanAddress() ?? "127.0.0.1"}:{Port}{BasePrefix}";
 
+    /// <summary>功能插件启停回调（MainWindow.RefreshRemoteFeatureActivation）：停用时立即停止监听。</summary>
+    internal void SetFeatureAvailable(bool available)
+    {
+        if (_featureAvailable == available) return;
+        _featureAvailable = available;
+        HostLog.Info($"[remote] feature plugin available={available}");
+        Sync();
+    }
+
+    /// <summary>主页面每次报到 ready：重新同步 remoteLive 标记（页面刚重载时可能错过之前的推送）。</summary>
+    internal void NotifyPageReady()
+    {
+        _remoteLivePosted = false;
+        SyncRemoteLiveFlag();
+    }
+
+    /// <summary>
+    /// 告诉主页面「手机端正在看歌词效果舞台」：页面据此在 OBS 直播关闭时也持续发布 liveLyricsState 帧
+    /// （舞台与 OBS 浏览器源消费的是同一份真实歌词文档 / 样式 / 播放时钟）。
+    /// </summary>
+    private void SyncRemoteLiveFlag()
+    {
+        if (_core is null)
+        {
+            return;
+        }
+
+        var wanted = _featureAvailable && _settings.RemoteOptions.Enabled && IsListening;
+        if (wanted == _remoteLivePosted)
+        {
+            return;
+        }
+
+        _remoteLivePosted = wanted;
+        PushRemoteLive(wanted);
+    }
+
+    private void PushRemoteLive(bool enabled)
+    {
+        if (_core is null)
+        {
+            return;
+        }
+
+        _ = PostJsonAsync($"{{\"v\":1,\"type\":\"host\",\"event\":\"remoteLive\",\"payload\":{{\"enabled\":{(enabled ? "true" : "false")}}}}}");
+    }
+
     /// <summary>按当前设置启停监听。设置页开关、端口变更、启动都会走这里。</summary>
     internal void Sync()
     {
+        if (!_featureAvailable)
+        {
+            StopListener("feature-disabled");
+            return;
+        }
+
         var options = _settings.RemoteOptions;
         if (!options.Enabled)
         {
@@ -211,7 +303,6 @@ internal sealed class RemoteService : IDisposable
         _injected = false;
         _lastInjectAt = 0;
         Tick();
-        PushCard();
     }
 
     private void StopListener(string reason)
@@ -231,8 +322,9 @@ internal sealed class RemoteService : IDisposable
         }
 
         server.Dispose();
+        _remoteLivePosted = false;
+        PushRemoteLive(false);
         HostLog.Info($"[remote] listener stopped reason={reason}");
-        PushCard();
     }
 
     internal void SetEnabled(bool enabled)
@@ -258,16 +350,16 @@ internal sealed class RemoteService : IDisposable
             _token = NewToken();
         }
 
-        // 令牌换了等于换链接：重建监听没有意义（同一端口），但要让页面卡片与日志同步。
+        // 令牌换了等于换链接：重建监听没有意义（同一端口），但要让页面（轮询状态）与日志同步。
         HostLog.Info($"[remote] token reset token={MaskToken()}");
-        PushCard();
     }
 
     /* ------------------------------------------------------------------ */
     /* 设置卡片                                                            */
     /* ------------------------------------------------------------------ */
 
-    private string CardJson()
+    /// <summary>设置页「手机遥控」卡片用的状态 JSON（宿主端口 remote 的返回值）。</summary>
+    internal string StatusJson()
     {
         var options = _settings.RemoteOptions;
         var url = options.Enabled ? LanUrl() : string.Empty;
@@ -284,16 +376,7 @@ internal sealed class RemoteService : IDisposable
             ["url"] = url,
             ["note"] = note,
             ["status"] = status,
-        });
-    }
-
-    private void PushCard()
-    {
-        var json = CardJson();
-        _ = UiAsync(async core =>
-        {
-            await core.ExecuteScriptAsync($"window.__zxr && window.__zxr.cardUpdate({json})").ConfigureAwait(false);
-            return 0;
+            ["listening"] = IsListening,
         });
     }
 
@@ -305,7 +388,7 @@ internal sealed class RemoteService : IDisposable
     {
         // 未开启手机遥控时不需要挂 WebView2，更不需要注入 17KB 的 agent 脚本：
         // 之前每 1.2 秒都会在 UI 线程遍历视觉树并重新注入，启动阶段还会与首屏抢时间。
-        if (_disposed || !_settings.RemoteOptions.Enabled)
+        if (_disposed || !_featureAvailable || !_settings.RemoteOptions.Enabled)
         {
             return;
         }
@@ -344,6 +427,7 @@ internal sealed class RemoteService : IDisposable
                 return;
             }
 
+            SyncRemoteLiveFlag();
             if (!_injected && Environment.TickCount64 - _lastInjectAt > 3000)
             {
                 _lastInjectAt = Environment.TickCount64;
@@ -413,7 +497,6 @@ internal sealed class RemoteService : IDisposable
         core.NavigationCompleted += OnNavigationCompleted;
         HostLog.Info("[remote] webview attached");
         Inject(force: true);
-        PushCard();
     }
 
     private static T? FindChild<T>(DependencyObject root) where T : DependencyObject
@@ -441,7 +524,7 @@ internal sealed class RemoteService : IDisposable
     {
         _injected = false;
         _lastInjectAt = 0;
-        if (!_settings.RemoteOptions.Enabled)
+        if (!_featureAvailable || !_settings.RemoteOptions.Enabled)
         {
             return;
         }
@@ -450,7 +533,7 @@ internal sealed class RemoteService : IDisposable
 
     private void Inject(bool force)
     {
-        if (_core is null || !_settings.RemoteOptions.Enabled)
+        if (_core is null || !_featureAvailable || !_settings.RemoteOptions.Enabled)
         {
             return;
         }
@@ -494,8 +577,8 @@ internal sealed class RemoteService : IDisposable
                 case "lyrics":
                     CaptureLyric(root);
                     break;
-                case "remote":
-                    HandleCardOp(root);
+                case "liveLyricsState":
+                    CaptureLiveState(root);
                     break;
             }
         }
@@ -554,35 +637,7 @@ internal sealed class RemoteService : IDisposable
         _lyricAt = Environment.TickCount64;
     }
 
-    private void HandleCardOp(JsonElement root)
-    {
-        var op = Str(root, "op");
-        var value = root.TryGetProperty("value", out var valueElement) ? valueElement : default;
-        switch (op)
-        {
-            case "setEnabled":
-                SetEnabled(value.ValueKind == JsonValueKind.True || (value.ValueKind == JsonValueKind.String && value.GetString() == "1"));
-                break;
-            case "setPort":
-                SetPort(value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0);
-                break;
-            case "resetToken":
-                ResetToken();
-                break;
-            case "copied":
-                HostLog.Info($"[remote] link copied ok={Bool(root, "ok")}");
-                break;
-            case "openUrl":
-                OpenInBrowser(Str(root, "value"));
-                break;
-            case "cardMounted":
-                HostLog.Info("[remote] settings card mounted");
-                PushCard();
-                break;
-        }
-    }
-
-    private void OpenInBrowser(string url)
+    internal void OpenInBrowser(string url)
     {
         // 设置页是 https://zilux2.local，window.open 一个 http:// 链接会被当成混合内容拦掉；
         // 所以"本机预览"交给默认浏览器打开（只允许打开本服务自己生成的链接）。
@@ -644,8 +699,9 @@ internal sealed class RemoteService : IDisposable
             var rest = path[BasePrefix.Length..];
             var slash = rest.IndexOf('/');
             var first = slash < 0 ? rest : rest[..slash];
-            // 旧式 /r/<token>/api/... 仍然兼容：第一段既不是 api 也不是 proxy 时当成令牌跳过。
-            basePath = first.Length > 0 && first != "api" && first != "proxy"
+            // 旧式 /r/<token>/api/... 仍然兼容：第一段既不是 api、proxy、live 时当成令牌跳过。
+            // live 是歌词效果舞台的保留段（/r/live/...），不能被当成旧令牌吞掉。
+            basePath = first.Length > 0 && first != "api" && first != "proxy" && first != "live"
                 ? BasePrefix + first
                 : openBase;
         }
@@ -661,6 +717,24 @@ internal sealed class RemoteService : IDisposable
         }
         try
         {
+            if (route == "/live")
+            {
+                return RemoteResponse.Redirect(basePath + "/live/");
+            }
+
+            if (route.StartsWith("/live/", StringComparison.Ordinal))
+            {
+                var live = route["/live/".Length..];
+                return live switch
+                {
+                    "" or "index.html" => StageIndex(),
+                    "state" => StageState(),
+                    "events" => StageEvents(request),
+                    "plugins" => StagePlugins(),
+                    _ => await StageAssetAsync(live).ConfigureAwait(false),
+                };
+            }
+
             return route switch
             {
                 "/" or "/index.html" => RemotePages.Index(),
@@ -670,12 +744,23 @@ internal sealed class RemoteService : IDisposable
                 "/api/queue" => await QueueAsync().ConfigureAwait(false),
                 "/api/search" => await SearchAsync(request).ConfigureAwait(false),
                 "/api/play" => await PlayAsync(request).ConfigureAwait(false),
+                "/api/playtrack" => await PlayTrackAsync(request).ConfigureAwait(false),
                 "/api/jump" => await JumpAsync(request).ConfigureAwait(false),
                 "/api/command" => await CommandAsync(request).ConfigureAwait(false),
                 "/api/seek" => await SeekAsync(request).ConfigureAwait(false),
                 "/api/playing" => await PlayingAsync(request).ConfigureAwait(false),
                 "/api/volume" => await VolumeAsync(request).ConfigureAwait(false),
                 "/api/mode" => await ModeAsync(request).ConfigureAwait(false),
+                "/api/effects" => await EffectsAsync().ConfigureAwait(false),
+                "/api/effect" => await EffectAsync(request).ConfigureAwait(false),
+                "/api/sources" => await ProxyOnlineGetAsync("/api/sources").ConfigureAwait(false),
+                "/api/library/overview" => await ProxyOnlineGetAsync("/api/library/overview").ConfigureAwait(false),
+                "/api/library/playlist" => await LibraryPlaylistAsync(request).ConfigureAwait(false),
+                "/api/library/recent" => await RecentAsync(request).ConfigureAwait(false),
+                "/api/library/like" => await LibraryLikeAsync(request, true).ConfigureAwait(false),
+                "/api/library/unlike" => await LibraryLikeAsync(request, false).ConfigureAwait(false),
+                "/api/library/liked" => await LibraryLikedAsync(request).ConfigureAwait(false),
+                "/api/playlists/hot" => await HotPlaylistsAsync(request).ConfigureAwait(false),
                 "/proxy" => await ProxyAsync(request).ConfigureAwait(false),
                 _ => RemoteResponse.Text(404, "not-found"),
             };
@@ -686,6 +771,570 @@ internal sealed class RemoteService : IDisposable
             return RemoteResponse.Json(500, "{\"ok\":false,\"error\":\"internal\"}");
         }
     }
+
+    /* ---------------------- 歌词效果舞台（手机端真实舞台） ---------------------- */
+
+    private RemoteResponse StageIndex()
+    {
+        var root = _webRoot;
+        if (root is null)
+        {
+            return RemoteResponse.Text(404, "stage-unavailable", "电脑端没有可用的前端产物，无法打开歌词效果舞台");
+        }
+
+        try
+        {
+            var index = Path.Combine(root, "index.html");
+            if (!File.Exists(index))
+            {
+                return RemoteResponse.Text(404, "stage-unavailable", "缺少 index.html");
+            }
+
+            return RemoteResponse.Html(File.ReadAllText(index, Encoding.UTF8));
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[remote] stage index failed err={exception.GetType().Name}");
+            return RemoteResponse.Text(500, "stage-read-failed", "读取歌词效果舞台失败");
+        }
+    }
+
+    private RemoteResponse StageState()
+    {
+        var json = Volatile.Read(ref _liveJson) ?? "{\"ready\":false}";
+        return RemoteResponse.Json(200, json);
+    }
+
+    private RemoteResponse StagePlugins()
+    {
+        const string empty = "{\"v\":1,\"type\":\"pluginRuntime\",\"event\":\"snapshot\",\"plugins\":[]}";
+        try
+        {
+            var json = _pluginSnapshot?.Invoke();
+            return RemoteResponse.Json(200, string.IsNullOrWhiteSpace(json) ? empty : json);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[remote] stage plugin snapshot failed err={exception.GetType().Name}");
+            return RemoteResponse.Json(200, empty);
+        }
+    }
+
+    private RemoteResponse StageEvents(RemoteRequest request)
+    {
+        if (!string.Equals(request.Method, "GET", StringComparison.OrdinalIgnoreCase))
+        {
+            return RemoteResponse.Text(405, "method-not-allowed");
+        }
+
+        return RemoteResponse.Stream("text/event-stream; charset=utf-8", ServeStageEventsAsync);
+    }
+
+    private async Task ServeStageEventsAsync(Stream stream, CancellationToken ct)
+    {
+        var client = new RemoteLiveClient();
+        lock (_liveClientGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _liveClients.Add(client);
+        }
+
+        try
+        {
+            // 与 OBS 浏览器源同构的 SSE：每次 Publish 立刻把最新完整帧推给所有手机舞台。
+            const string header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store, no-transform\r\nX-Content-Type-Options: nosniff\r\nX-Accel-Buffering: no\r\nConnection: keep-alive\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(header), ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+            var lastSeq = -1L;
+            while (!ct.IsCancellationRequested)
+            {
+                var seq = Volatile.Read(ref _liveSeq);
+                if (seq != lastSeq)
+                {
+                    lastSeq = seq;
+                    var json = Volatile.Read(ref _liveJson) ?? "{\"ready\":false}";
+                    await stream.WriteAsync("data: "u8.ToArray(), ct).ConfigureAwait(false);
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(json), ct).ConfigureAwait(false);
+                    await stream.WriteAsync("\n\n"u8.ToArray(), ct).ConfigureAwait(false);
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
+                }
+
+                if (!await client.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false))
+                {
+                    await stream.WriteAsync(": keepalive\n\n"u8.ToArray(), ct).ConfigureAwait(false);
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+            // 手机锁屏 / 切后台 / 关页面：结束该订阅即可，不影响其它设备。
+        }
+        finally
+        {
+            lock (_liveClientGate)
+            {
+                _liveClients.Remove(client);
+            }
+
+            client.Dispose();
+        }
+    }
+
+    private async Task<RemoteResponse> StageAssetAsync(string relative)
+    {
+        var root = _webRoot;
+        if (root is null)
+        {
+            return RemoteResponse.Text(404, "not-found");
+        }
+
+        string decoded;
+        try
+        {
+            decoded = Uri.UnescapeDataString(relative).Replace('\\', '/');
+        }
+        catch (UriFormatException)
+        {
+            return RemoteResponse.Text(404, "not-found");
+        }
+
+        // 舞台只复用构建产物里的静态目录（与 OBS 浏览器源的放行范围一致）。
+        var packaged = decoded.StartsWith("assets/", StringComparison.Ordinal)
+            || decoded.StartsWith("fonts/", StringComparison.Ordinal)
+            || decoded.StartsWith("signal-v5/", StringComparison.Ordinal)
+            || decoded == "favicon.ico";
+        if (!packaged || decoded.Split('/').Any(part => part is "" or "." or ".."))
+        {
+            return RemoteResponse.Text(404, "not-found");
+        }
+
+        var full = Path.GetFullPath(Path.Combine(root, decoded));
+        if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+        {
+            return RemoteResponse.Text(404, "not-found");
+        }
+
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(full).ConfigureAwait(false);
+            var mime = Path.GetExtension(full).ToLowerInvariant() switch
+            {
+                ".js" => "text/javascript; charset=utf-8",
+                ".css" => "text/css; charset=utf-8",
+                ".html" => "text/html; charset=utf-8",
+                ".json" => "application/json; charset=utf-8",
+                ".svg" => "image/svg+xml",
+                ".png" => "image/png",
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".webp" => "image/webp",
+                ".gif" => "image/gif",
+                ".woff2" => "font/woff2",
+                ".woff" => "font/woff",
+                ".ttf" => "font/ttf",
+                ".ico" => "image/x-icon",
+                _ => "application/octet-stream",
+            };
+            return RemoteResponse.Bytes(mime, bytes);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[remote] stage asset failed path={decoded} err={exception.GetType().Name}");
+            return RemoteResponse.Text(500, "stage-read-failed");
+        }
+    }
+
+    private void CaptureLiveState(JsonElement root)
+    {
+        if (!root.TryGetProperty("state", out var state) || state.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var raw = state.GetRawText();
+        if (raw.Length is 0 or > LiveStateMaxChars)
+        {
+            return;
+        }
+
+        // 手机与电脑不在同一台机器：帧里的回环封面地址换成遥控侧的 /r/proxy（令牌只在宿主端补），
+        // 其余原样转发——舞台页用的就是主窗口发出的同一份真实歌词帧，效果与设置完全一致。
+        var json = RewriteCovers(raw);
+        Volatile.Write(ref _liveJson, json);
+        Interlocked.Increment(ref _liveSeq);
+        lock (_liveClientGate)
+        {
+            foreach (var client in _liveClients)
+            {
+                client.Wake();
+            }
+        }
+    }
+
+    /* ------------------------- 歌词效果 / 点歌 / 曲库 ------------------------- */
+
+    private async Task<RemoteResponse> EffectsAsync()
+    {
+        var json = await AgentAsync("__zxr.effects()").ConfigureAwait(false);
+        if (json is null)
+        {
+            return RemoteResponse.Json(503, "{\"ok\":false,\"error\":\"player-not-ready\"}");
+        }
+
+        return RemoteResponse.Json(200, json);
+    }
+
+    private async Task<RemoteResponse> EffectAsync(RemoteRequest request)
+    {
+        if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            return RemoteResponse.Text(405, "method-not-allowed");
+        }
+
+        var mode = (request.QueryValue("mode") ?? string.Empty).Trim();
+        if (mode.Length is 0 or > 40 || !mode.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-'))
+        {
+            return RemoteResponse.Json(400, "{\"ok\":false,\"error\":\"bad-mode\"}");
+        }
+
+        if (_core is null)
+        {
+            return RemoteResponse.Json(503, "{\"ok\":false,\"error\":\"player-not-ready\"}");
+        }
+
+        await PostJsonAsync($"{{\"v\":1,\"type\":\"command\",\"action\":\"lyricEffect\",\"mode\":\"{RemoteHttp.JsonEscape(mode)}\"}}").ConfigureAwait(false);
+        HostLog.Info($"[remote] effect mode={mode} remote={request.RemoteAddress}");
+        return RemoteResponse.Json(200, $"{{\"ok\":true,\"mode\":\"{RemoteHttp.JsonEscape(mode)}\"}}");
+    }
+
+    private async Task<RemoteResponse> PlayTrackAsync(RemoteRequest request)
+    {
+        if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            return RemoteResponse.Text(405, "method-not-allowed");
+        }
+
+        if (request.Body.Length == 0 || _core is null)
+        {
+            return RemoteResponse.Json(503, "{\"ok\":false,\"error\":\"player-not-ready\"}");
+        }
+
+        Dictionary<string, object?>? track;
+        var queue = new List<Dictionary<string, object?>>();
+        var index = 0;
+        try
+        {
+            using var document = JsonDocument.Parse(request.Body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return RemoteResponse.Json(400, "{\"ok\":false,\"error\":\"bad-body\"}");
+            }
+
+            track = root.TryGetProperty("track", out var trackElement) ? NormalizeTrack(trackElement) : null;
+            if (track is null)
+            {
+                return RemoteResponse.Json(400, "{\"ok\":false,\"error\":\"bad-track\"}");
+            }
+
+            if (root.TryGetProperty("queue", out var queueElement) && queueElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in queueElement.EnumerateArray())
+                {
+                    if (queue.Count >= 200)
+                    {
+                        break;
+                    }
+
+                    var normalized = NormalizeTrack(item);
+                    if (normalized is not null)
+                    {
+                        queue.Add(normalized);
+                    }
+                }
+            }
+
+            if (root.TryGetProperty("index", out var indexElement) && indexElement.ValueKind == JsonValueKind.Number && indexElement.TryGetInt32(out var wanted))
+            {
+                index = Math.Max(0, wanted);
+            }
+        }
+        catch (JsonException)
+        {
+            return RemoteResponse.Json(400, "{\"ok\":false,\"error\":\"bad-body\"}");
+        }
+
+        if (queue.Count == 0)
+        {
+            queue.Add(track);
+        }
+
+        var wantedSource = Convert.ToString(track["source"], CultureInfo.InvariantCulture) ?? string.Empty;
+        var wantedId = Convert.ToString(track["id"], CultureInfo.InvariantCulture) ?? string.Empty;
+        var matched = queue.FindIndex(item =>
+            string.Equals(Convert.ToString(item["source"], CultureInfo.InvariantCulture), wantedSource, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Convert.ToString(item["id"], CultureInfo.InvariantCulture), wantedId, StringComparison.Ordinal));
+        if (matched >= 0)
+        {
+            index = matched;
+        }
+
+        if (index < 0 || index >= queue.Count)
+        {
+            index = 0;
+        }
+
+        var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["v"] = 1,
+            ["type"] = "command",
+            ["action"] = "playTrack",
+            ["track"] = track,
+            ["queue"] = queue,
+            ["index"] = index,
+        });
+        if (payload.Length > 1024 * 1024)
+        {
+            return RemoteResponse.Json(400, "{\"ok\":false,\"error\":\"queue-too-large\"}");
+        }
+
+        await PostJsonAsync(payload).ConfigureAwait(false);
+        HostLog.Info($"[remote] playtrack source={wantedSource} id={wantedId} queue={queue.Count} index={index}");
+        return RemoteResponse.Json(200, "{\"ok\":true}");
+    }
+
+    private Dictionary<string, object?>? NormalizeTrack(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var source = Str(item, "source").Trim().ToLowerInvariant();
+        var id = Str(item, "id").Trim();
+        var title = Str(item, "title").Trim();
+        if (source.Length is 0 or > 32 || !source.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-'))
+        {
+            return null;
+        }
+
+        if (id.Length is 0 or > 200 || title.Length == 0)
+        {
+            return null;
+        }
+
+        var track = new Dictionary<string, object?>
+        {
+            ["source"] = source,
+            ["id"] = id,
+            ["title"] = Truncate(title, 300),
+            ["artist"] = Truncate(Str(item, "artist").Trim(), 300),
+            ["album"] = Truncate(Str(item, "album").Trim(), 300),
+            ["durationMs"] = Math.Max(0, Num(item, "durationMs")),
+            ["cover"] = RestoreTrackCover(Str(item, "cover")),
+            ["playable"] = !item.TryGetProperty("playable", out var playable) || playable.ValueKind != JsonValueKind.False,
+        };
+        if (item.TryGetProperty("vip", out var vip) && (vip.ValueKind == JsonValueKind.True || vip.ValueKind == JsonValueKind.False))
+        {
+            track["vip"] = vip.GetBoolean();
+        }
+
+        var artistId = Str(item, "artistId").Trim();
+        if (artistId.Length is > 0 and <= 200)
+        {
+            track["artistId"] = artistId;
+        }
+
+        return track;
+    }
+
+    /// <summary>手机拿到的封面是 /r/proxy?u=…（不含令牌）；写回主页面播放队列前还原成带令牌的回环地址。</summary>
+    private string RestoreTrackCover(string cover)
+    {
+        var endpoint = App.Online?.Endpoint;
+        if (endpoint is null || string.IsNullOrEmpty(cover))
+        {
+            return cover;
+        }
+
+        var proxyPrefix = BasePrefix + "proxy?";
+        if (!cover.StartsWith(proxyPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return cover;
+        }
+
+        var query = RemoteHttp.ParseQuery(cover[proxyPrefix.Length..]);
+        if (!query.TryGetValue("u", out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return cover;
+        }
+
+        return Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+            && uri.Port == endpoint.Port
+            && (uri.Host == "127.0.0.1" || uri.Host == "localhost")
+                ? (HasToken(uri) ? uri : WithToken(uri, endpoint.Token)).ToString()
+                : cover;
+    }
+
+    private static string Truncate(string value, int max) =>
+        value.Length <= max ? value : value[..max];
+
+    private async Task<RemoteResponse> LibraryLikedAsync(RemoteRequest request)
+    {
+        var source = (request.QueryValue("source") ?? string.Empty).Trim().ToLowerInvariant();
+        var id = (request.QueryValue("id") ?? string.Empty).Trim();
+        var ids = (request.QueryValue("ids") ?? string.Empty).Trim();
+        if (source.Length is 0 or > 32 || (id.Length == 0 && ids.Length == 0) || id.Length > 200 || ids.Length > 4000)
+        {
+            return RemoteResponse.Text(400, "bad-request", "缺少 source 或 id/ids 参数");
+        }
+
+        var query = new StringBuilder();
+        query.Append("/api/library/liked?source=").Append(WebUtility.UrlEncode(source));
+        if (id.Length > 0)
+        {
+            query.Append("&id=").Append(WebUtility.UrlEncode(id));
+        }
+
+        if (ids.Length > 0)
+        {
+            query.Append("&ids=").Append(WebUtility.UrlEncode(ids));
+        }
+
+        return await ProxyOnlineGetAsync(query.ToString()).ConfigureAwait(false);
+    }
+
+    private async Task<RemoteResponse> ProxyOnlineGetAsync(string pathAndQuery)
+    {
+        var endpoint = App.Online?.Endpoint;
+        if (endpoint is null)
+        {
+            return RemoteResponse.Json(503, "{\"ok\":false,\"error\":\"online-off\",\"message\":\"在线服务还没就绪\"}");
+        }
+
+        var separator = pathAndQuery.Contains('?') ? "&" : "?";
+        var uri = $"http://127.0.0.1:{endpoint.Port}{pathAndQuery}{separator}token={WebUtility.UrlEncode(endpoint.Token)}";
+        try
+        {
+            using var response = await HttpLong.GetAsync(uri).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var payload = string.IsNullOrWhiteSpace(body) ? "{\"ok\":false,\"error\":\"upstream\"}" : RewriteCovers(body);
+            return RemoteResponse.Json((int)response.StatusCode, payload);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[remote] online proxy failed path={pathAndQuery} err={exception.GetType().Name}");
+            return RemoteResponse.Text(502, "upstream-failed", "电脑端在线服务没有响应");
+        }
+    }
+
+    private async Task<RemoteResponse> LibraryPlaylistAsync(RemoteRequest request)
+    {
+        var source = (request.QueryValue("source") ?? string.Empty).Trim().ToLowerInvariant();
+        var id = (request.QueryValue("id") ?? string.Empty).Trim();
+        if (source.Length is 0 or > 32 || id.Length is 0 or > 200)
+        {
+            return RemoteResponse.Text(400, "bad-request", "缺少 source 或 id 参数");
+        }
+
+        var offset = 0;
+        if (int.TryParse(request.QueryValue("offset"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var offsetValue) && offsetValue > 0)
+        {
+            offset = offsetValue;
+        }
+
+        var limit = 200;
+        if (int.TryParse(request.QueryValue("limit"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var limitValue) && limitValue > 0)
+        {
+            limit = Math.Min(limitValue, 200);
+        }
+
+        return await ProxyOnlineGetAsync(
+            $"/api/library/playlist?source={WebUtility.UrlEncode(source)}&id={WebUtility.UrlEncode(id)}&offset={offset}&limit={limit}").ConfigureAwait(false);
+    }
+
+    private async Task<RemoteResponse> RecentAsync(RemoteRequest request)
+    {
+        var limit = 50;
+        if (int.TryParse(request.QueryValue("limit"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0)
+        {
+            limit = Math.Min(value, 120);
+        }
+
+        return await ProxyOnlineGetAsync($"/api/library/recent/merged?limit={limit}").ConfigureAwait(false);
+    }
+
+    private async Task<RemoteResponse> HotPlaylistsAsync(RemoteRequest request)
+    {
+        var source = (request.QueryValue("source") ?? "qq").Trim().ToLowerInvariant();
+        if (source is not ("qq" or "netease" or "kugou"))
+        {
+            return RemoteResponse.Text(400, "bad-source", "热门歌单支持 QQ 音乐、网易云音乐与酷狗音乐");
+        }
+
+        var limit = 30;
+        if (int.TryParse(request.QueryValue("limit"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0)
+        {
+            limit = Math.Min(value, 60);
+        }
+
+        return await ProxyOnlineGetAsync($"/api/playlists/hot?source={source}&limit={limit}").ConfigureAwait(false);
+    }
+
+    private async Task<RemoteResponse> LibraryLikeAsync(RemoteRequest request, bool like)
+    {
+        if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            return RemoteResponse.Text(405, "method-not-allowed");
+        }
+
+        var endpoint = App.Online?.Endpoint;
+        if (endpoint is null)
+        {
+            return RemoteResponse.Json(503, "{\"ok\":false,\"error\":\"online-off\",\"message\":\"在线服务还没就绪\"}");
+        }
+
+        var source = (request.QueryValue("source") ?? string.Empty).Trim().ToLowerInvariant();
+        var id = (request.QueryValue("id") ?? string.Empty).Trim();
+        if (source.Length is 0 or > 32 || id.Length is 0 or > 200)
+        {
+            return RemoteResponse.Text(400, "bad-request", "缺少 source 或 id 参数");
+        }
+
+        var query = new StringBuilder();
+        query.Append("/api/library/").Append(like ? "like" : "unlike");
+        query.Append("?source=").Append(WebUtility.UrlEncode(source));
+        query.Append("&id=").Append(WebUtility.UrlEncode(id));
+        if (like)
+        {
+            query.Append("&title=").Append(WebUtility.UrlEncode(Truncate((request.QueryValue("title") ?? string.Empty).Trim(), 120)));
+            query.Append("&artist=").Append(WebUtility.UrlEncode(Truncate((request.QueryValue("artist") ?? string.Empty).Trim(), 120)));
+        }
+
+        query.Append("&token=").Append(WebUtility.UrlEncode(endpoint.Token));
+        try
+        {
+            using var response = await HttpLong.PostAsync($"http://127.0.0.1:{endpoint.Port}{query}", null).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var payload = string.IsNullOrWhiteSpace(body) ? "{\"ok\":true}" : body;
+            if (response.IsSuccessStatusCode)
+            {
+                HostLog.Info($"[remote] library {(like ? "like" : "unlike")} source={source} id={id}");
+            }
+
+            return RemoteResponse.Json((int)response.StatusCode, payload);
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[remote] library like failed err={exception.GetType().Name}");
+            return RemoteResponse.Text(502, "upstream-failed", like ? "加入喜欢失败" : "取消喜欢失败");
+        }
+    }
+
 
     private string ProxyUrl(string? raw)
     {
@@ -764,6 +1413,9 @@ internal sealed class RemoteService : IDisposable
                 ["playing"] = media.Playing,
                 ["transitioning"] = media.Transitioning,
                 ["staleMs"] = _mediaAt == 0 ? -1 : Environment.TickCount64 - _mediaAt,
+                ["source"] = agent.TrackSource,
+                ["id"] = agent.TrackId,
+                ["liked"] = agent.Liked,
             },
             ["agent"] = new Dictionary<string, object?>
             {
@@ -771,7 +1423,10 @@ internal sealed class RemoteService : IDisposable
                 ["muted"] = agent.Muted,
                 ["mode"] = agent.Mode,
                 ["modeTitle"] = agent.ModeTitle,
+                ["liked"] = agent.Liked,
+                ["effect"] = agent.Effect,
             },
+            ["sources"] = SourcesPayload(),
             ["desktopLyrics"] = _settings.BackgroundLyricsEnabled,
             ["lyric"] = LyricContext(),
             ["remote"] = new Dictionary<string, object?>
@@ -782,6 +1437,37 @@ internal sealed class RemoteService : IDisposable
         };
 
         return RemoteResponse.Json(200, JsonSerializer.Serialize(payload));
+    }
+
+    private static List<Dictionary<string, object?>> SourcesPayload()
+    {
+        var endpoint = App.Online?.Endpoint;
+        if (endpoint is null)
+        {
+            return [];
+        }
+
+        var list = new List<Dictionary<string, object?>>();
+        foreach (var source in endpoint.Sources)
+        {
+            var descriptor = MusicSourceCatalog.Find(source);
+            if (descriptor is null)
+            {
+                continue;
+            }
+
+            list.Add(new Dictionary<string, object?>
+            {
+                ["id"] = descriptor.Id,
+                ["label"] = descriptor.Label,
+                ["short"] = descriptor.Short,
+                ["accent"] = descriptor.Accent,
+                ["hidden"] = descriptor.Hidden,
+                ["experimental"] = descriptor.Experimental,
+            });
+        }
+
+        return list;
     }
 
     private Dictionary<string, object?> LyricContext()
@@ -834,6 +1520,14 @@ internal sealed class RemoteService : IDisposable
         {
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
+            var trackSource = string.Empty;
+            var trackId = string.Empty;
+            if (root.TryGetProperty("track", out var track) && track.ValueKind == JsonValueKind.Object)
+            {
+                trackSource = Str(track, "source");
+                trackId = Str(track, "id");
+            }
+
             return new RemoteAgentState
             {
                 Attached = true,
@@ -842,6 +1536,10 @@ internal sealed class RemoteService : IDisposable
                 ModeTitle = Str(root, "modeTitle"),
                 Volume = root.TryGetProperty("volume", out var volume) && volume.ValueKind == JsonValueKind.Number ? volume.GetDouble() : null,
                 Muted = Bool(root, "muted"),
+                Liked = Bool(root, "liked"),
+                Effect = Str(root, "effect"),
+                TrackSource = trackSource,
+                TrackId = trackId,
             };
         }
         catch (JsonException)
@@ -955,6 +1653,12 @@ internal sealed class RemoteService : IDisposable
         }
 
         await PostCommandAsync(action).ConfigureAwait(false);
+        if (action == "like")
+        {
+            // 收藏状态由 playerState().liked 经 agent 回读，重置缓存让下一次 /api/state 立刻拿到新值。
+            _agentAt = 0;
+        }
+
         HostLog.Info($"[remote] command action={action} remote={request.RemoteAddress}");
         return RemoteResponse.Json(200, "{\"ok\":true}");
     }
@@ -1062,9 +1766,22 @@ internal sealed class RemoteService : IDisposable
             return RemoteResponse.Json(503, "{\"ok\":false,\"error\":\"online-off\"}");
         }
 
+        IEnumerable<string> sources = endpoint.Sources;
+        var sourceFilter = (request.QueryValue("source") ?? string.Empty).Trim().ToLowerInvariant();
+        if (sourceFilter.Length > 0)
+        {
+            var matched = endpoint.Sources.FirstOrDefault(source => string.Equals(source, sourceFilter, StringComparison.OrdinalIgnoreCase));
+            if (matched is null)
+            {
+                return RemoteResponse.Json(400, "{\"ok\":false,\"error\":\"bad-source\"}");
+            }
+
+            sources = [matched];
+        }
+
         var tracks = new List<Dictionary<string, object?>>();
         var failures = new List<string>();
-        var tasks = endpoint.Sources.Select(source => SearchSourceAsync(endpoint, source, query)).ToArray();
+        var tasks = sources.Select(source => SearchSourceAsync(endpoint, source, query)).ToArray();
         foreach (var task in tasks)
         {
             var (items, failure) = await task.ConfigureAwait(false);
@@ -1498,6 +2215,11 @@ internal sealed class RemoteService : IDisposable
             return json;
         }
 
+        // 上游 JSON 可能把 & 等字符转义成 \u0026（默认 JSON 编码器）：先还原成等价字面量，
+        // 否则正则会把转义序列一并当成 URL 内容，代理参数随之损坏。
+        json = json.Replace("\\u0026", "&", StringComparison.OrdinalIgnoreCase)
+            .Replace("\\u002B", "+", StringComparison.OrdinalIgnoreCase)
+            .Replace("\\u003D", "=", StringComparison.OrdinalIgnoreCase);
         // 队列行只有标题/歌手，没有封面 URL；这里只做一次保险性替换。
         // 注意要整段替换成代理地址（并剥掉令牌），否则原样拼接会把 `&token=` 一起透出去。
         return Regex.Replace(
@@ -1592,6 +2314,10 @@ internal sealed class RemoteService : IDisposable
         internal string ModeTitle { get; init; } = string.Empty;
         internal double? Volume { get; init; }
         internal bool Muted { get; init; }
+        internal bool Liked { get; init; }
+        internal string Effect { get; init; } = string.Empty;
+        internal string TrackSource { get; init; } = string.Empty;
+        internal string TrackId { get; init; } = string.Empty;
     }
 
     private sealed record RemoteTrackIdentity(string Source, string Id);
@@ -1604,4 +2330,27 @@ internal sealed class RemoteService : IDisposable
     }
 
     private sealed record RemoteLyricLine(long TimeMs, string Text, string? Translation);
+
+    /// <summary>一条手机舞台的 SSE 订阅：Publish 后唤醒，只保留最新帧。</summary>
+    private sealed class RemoteLiveClient : IDisposable
+    {
+        private readonly SemaphoreSlim _wake = new(0, 1);
+
+        public void Wake()
+        {
+            try { if (_wake.CurrentCount == 0) _wake.Release(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        public async Task<bool> WaitAsync(TimeSpan timeout, CancellationToken ct)
+        {
+            try { return await _wake.WaitAsync(timeout, ct).ConfigureAwait(false); }
+            catch (ObjectDisposedException) { return false; }
+        }
+
+        public void Dispose()
+        {
+            try { _wake.Dispose(); } catch { }
+        }
+    }
 }

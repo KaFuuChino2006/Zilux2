@@ -3,6 +3,8 @@ import { onPlayer, playerState, type PlayerState } from '../ui/player';
 import { currentLyricDoc, loadLyricDoc, onLyricMatch, type LyricDoc } from '../ui/lyrics';
 import { audioSpectrum } from './audioTap';
 import { onlineInfo } from '../online/client';
+import { availableLumiereModes } from '../ui/lyricEffectRegistry';
+import { host } from './bridge';
 
 let installed = false;
 let latest: PlayerState | null = null;
@@ -10,6 +12,12 @@ let sentAt = 0;
 let timer = 0;
 let requestedDocKey = '';
 let pump = 0;
+/** 手机遥控开启时宿主告知「手机端正在看歌词效果舞台」：此时即使 OBS 输出没开也要持续发布直播帧。 */
+let remoteLive = false;
+
+function publishingEnabled(): boolean {
+  return remoteLive || getSettings().liveLyrics.enabled;
+}
 
 /**
  * 直播输出不另造皮肤：它只把主窗口的真实歌词文档、播放时钟和外观设置交给
@@ -24,22 +32,24 @@ export const LIVE_STYLE_KEYS = [
   'zilux2.huayu.settings', 'zilux2.overlapSettings', 'zilux2.roomStyle', 'zilux2.vinylStyle',
   'zilux2.wenflash.entry', 'zilux2.wenflashPresets', 'zilux2.wenflash.fxSnapshot.v1',
   'zilux2.zhaixing.galaxy', 'zilux2.zhiye.settings', 'zilux2.candy', 'zilux2.pixel', 'zilux2.signal',
-  'zilux2.sakura', 'zilux2.flowSettings', 'zilux2.flowUpcoming', 'zilux2.accentColor',
+  'zilux2.sakura', 'zilux2.flowSettings', 'zilux2.flowUpcoming', 'zilux2.accentColor', 'zilux2.toss.settings',
+  'zilux2.kinetic.settings', 'zilux2.inkflight.settings',
+  'zilux2.moonfall.settings', 'zilux2.sandglint.settings', 'zilux2.flow.fxSnapshot.v1',
+  'zilux2.flowRotation.v1', 'zilux2.lyric.transparency', 'zilux2.amLyricsVisible',
 ] as const;
 
 const LIVE_MODE_FONT_PREFIX = 'zilux2.lyricFont.mode.';
 const LIVE_MODE_TEXT_PREFIX = 'zilux2.lyricText.';
 const LIVE_STYLE_DYNAMIC_PREFIXES = [LIVE_MODE_FONT_PREFIX, LIVE_MODE_TEXT_PREFIX] as const;
-// 各播放效果的字体与纯字调参都是独立键。固定列出全部模式，主窗口删除某项后
-// 仍会把 null 发给浏览器源，让输出端一并清掉旧值，而不是只同步“目前存在”的键。
-const LIVE_STYLE_MODE_IDS = [
-  'pixel', 'candy', 'signal', 'flow', 'wenflash', 'overlap', 'text', 'room', 'sakura',
-  'vinyl', 'huayu', 'am', 'zhiye', 'zhaixing', 'shijian', 'poem', 'pressure',
-] as const;
-export const LIVE_DYNAMIC_STYLE_KEYS = [
-  ...LIVE_STYLE_MODE_IDS.map((mode) => `${LIVE_MODE_FONT_PREFIX}${mode}`),
-  ...LIVE_STYLE_MODE_IDS.map((mode) => `${LIVE_MODE_TEXT_PREFIX}${mode}`),
-];
+// 已下线效果（时之狭间 / 声压 / 长镜流诗）的旧键也要在快照里发 null，让输出端清掉残留。
+const LIVE_RETIRED_STYLE_MODE_IDS = ['shijian', 'poem', 'pressure'] as const;
+// 各播放效果的字体与纯字调参都是独立键。模式 id 来自插件注册表（当前装着哪些效果就同步哪些），
+// 内核不再写死效果名单；每次取快照时现算，插件启停后键集合跟着变。
+function liveDynamicStyleKeys(): string[] {
+  const ids = new Set<string>(availableLumiereModes().map((mode) => mode.id).filter((id) => id !== 'off'));
+  for (const id of LIVE_RETIRED_STYLE_MODE_IDS) ids.add(id);
+  return [...ids].flatMap((mode) => [`${LIVE_MODE_FONT_PREFIX}${mode}`, `${LIVE_MODE_TEXT_PREFIX}${mode}`]);
+}
 let lastLiveDynamicStyleKeys = new Set<string>();
 
 function currentDynamicStyleKeys(): Set<string> {
@@ -60,7 +70,7 @@ function styleSnapshot(): Record<string, string | null> {
   const dynamicKeys = currentDynamicStyleKeys();
   const keys = new Set<string>([
     ...LIVE_STYLE_KEYS,
-    ...LIVE_DYNAMIC_STYLE_KEYS,
+    ...liveDynamicStyleKeys(),
     ...lastLiveDynamicStyleKeys,
     ...dynamicKeys,
   ]);
@@ -139,7 +149,7 @@ function schedule(delay = 120): void {
   if (timer) return;
   timer = window.setTimeout(() => {
     timer = 0;
-    if (!getSettings().liveLyrics.enabled || !latest) return;
+    if (!publishingEnabled() || !latest) return;
     try {
       publish();
     } catch (err) {
@@ -154,16 +164,28 @@ export function installLiveLyricsPublisher(): void {
   installed = true;
   onPlayer((state) => {
     latest = state;
-    if (!getSettings().liveLyrics.enabled) return;
+    if (!publishingEnabled()) return;
     const wait = Math.max(0, 140 - (performance.now() - sentAt));
     schedule(wait);
   });
   onSettingsChange(() => schedule(30));
   onLyricMatch(() => schedule(20));
+  // 手机遥控 / 歌词效果舞台：宿主在开关打开、页面重载与 ready 后都会同步这一标记。
+  host.onMessage((message) => {
+    if (message.type !== 'host' || message.event !== 'remoteLive') return;
+    const payload = message.payload as { enabled?: unknown } | undefined;
+    const enabled = payload?.enabled === true;
+    if (enabled === remoteLive) return;
+    remoteLive = enabled;
+    if (enabled) {
+      latest = playerState();
+      schedule(0);
+    }
+  });
   // 播放进度和过渡时钟不一定每秒都广播；直播输出始终以主播放器的当前快照为准。
   // 这样切歌、断点恢复或宿主重新连上后，不需要等下一次用户操作才会刷新画面。
   pump = window.setInterval(() => {
-    if (!getSettings().liveLyrics.enabled) return;
+    if (!publishingEnabled()) return;
     latest = playerState();
     schedule(20);
   }, 250);

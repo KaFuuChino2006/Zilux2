@@ -86,6 +86,43 @@ if ($exeSwapped) { Step 'copy new exe' }
 $exeBaks = Get-ChildItem $Target -Filter 'Zilux2.exe.bak-*' | Sort-Object LastWriteTime -Descending
 if (-not $DryRun -and $exeBaks.Count -gt 2) { $exeBaks | Select-Object -Skip 2 | Remove-Item -Force -ErrorAction SilentlyContinue }
 
+# ---- 2b) 官方内置插件包：同步 plugins\*.zplug ----
+# 宿主启动时 BundledPlugins.EnsureInstalled 扫 exe 旁的 plugins\*.zplug 安装到用户插件目录；
+# 这里把新/变更的包拷过去（同 id 的旧版本官方包删除，避免多版本堆积），下次启动自动装新版。
+$pluginSource = Join-Path $Source 'plugins'
+$pluginTarget = Join-Path $Target 'plugins'
+if (Test-Path $pluginSource) {
+    $shippedPlugins = @(Get-ChildItem $pluginSource -File -Filter '*.zplug')
+    if ($shippedPlugins.Count -gt 0) {
+        $pluginCopied = 0
+        $shippedIds = @{}
+        $shippedNames = @{}
+        foreach ($file in $shippedPlugins) {
+            $shippedNames[$file.Name.ToLowerInvariant()] = $true
+            if ($file.BaseName -match '^(.*)-(\d+(?:\.\d+){1,3})$') { $shippedIds[$Matches[1].ToLowerInvariant()] = $true }
+            $dest = Join-Path $pluginTarget $file.Name
+            $same = (Test-Path $dest) -and ((Get-FileHash $dest).Hash -eq (Get-FileHash $file.FullName).Hash)
+            if ($same) { continue }
+            $pluginCopied++
+            if (-not $DryRun) {
+                New-Item -ItemType Directory -Force -Path $pluginTarget | Out-Null
+                Copy-Item $file.FullName $dest -Force
+            }
+        }
+        $pluginPruned = 0
+        if (Test-Path $pluginTarget) {
+            foreach ($existing in @(Get-ChildItem $pluginTarget -File -Filter '*.zplug' -ErrorAction SilentlyContinue)) {
+                if ($shippedNames.ContainsKey($existing.Name.ToLowerInvariant())) { continue }
+                if ($existing.BaseName -match '^(.*)-(\d+(?:\.\d+){1,3})$' -and $shippedIds.ContainsKey($Matches[1].ToLowerInvariant())) {
+                    $pluginPruned++
+                    if (-not $DryRun) { Remove-Item -LiteralPath $existing.FullName -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+        Step ("sync plugins\ ({0} copied, {1} stale pruned)" -f $pluginCopied, $pluginPruned)
+    }
+}
+
 # ---- 3) 其它根目录文件（native lib 之类）按需补齐 ----
 $rootFiles = Get-ChildItem $Source -File | Where-Object { $_.Name -notin @('Zilux2.exe') -and $_.Extension -ne '.cmd' }
 foreach ($file in $rootFiles) {

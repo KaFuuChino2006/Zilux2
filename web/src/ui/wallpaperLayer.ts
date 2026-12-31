@@ -60,7 +60,7 @@ export class WallpaperLayer {
   private unsubscribe: (() => void) | null = null;
   private readonly onOptions = (): void => {
     syncImmersiveClass();
-    if (this.lastLayer) this.setHidden(!layerVisible(this.lastLayer));
+    this.refreshVisibility();
   };
   private beatPulse = 0;
   private beatTimer = 0;
@@ -82,6 +82,12 @@ export class WallpaperLayer {
   private hostParked = false;
   /** 停放期间被我们暂停的页面动画：只恢复自己停过的那批。 */
   private readonly parkedAnimations = new Set<Animation>();
+  /** 画面参数上一次真正写进 DOM 的签名：宿主会周期性推同一份状态，签名没变就不碰任何样式。 */
+  private appliedSig = '';
+  /** 宿主推送合并：同一轮事件里的多次推送只应用最后一次。 */
+  private applyTimer = 0;
+  private pendingLayer: WallpaperLayerState | null = null;
+  private hasPending = false;
 
   constructor() {
     this.root = document.createElement('div');
@@ -142,11 +148,22 @@ export class WallpaperLayer {
   }
 
   /** 开始跟随宿主推送。重复调用无副作用。 */
-  start(): void {    if (this.unsubscribe) return;
+  start(): void {
+    if (this.unsubscribe) return;
     this.unsubscribe = onWallpaperLayer((layer) => {
-      // 宿主推送可能正好落在 App 挂载的中途：把建媒体挪到下一轮任务，避免在布局过程中
-      // 插入 4K <video> 打断首次绘制（那会让首屏一直出不来）。
-      window.setTimeout(() => this.apply(layer), 0);
+      // 宿主一次状态变化会连发多次推送（切歌、音量包络、规则评估…）。合并成一次异步应用：
+      // 既避免在布局过程中插入 4K <video> 打断绘制，也避免同一轮里反复重算样式。
+      this.pendingLayer = layer;
+      this.hasPending = true;
+      if (this.applyTimer) return;
+      this.applyTimer = window.setTimeout(() => {
+        this.applyTimer = 0;
+        if (!this.hasPending) return;
+        this.hasPending = false;
+        const next = this.pendingLayer;
+        this.pendingLayer = null;
+        this.apply(next);
+      }, 0);
     });
     window.addEventListener('zilux:wallpaper-options', this.onOptions);
     // 只补暂停的视频，不碰布局，4 秒一次足够。
@@ -162,6 +179,10 @@ export class WallpaperLayer {
     window.clearInterval(this.resumeTimer);
     this.resumeTimer = 0;
     this.unsubscribe = null;
+    window.clearTimeout(this.applyTimer);
+    this.applyTimer = 0;
+    this.hasPending = false;
+    this.pendingLayer = null;
     window.removeEventListener('zilux:wallpaper-options', this.onOptions);
     this.clear();
   }
@@ -171,7 +192,7 @@ export class WallpaperLayer {
   private resumePlayback(): void {
     const layer = this.lastLayer;
     // 托盘停放期间不要续播：4s 巡检会把刚暂停的解码器又拉起来，离屏白烧一个核。
-    if (!layer || layer.paused || !layerVisible(layer) || this.hostParked) return;
+    if (!layer || layer.paused || layer.suspended === true || !layerVisible(layer) || this.hostParked) return;
     for (const video of Array.from(this.root.querySelectorAll('video'))) {
       const time = video.currentTime;
       const last = Number(video.dataset.lastTime ?? '-1');
@@ -276,16 +297,47 @@ export class WallpaperLayer {
       this.currentKey = key;
     }
 
-    this.applyFilters(layer);
-    this.applyPicture(layer);
-    // 帧率是就地生效的：不重建 <video>，只按需挂上/摘掉取帧用的 canvas。
+    // 限帧先就地挂好 canvas，再写滤镜/画面样式 —— 这样新 canvas 当次就拿到滤镜，
+    // 换帧率也不用重建 <video>。
     if (this.currentFrame) this.capFrameRate(this.currentFrame, layer);
-    this.applyOverlay(layer);
+
+    // 只有「画面参数」真的变了才重写媒体样式。宿主在音乐播放/音量包络/规则评估时会周期性
+    // 推同一份状态，之前每次推送都无条件重写 4K 媒体的 filter/transform/playbackRate，
+    // 那正是壁纸隔几帧抖一下的来源。
+    const sig = [
+      layer.brightness ?? 0,
+      layer.contrast ?? 0,
+      layer.saturation ?? 0,
+      layer.blur ?? 0,
+      layer.pictureBlur ?? 0,
+      layer.fitMode ?? 'smart',
+      layer.audioEnabled === true ? 1 : 0,
+      layer.audioVolume ?? 40,
+      layer.dim ?? 0,
+      layer.speed ?? 1,
+      layer.pictureZoom ?? 1,
+      layer.mirrorH ? 1 : 0,
+      layer.mirrorV ? 1 : 0,
+      layer.rotation ?? 0,
+      layer.cropLeft ?? 0,
+      layer.cropTop ?? 0,
+      layer.cropRight ?? 0,
+      layer.cropBottom ?? 0,
+      Math.round(Number(layer.fps ?? 0)),
+      layer.overlayEnabled === true ? 1 : 0,
+      layer.overlayTemplate || '',
+    ].join('|');
+    if (changed || sig !== this.appliedSig) {
+      this.appliedSig = sig;
+      this.applyFilters(layer);
+      this.applyPicture(layer);
+      this.applyOverlay(layer);
+      (window as unknown as { __wpLayer?: { key: string; el: Element | null } }).__wpLayer = {
+        key,
+        el: this.current,
+      };
+    }
     this.setPaused(layer.paused);
-    (window as unknown as { __wpLayer?: { key: string; el: Element | null } }).__wpLayer = {
-      key,
-      el: this.current,
-    };
     this.syncVisibility();
     syncImmersiveClass();
   }
@@ -455,6 +507,7 @@ export class WallpaperLayer {
       img.style.opacity = '1';
       video.replaceWith(img);
       this.current = img;
+      if (this.lastLayer) this.applyFilters(this.lastLayer);
     });
     void video.play().catch(() => {
       // 自动播放被拦或格式不支持，交给上面的 error 分支兜底。
@@ -493,8 +546,10 @@ export class WallpaperLayer {
     if (this.beatPulse <= 0.001) return;
     // 壁纸隐藏时连动画都不必起（节拍仍在跑，但不需要任何渲染工作）。
     if (this.root.classList.contains('is-hidden') || typeof this.root.animate !== 'function') return;
+    // 上一拍还在回落中就让它自然走完：之前每个拍子都 cancel 后从 scale(1) 重起，
+    // 低频鼓点下缩放会被硬拉回 1 再弹起，肉眼看就是壁纸一抖一抖。
+    if (this.pulseAnim && this.pulseAnim.playState !== 'finished' && this.pulseAnim.playState !== 'idle') return;
     const scale = 1 + this.beatPulse * 0.010;
-    this.pulseAnim?.cancel();
     const anim = this.root.animate(
       [
         { scale: '1' },
@@ -512,18 +567,13 @@ export class WallpaperLayer {
   /** 画面变换与播放速度就地在当前媒体上生效（不重建元素，避免闪一下）。 */
   private applyPicture(layer: WallpaperLayerState): void {
     if (!this.currentFrame) return;
-    const targets = this.currentFrame.querySelectorAll<HTMLVideoElement | HTMLImageElement>('.wp-layer-media');
+    const rate = clampSpeed(layer.speed);
+    const targets = this.currentFrame.querySelectorAll<HTMLElement>('.wp-layer-media');
     for (const target of targets) {
       applyPictureTransform(target, layer);
-      if (target instanceof HTMLVideoElement) {
-        target.playbackRate = clampSpeed(layer.speed);
+      if (target instanceof HTMLVideoElement && Math.abs(target.playbackRate - rate) > 0.001) {
+        target.playbackRate = rate;
       }
-    }
-    const media = this.current;
-    if (!media) return;
-    if (media instanceof HTMLVideoElement) {
-      const rate = clampSpeed(layer.speed);
-      if (media.playbackRate !== rate) media.playbackRate = rate;
     }
   }
 
@@ -576,35 +626,38 @@ export class WallpaperLayer {
 
 
   private applyFilters(layer: WallpaperLayerState): void {
-    const media = this.current;
-    if (media) {
-      const parts: string[] = [];
-      if (layer.brightness) parts.push(`brightness(${1 + layer.brightness / 100})`);
-      if (layer.contrast) parts.push(`contrast(${1 + layer.contrast / 100})`);
-      if (layer.saturation) parts.push(`saturate(${1 + layer.saturation / 100})`);
-      if (layer.blur) parts.push(`blur(${layer.blur}px)`);
-      const value = parts.join(' ') || 'none';
-      // 转场动画作用在外层 frame 上，media 自己不参与，所以这里直接写就行。
-      // （早先那版写了个 if (!media.style.transition) 的守卫，结果只要 media 上
-      //   残留过一个 transition，滤镜就永远不落地。）
-      media.dataset.filter = value;
-      media.style.filter = value;
+    const parts: string[] = [];
+    // 画面模糊（pictureBlur）与亮度/对比度/饱和度/背景板模糊合并在同一个 filter 里写出：
+    // 之前 applyPictureTransform 在后面又把 filter 覆写成只剩 pictureBlur，其余全被抹掉，
+    // 而且两个函数每推一次就互相覆写一次。
+    const pictureBlur = Math.min(24, Math.max(0, layer.pictureBlur ?? 0));
+    if (pictureBlur > 0.05) parts.push(`blur(${pictureBlur.toFixed(1)}px)`);
+    if (layer.brightness) parts.push(`brightness(${1 + layer.brightness / 100})`);
+    if (layer.contrast) parts.push(`contrast(${1 + layer.contrast / 100})`);
+    if (layer.saturation) parts.push(`saturate(${1 + layer.saturation / 100})`);
+    if (layer.blur) parts.push(`blur(${layer.blur}px)`);
+    const value = parts.join(' ') || 'none';
+    // 第 52 轮：智能自动按宽高比选 cover/contain，单张可覆盖。
+    // smart 交给 CSS（cover 铺满并裁切，最稳），其余按值写。
+    const fit = layer.fitMode && layer.fitMode !== 'smart' ? layer.fitMode : 'cover';
+    // 限帧时的取帧 canvas 也是 .wp-layer-media：滤镜要落到实际显示的那一层上。
+    for (const el of this.currentFrame?.querySelectorAll<HTMLElement>('.wp-layer-media') ?? []) {
+      if (el.dataset.filter !== value) el.dataset.filter = value;
+      if (el.style.filter !== value) el.style.filter = value;
+      // canvas 的 bitmap 已经按 cover 画好，object-fit 只对视频/图片写。
+      if (!(el instanceof HTMLCanvasElement) && el.style.objectFit !== fit) el.style.objectFit = fit;
     }
 
-    if (media) {
-      // 第 52 轮：智能自动按宽高比选 cover/contain，单张可覆盖。
-      // smart 交给 CSS（cover 铺满并裁切，最稳），其余按值写。
-      const fit = layer.fitMode && layer.fitMode !== 'smart' ? layer.fitMode : 'cover';
-      media.style.objectFit = fit;
-    }
-
-    // 音轨开关/音量每次推送都同步：改设置不会重建 <video>，只在 createVideo 里设会一直不生效。
+    // 音轨开关/音量只在变化时同步：改设置不会重建 <video>，只在 createVideo 里设会一直不生效。
+    const audioOn = layer.audioEnabled === true;
+    const volume = Math.max(0, Math.min(1, (layer.audioVolume ?? 40) / 100));
     for (const el of this.currentFrame?.querySelectorAll<HTMLVideoElement>('.wp-layer-media') ?? []) {
-      el.muted = layer.audioEnabled !== true;
-      el.volume = Math.max(0, Math.min(1, (layer.audioVolume ?? 40) / 100));
+      if (el.muted !== !audioOn) el.muted = !audioOn;
+      if (Math.abs(el.volume - volume) > 0.001) el.volume = volume;
     }
 
-    this.dim.style.opacity = String(Math.max(0, Math.min(1, layer.dim)));
+    const dim = String(Math.max(0, Math.min(1, layer.dim)));
+    if (this.dim.style.opacity !== dim) this.dim.style.opacity = dim;
   }
 
   /** 页面类型变化后重算显隐（壁纸层本身不重建）。 */
@@ -668,9 +721,12 @@ export class WallpaperLayer {
   private setPaused(paused: boolean): void {
     const media = this.current;
     if (!(media instanceof HTMLVideoElement)) return;
-    if (paused) {
-      media.pause();
-    } else {
+    const wantPaused = paused || this.hostParked || this.lastLayer?.suspended === true;
+    // 之前每次推送都无条件 pause()/play()：视频正在播也会被重新 play 一次，打断渲染节奏；
+    // 暂停时也会反复 pause。只在状态真的需要切换时才动。
+    if (wantPaused) {
+      if (!media.paused) media.pause();
+    } else if (media.paused) {
       void media.play().catch(() => {});
     }
   }
@@ -754,6 +810,7 @@ export class WallpaperLayer {
     this.current = null;
     this.currentFrame = null;
     this.currentKey = '';
+    this.appliedSig = '';
     // 没有图层了：清掉引用，后续 refreshVisibility / syncVisibility 一律按「该隐藏」处理。
     this.lastLayer = null;
     // 停层是直接收掉，不做淡出：媒体已经销毁，留着只会是一块黑。
@@ -792,10 +849,7 @@ function clampCrop(value: number | undefined): number {
  * 现在改成 `object-position`（0–100%），配合 cover 就是「在已经铺满的画里看哪一块」，
  * 任何时候都不漏底；要看到完整的整张画面，把「缩放」调到 1 以下即可。
  */
-function applyPictureTransform(
-  media: HTMLVideoElement | HTMLImageElement,
-  layer: WallpaperLayerState,
-): void {
+function applyPictureTransform(media: HTMLElement, layer: WallpaperLayerState): void {
   const parts: string[] = [];
 
   const rotate = (((layer.rotation ?? 0) % 360) + 360) % 360;
@@ -811,11 +865,12 @@ function applyPictureTransform(
   // 「左」调大 = 想看画面左边 = 位置往 0% 走，所以是减。
   const posX = 50 - (panLeft - panRight) * (50 / 45);
   const posY = 50 - (panTop - panBottom) * (50 / 45);
-  media.style.objectPosition =
+  const objectPosition =
     Math.abs(posX - 50) < 0.05 && Math.abs(posY - 50) < 0.05
       ? ''
       : `${posX.toFixed(2)}% ${posY.toFixed(2)}%`;
-  media.style.clipPath = '';
+  if (media.style.objectPosition !== objectPosition) media.style.objectPosition = objectPosition;
+  if (media.style.clipPath) media.style.clipPath = '';
 
   if (rotate) parts.push(`rotate(${rotate}deg)`);
 
@@ -823,10 +878,8 @@ function applyPictureTransform(
   const zoom = Math.min(3, Math.max(0.5, layer.pictureZoom ?? 1));
   if (Math.abs(zoom - 1) > 0.001) parts.push(`scale(${zoom.toFixed(3)})`);
 
-  // 模糊只作用在画面本身（用户 2026-11-17 要求的「画面模糊」），
-  // 背板模糊是 layer.blur，两者互不影响。
-  const pictureBlur = Math.min(24, Math.max(0, layer.pictureBlur ?? 0));
-  media.style.filter = pictureBlur > 0.05 ? `blur(${pictureBlur.toFixed(1)}px)` : '';
+  // 画面模糊（pictureBlur）统一在 applyFilters 里与亮度/对比度/饱和度合成一个 filter 写出，
+  // 这里不再碰 media.style.filter，避免两处互相覆盖。
   if (rotate === 90 || rotate === 270) {
     const w = media.clientWidth || window.innerWidth || 16;
     const h = media.clientHeight || window.innerHeight || 9;
@@ -834,7 +887,8 @@ function applyPictureTransform(
     if (Number.isFinite(ratio) && ratio > 1) parts.push(`scale(${ratio.toFixed(3)})`);
   }
 
-  media.style.transform = parts.length > 0 ? parts.join(' ') : '';
+  const transform = parts.length > 0 ? parts.join(' ') : '';
+  if (media.style.transform !== transform) media.style.transform = transform;
 }
 
 /** 冻结一帧：暂停解码但保留画面，用于转场淡出。 */
@@ -961,25 +1015,43 @@ function startFrameCap(video: HTMLVideoElement, canvas: HTMLCanvasElement, fps: 
   const interval = 1000 / target;
   const ctx = canvas.getContext('2d', { alpha: false });
   let timer = 0;
-  let next = 0;
   let stopped = false;
+  let boxW = 0;
+  let boxH = 0;
+  let next = performance.now() + interval;
+
+  const holder = canvas.parentElement;
+  const measure = (): void => {
+    const box = holder?.getBoundingClientRect();
+    boxW = box?.width ?? 0;
+    boxH = box?.height ?? 0;
+  };
+  // 尺寸只在布局变化时量一次并缓存：之前每帧 getBoundingClientRect() 会强制同步布局，
+  // 4K 壁纸上每一帧都为此停顿一下，肉眼就是抽帧。
+  const ro = typeof ResizeObserver === 'function' && holder ? new ResizeObserver(() => measure()) : null;
+  if (holder) ro?.observe(holder);
+  measure();
 
   const draw = (now: number): void => {
     if (stopped) return;
     // 用定时器而不是 requestAnimationFrame：桌面层被「桌面背景歌词」那扇窗口盖住后，
     // Chromium 会停掉这块页面的 rAF（合成被判定为不可见），限帧的画面就整个定住；
     // 定时器在宿主关掉后台节流后仍按正常频率跑，画面就不会停。
-    timer = window.setTimeout(() => draw(performance.now()), Math.max(0, next - now));
-    if (now + 0.5 < next) return;
+    if (now + 0.5 < next) {
+      timer = window.setTimeout(() => draw(performance.now()), Math.max(1, next - now));
+      return;
+    }
+    // 不累计欠帧：定时器被系统推迟后从当前时刻重新对齐节拍，避免恢复时连画好几帧造成顿挫。
     next = now + interval;
+    timer = window.setTimeout(() => draw(performance.now()), interval);
 
     const vw = video.videoWidth;
     const vh = video.videoHeight;
     if (!ctx || !vw || !vh || video.readyState < 2) return;
 
-    const box = canvas.parentElement?.getBoundingClientRect();
-    const cw = Math.max(1, Math.round((box?.width ?? vw) * CAP_RENDER_SCALE));
-    const ch = Math.max(1, Math.round((box?.height ?? vh) * CAP_RENDER_SCALE));
+    if (!boxW || !boxH) measure();
+    const cw = Math.max(1, Math.round((boxW || vw) * CAP_RENDER_SCALE));
+    const ch = Math.max(1, Math.round((boxH || vh) * CAP_RENDER_SCALE));
     if (canvas.width !== cw || canvas.height !== ch) {
       canvas.width = cw;
       canvas.height = ch;
@@ -991,12 +1063,12 @@ function startFrameCap(video: HTMLVideoElement, canvas: HTMLCanvasElement, fps: 
     ctx.drawImage(video, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
   };
 
-  next = performance.now() + interval;
   timer = window.setTimeout(() => draw(performance.now()), interval);
 
   return () => {
     stopped = true;
     window.clearTimeout(timer);
+    ro?.disconnect();
   };
 }
 
@@ -1012,6 +1084,7 @@ function layerVisible(layer: WallpaperLayerState): boolean {  // visible 由宿�
 
 /** 页面启动时挂上壁纸层（幂等）。 */
 let shared: WallpaperLayer | null = null;
+let layerObserver: MutationObserver | null = null;
 
 export function startWallpaperLayer(): WallpaperLayer {
   if (!shared) {
@@ -1032,16 +1105,38 @@ export function startWallpaperLayer(): WallpaperLayer {
       window.clearTimeout(queued);
       queued = window.setTimeout(() => shared?.refreshVisibility(), 120);
     };
+    // 页面级导航会改 .app 的 class（is-lyrics-open / is-room / is-login）：立刻同步壁纸层的
+    // 归属（搬进/搬出歌词页）与沉浸开关类，再走防抖的可见性重算。
+    const onPageClass = () => {
+      syncPageWallpaperClass();
+      kick();
+    };
     const attach = (tries: number) => {
       const app = document.querySelector('.app');
       if (!app) {
         if (tries > 0) window.setTimeout(() => attach(tries - 1), 150);
         return;
       }
-      const observer = new MutationObserver(kick);
-      observer.observe(app, { attributes: true, attributeFilter: ['class'] });
+      layerObserver?.disconnect();
+      layerObserver = new MutationObserver(onPageClass);
+      layerObserver.observe(app, { attributes: true, attributeFilter: ['class'] });
     };
     attach(40);
   }
   return shared;
+}
+
+/** 停掉并移除软件内壁纸层（壁纸功能插件停用 / 卸载时调用）。 */
+export function stopWallpaperLayer(): void {
+  layerObserver?.disconnect();
+  layerObserver = null;
+  if (!shared) return;
+  const layer = shared;
+  shared = null;
+  try { layer.stop(); } catch { /* ignore */ }
+  layer.element.remove();
+  const html = document.documentElement;
+  html.classList.remove('has-wallpaper-root', 'is-wallpaper-root-hidden', 'is-wallpaper-root-fading');
+  document.querySelector('.app')?.classList.remove('is-wallpaper-immersive');
+  immersiveClassOn = false;
 }

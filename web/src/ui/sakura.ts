@@ -1,4 +1,6 @@
 import { lyricFontStack } from './lyricFont';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyE.css';
 
 export const sakuraOptions = {
   // 标签跟着画面走：0=影院顶上那块写歌词的大牌、1=河岸栏杆上的窄牌、2=森川書房的窄牌。
@@ -260,6 +262,8 @@ export interface SakuraCover {
 interface Scene {
   painted: boolean;
   failed: boolean;
+  /** 透明背景模式：只切换合成输出的 alpha 与页面底色，不重建场景。 */
+  setTransparent?(on: boolean): void;
   present(text: string, font: string, board: number, hour: number, view: number): void;
   settings?(options: {
     fps: number;
@@ -307,6 +311,12 @@ export class SakuraStage {
   private options = settings;
   private settingsSignature = '';
   private timeout = 0;
+  private transparent = false;
+  private transparencyHost: Element | null = null;
+  private transparencyView: Element | null = null;
+  private pushedWindow: Window | null = null;
+  private pushedTransparent = false;
+  private offTransparency: () => void = () => {};
 
   constructor(private readonly preview?:()=>SakuraDraft) {
     this.root.className = 'lyrics-stage is-sakura';
@@ -330,11 +340,48 @@ export class SakuraStage {
       event.preventDefault();
       this.scene?.zoom(event);
     };
+    this.offTransparency = onLyricEffectTransparency(id => {
+      if (id === 'sakura') this.syncTransparency();
+    });
+    this.syncTransparency();
   }
 
   get active(): boolean { return this.frame !== null; }
   private get scene(): Scene | undefined {
     return (this.frame?.contentWindow as (Window & { sakura?: Scene }) | null)?.sakura;
+  }
+
+  /** 透明背景：同步舞台根节点 / 预览宿主（.ts-preview-stage）的类名，并把开关推进 iframe。 */
+  private syncTransparency(): void {
+    const on = isLyricEffectTransparent('sakura');
+    this.transparent = on;
+    this.root.classList.toggle('is-lyric-transparent', on);
+    const host = this.root.parentElement?.closest('.ts-preview-stage') ?? null;
+    if (host !== this.transparencyHost) {
+      if (this.transparencyHost) this.transparencyHost.classList.remove('is-lyric-transparent');
+      this.transparencyHost = host;
+    }
+    if (host) host.classList.toggle('is-lyric-transparent', on);
+    // 直播舞台外层 .lyrics-view 也挂透明标记：只在真实歌词舞台（存在 .lyrics-view 祖先）
+    // 且舞台激活（iframe 已挂载）时生效；设置面板预览没有该祖先，只影响预览外框自身。
+    const view = this.root.parentElement?.closest('.lyrics-view') ?? null;
+    if (view !== this.transparencyView) {
+      if (this.transparencyView?.classList.contains('is-sakura')) this.transparencyView.classList.remove('is-lyric-transparent');
+      this.transparencyView = view;
+    }
+    if (view) view.classList.toggle('is-lyric-transparent', on && this.active);
+    const win = this.frame?.contentWindow ?? null;
+    if (win !== this.pushedWindow || on !== this.pushedTransparent) this.pushTransparency();
+  }
+
+  /** iframe 与宿主同源：直接写 contentWindow 标志并调场景的 setTransparent，无需重载 srcdoc。 */
+  private pushTransparency(): void {
+    const win = (this.frame?.contentWindow ?? null) as (Window & { __sakuraTransparent?: boolean; sakura?: Scene }) | null;
+    this.pushedWindow = win;
+    this.pushedTransparent = this.transparent;
+    if (!win) return;
+    win.__sakuraTransparent = this.transparent;
+    try { win.sakura?.setTransparent?.(this.transparent); } catch { /* 场景尚未创建或已卸载：load 后再推一次。 */ }
   }
 
   activate(): void {
@@ -344,11 +391,14 @@ export class SakuraStage {
     frame.tabIndex = -1;
     this.frame = frame;
     this.root.classList.add('is-on');
+    this.pushedWindow = null;
+    this.syncTransparency();
     this.timeout = window.setTimeout(() => this.fail(), 20000);
     void import('./sakuraScene').then(({ default: source }) => {
       if (frame !== this.frame) return;
       frame.onload = () => {
         if (frame === this.frame && !this.scene) this.fail();
+        if (frame === this.frame) this.pushTransparency();
       };
       frame.srcdoc = source;
       this.root.append(frame);
@@ -387,6 +437,11 @@ export class SakuraStage {
     try { scene.pulse?.(level); } catch { /* 场景刚被换掉，下一帧会有新的。 */ }
   }
 
+  /** 歌词页读取当前光影配置，不需要直接依赖本实现模块。 */
+  lightState(): SakuraLight {
+    return sakuraLight();
+  }
+
   private applySettings(scene: Scene): void {
     // 曲线与时长走单独的签名：改曲线只需要重设参数，不该把这一句的入场动画再播一遍。
     const draft=this.preview?.();
@@ -418,6 +473,7 @@ export class SakuraStage {
   }
 
   update(text: string): void {
+    this.syncTransparency();
     const scene = this.scene;
     if (!scene) return;
     if (scene.failed) return this.fail();
@@ -453,10 +509,21 @@ export class SakuraStage {
     try { this.scene?.dispose(); } catch { /* Context already lost. */ }
     this.frame?.remove();
     this.frame = null;
-    this.root.classList.remove('is-on', 'is-ready', 'is-content', 'is-painted', 'is-failed');
+    this.pushedWindow = null;
+    this.pushedTransparent = false;
+    this.root.classList.remove('is-on', 'is-ready', 'is-content', 'is-painted', 'is-failed', 'is-lyric-transparent');
+    if (this.transparencyHost) {
+      this.transparencyHost.classList.remove('is-lyric-transparent');
+      this.transparencyHost = null;
+    }
+    if (this.transparencyView) {
+      if (this.transparencyView.classList.contains('is-sakura')) this.transparencyView.classList.remove('is-lyric-transparent');
+      this.transparencyView = null;
+    }
   }
 
   dispose(): void {
+    this.offTransparency();
     this.deactivate();
     this.root.remove();
   }

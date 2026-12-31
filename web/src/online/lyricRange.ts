@@ -20,6 +20,21 @@ export interface SingingRange {
   lastStartMs: number;
   /** 最后一句人声结束时间（曲内毫秒；LRC 没有逐字时长，按句间隔估算） */
   lastEndMs: number;
+  /** V3 保留开头至多八句的真实字头，供多句唱词衔接比较；仍避免缓存整首歌词。 */
+  opening: Array<{ timeMs: number; head: string }>;
+  ending: string;
+}
+
+function phraseEdges(lines: { timeMs: number; text?: string }[]) {
+  const words = (text = '') => text.toLowerCase().match(/[a-z]+|[\p{L}\p{N}]/gu) ?? [];
+  const opening: SingingRange['opening'] = [];
+  for (const line of lines) {
+    // 同一拍上的和声/翻译只算一行。
+    if (opening.length && line.timeMs - opening.at(-1)!.timeMs < 300) continue;
+    opening.push({ timeMs: line.timeMs, head: words(line.text)[0] ?? '' });
+    if (opening.length === 8) break;
+  }
+  return { opening, ending: words(lines.at(-1)?.text).at(-1) ?? '' };
 }
 
 /** 中文制作人员标签（只在行首 + 分隔符 / 整行标签 时才判定，避免误伤正常歌词）。 */
@@ -169,7 +184,7 @@ function rangeFromCharLyric(raw: string | null | undefined): SingingRange | null
   const firstMs = Math.max(0, Math.round(first.timeMs));
   const lastStartMs = Math.max(0, Math.round(last.timeMs));
   const duration = Number.isFinite(last.durationMs) && last.durationMs > 0 ? last.durationMs : 4_000;
-  return { firstMs, lastStartMs, lastEndMs: Math.round(lastStartMs + duration) };
+  return { firstMs, lastStartMs, lastEndMs: Math.round(lastStartMs + duration), ...phraseEdges(lines) };
 }
 
 /** QQ 逐字（QRC）：正文藏在 LyricContent 载荷里，行时间与末句时长同样是精确值。 */
@@ -184,7 +199,7 @@ function rangeFromQrc(raw: string | null | undefined): SingingRange | null {
   const firstMs = Math.max(0, Math.round(first.timeMs));
   const lastStartMs = Math.max(0, Math.round(last.timeMs));
   const duration = Number.isFinite(last.durationMs) && last.durationMs > 0 ? last.durationMs : 4_000;
-  return { firstMs, lastStartMs, lastEndMs: Math.round(lastStartMs + duration) };
+  return { firstMs, lastStartMs, lastEndMs: Math.round(lastStartMs + duration), ...phraseEdges(lines) };
 }
 
 /** 普通 LRC：第一句人声；最后一句结束时间用最后几声间隔的中位数估算（夹在 1.5–9 秒）。 */
@@ -205,7 +220,7 @@ function rangeFromLrc(raw: string | null | undefined): SingingRange | null {
   gaps.sort((a, b) => a - b);
   const median = gaps.length > 0 ? gaps[Math.floor(gaps.length / 2)]! : 4_000;
   const estimate = Math.min(9_000, Math.max(1_500, median));
-  return { firstMs, lastStartMs, lastEndMs: Math.round(lastStartMs + estimate) };
+  return { firstMs, lastStartMs, lastEndMs: Math.round(lastStartMs + estimate), ...phraseEdges(lines) };
 }
 
 /**

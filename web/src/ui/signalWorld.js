@@ -8,6 +8,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyE.css';
 import {
   createSpotlights,
   crtSample,
@@ -58,7 +60,8 @@ export async function createSignalWorld(main, output, signal) {
     c.height = h;
     return c;
   }
-  const r = new T.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', canvas: output });
+  // alpha 从创建起就开启：透明背景模式只切换清屏 alpha 与可见对象，不重建上下文。
+  const r = new T.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance', canvas: output });
   r.shadowMap.enabled = true;
   r.shadowMap.type = T.PCFSoftShadowMap;
   r.shadowMap.autoUpdate = false;
@@ -72,6 +75,7 @@ export async function createSignalWorld(main, output, signal) {
   r.setSize(W, H, false);
   const scene = new T.Scene(),
     cam = new T.PerspectiveCamera(39, W / H, 0.07, 44);
+  scene.background = null;
   r.toneMapping = T.ACESFilmicToneMapping;
   r.toneMappingExposure = 1.04;
   const composer = new EffectComposer(r);
@@ -434,6 +438,37 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
     }),
   );
   scene.add(motes);
+
+  // 透明背景：跳过影棚圆柱墙面、音箱阵列与地面这层铺满画面的环境背景，
+  // 保留电视/机身模型、桌面灯、光晕、尘埃与屏幕歌词前景。开关变化只改标志，
+  // 由下一帧渲染统一切换清屏方式与对象可见性；暂停时 needsFrame 也会驱动重绘。
+  let transparencyDirty = false;
+  let transparencyView = null;
+  // 直播舞台外层 .lyrics-view 也挂一份透明标记：只在真实歌词舞台（存在 .lyrics-view
+  // 祖先）且舞台激活（is-on）时生效，设置面板预览没有该祖先，只影响预览外框自身。
+  function syncTransparencyView(on) {
+    const view = main.parentElement ? main.parentElement.closest('.lyrics-view') : null;
+    if (view !== transparencyView) {
+      if (transparencyView) transparencyView.classList.remove('is-lyric-transparent');
+      transparencyView = view;
+    }
+    if (view) view.classList.toggle('is-lyric-transparent', on && main.classList.contains('is-on'));
+  }
+  function syncTransparency() {
+    const on = isLyricEffectTransparent('signal');
+    main.classList.toggle('is-lyric-transparent', on);
+    syncTransparencyView(on);
+    bg.visible = !on;
+    stacks.visible = !on;
+    floor.visible = !on;
+    return on;
+  }
+  syncTransparency();
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'signal') return;
+    syncTransparency();
+    transparencyDirty = true;
+  });
 
   const screens = [];
   // 换句时舞台上有 4 块歌词屏 + 主屏，每块还要更新"上一句"纹理。过去 10 张
@@ -2678,6 +2713,7 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
     );
   }
   function needsFrame() {
+    if (transparencyDirty) return true;
     // Start the idle restore from the moment input stops, even while the view
     // is still easing (low frame rates can stretch the settling animation).
     if (!drag && viewAwayFromHome() && performance.now() - lastInput >= AUTO_RESTORE_MS) resetView();
@@ -2982,7 +3018,17 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
     side.intensity = 4 + bassLevel * 1.5;
     rim.intensity = 3 + bassLevel * 1.2;
 
-    composer.render();
+    if (syncTransparency()) {
+      // 透明模式绕过强制 alpha=1 的 Optical/Bloom/Output 后处理链，
+      // 直接以透明清屏渲染前景；Bloom 的亮部泛光与光学辉光随之省略。
+      r.setClearColor(0x000000, 0);
+      r.setRenderTarget(null);
+      r.render(scene, cam);
+    } else {
+      r.setClearColor(0x000000, 1);
+      composer.render();
+    }
+    transparencyDirty = false;
     return angle;
   }
 
@@ -3008,6 +3054,12 @@ gl_FragColor=vec4(mix(wall,ceiling,smoothstep(8.,14.9,h)),1.);
   window.addEventListener('zilux2:gpu-starved', onGpuStarved);
   function dispose() {
     window.removeEventListener('zilux2:gpu-starved', onGpuStarved);
+    offTransparency();
+    main.classList.remove('is-lyric-transparent');
+    if (transparencyView) {
+      if (transparencyView.classList.contains('is-signal')) transparencyView.classList.remove('is-lyric-transparent');
+      transparencyView = null;
+    }
     controls.abort();
     const resources = new Set([...imgs, soft]);
     scene.traverse((o) => {

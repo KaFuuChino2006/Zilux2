@@ -1,5 +1,6 @@
+import { songCredit } from '../songCredits';
 import { DEFAULT_LYRIC_THEME, type StageTheme, type LumiereSongInput } from '../lyricStage';
-import { modeFont } from '../lyricFont';
+import { lyricFontStack, lyricFontStackOf } from '../lyricFont';
 import { setFxOwner, type FxOwner, type overlapStyleOf } from '../overlapSettings';
 import * as flashSettings from '../wenflashSettings';
 import { hashStageSeed, inkNumber, mixColors, sample } from './inkMath';
@@ -74,7 +75,11 @@ function compose(pixi:typeof import('pixi.js'), app:Application, host:HTMLElemen
     press.filterArea=new pixi.Rectangle(0,0,width,height);
     const layout=flash?(style.wenflashLayout??flashSettings.wenflashLayout()):fx.splitLyrics?'split':'whole';
     const score=scoreSong(song,cover.length>=2?[colors[1],colors[0],colors[2]??colors[0]]:[theme.accentColor,theme.primaryColor,theme.secondaryColor].map(toInk),flash,layout,flashSettings.wenflashPhraseSize(),flashSettings.currentWenflashSettings().order);
-    const fontFamily=theme.fontFamily?.trim()||modeFont(flash?'wenflash':'overlap').main||'Microsoft YaHei';
+    const fontFallback='"Microsoft YaHei", "PingFang SC", sans-serif';
+    const themeFace=theme.fontFamily?.trim();
+    const fontFamily=themeFace
+        ? lyricFontStackOf(themeFace,fontFallback)
+        : lyricFontStack(fontFallback,song.lines.map(line=>line.text).join(' '),flash?'wenflash':'overlap');
     const ctx={canvas,face:fontFamily,weight:fx.fontWeight};
     const ranges=flashSettings.wenflashLineShuffleRanges();
     let anchor:StageLineAnchor|null=null;
@@ -120,22 +125,34 @@ function compose(pixi:typeof import('pixi.js'), app:Application, host:HTMLElemen
         }
         return view;
     }
-    const card=!flash && fx.titleCard && song.title.trim()?new pixi.Container():null;
+    const credit=songCredit(song);
+    const card=!flash && fx.titleCard && credit.title?new pixi.Container():null;
+    const zero=(song.lyricOffsetMs||0)/1000;
+    const first=score[0]?.startTime??Infinity;
+    const last=score.reduce((t,p)=>Math.max(t,p.lyricEndTime),0);
     if(card){
         const size=Math.max(26,.11*Math.min(width,height));
-        const title=new pixi.Text({text:song.title,style:{fontFamily,fontSize:size,fill:'#fafafa',fontWeight:'700',
-            align:'center',wordWrap:true,wordWrapWidth:width*.78}});
+        const ink=palette.ink;
+        const type=(text:string,fontSize:number)=>new pixi.Text({text,style:{fontFamily,fontSize,
+            fill:ink,fontWeight:'700',align:'center',wordWrap:true,breakWords:true,wordWrapWidth:width*.75}});
+        const title=type(credit.title,size);
+        const detail=type(credit.byline,size*.36);
         title.anchor.set(.5);
-        const lines=new pixi.Graphics().rect(-width/2,-height/2,width,height).fill('#09090b');
-        const half=title.width/2+.42*size, tall=title.height/2+.3*size;
+        detail.anchor.set(.5);
+        const space=credit.byline?detail.height+size*.23:0;
+        title.y=-space/2;
+        detail.y=(title.height+size*.23)/2;
+        const lines=new pixi.Graphics();
+        const half=Math.max(title.width,detail.width)/2+.42*size, tall=(title.height+space)/2+.3*size;
+        card.scale.set(Math.min(1,height*.32/tall,width*.46/half));
         for(const sign of [-1,1]) {
             lines.moveTo(sign*(half-.28*size),-tall).lineTo(sign*half,-tall)
                 .lineTo(sign*half,tall).lineTo(sign*(half-.28*size),tall)
-                .stroke({color:'#fafafa',width:1.6,alpha:.6});
+                .stroke({color:ink,width:1.6,alpha:.6});
             lines.moveTo(-sign*half*.82,sign*tall).quadraticCurveTo(sign*half*.25,sign*(tall+size*.6),
-                sign*half,sign*(tall-size*.14)).stroke({color:'#fafafa',width:1.6,alpha:.46});
+                sign*half,sign*(tall-size*.14)).stroke({color:palette.accent,width:1.6,alpha:.75});
         }
-        card.addChild(lines,title);
+        card.addChild(lines,title,detail);
         card.position.set(width/2,height/2);
         root.addChildAt(card,root.getChildIndex(press)+1);
     }
@@ -167,9 +184,13 @@ function compose(pixi:typeof import('pixi.js'), app:Application, host:HTMLElemen
             }
             rig.draw(current,next,time,width,height,palette,score[at]?.page??0,follow,matteAngle(time));
             if(card){
-                const since=time-(score.at(-1)?.lyricEndTime??-2);
-                card.alpha=Math.max(0,Math.min(1,(since-.8)*1.5));
-                card.visible=card.alpha>0;
+                const opening=first-zero>=1.15 && time<first;
+                const rise=opening?(time-zero)/.46:(time-last-.32)/.68;
+                const alpha=Math.max(0,Math.min(1,rise,opening?(first-time-.14)/.48:1));
+                card.alpha=alpha*alpha*(3-2*alpha);
+                card.visible=alpha>0;
+                card.y=height*(.5+.035*(1-card.alpha));
+                rig.sceneContainer.alpha=1-card.alpha;
             }
             app.render();
         },
@@ -247,7 +268,7 @@ export function createLetterScene(onPainted:(()=>void)|undefined, onError:(error
     return {root,ready,refresh:invalidate,
         setSong(input:LumiereSongInput|null){if(input!==song){song=input;invalidate();}},
         setStyle(next:Style){style=next;invalidate();},
-        setTheme(next:StageTheme){if(next.fontFamily!==theme.fontFamily||next.accentColor!==theme.accentColor||next.primaryColor!==theme.primaryColor||next.secondaryColor!==theme.secondaryColor)invalidate();theme=next;},
+        setTheme(next:StageTheme){if(next.fontFamily!==theme.fontFamily||(next.fontFamilyStack??[]).join('|')!==(theme.fontFamilyStack??[]).join('|')||next.fontWeight!==theme.fontWeight||next.accentColor!==theme.accentColor||next.primaryColor!==theme.primaryColor||next.secondaryColor!==theme.secondaryColor)invalidate();theme=next;},
         setPalette(next:string[]){if(colors.join()!==next.join()){colors=[...next];invalidate();}},
         setManualCamera(x:number,y:number,z:number){manual[0]=x;manual[1]=y;manual[2]=z;scene?.rig.setManualCamera(x,y,z);},
         resize(){void ready();},

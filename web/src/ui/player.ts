@@ -25,7 +25,7 @@ import { fetchSongInfo } from '../online/discover';
 import { analyzeTrack, cachedAnalysis, type AnalysisResult } from '../online/analysis';
 import type { OnlineTrack } from '../online/types';
 import { getSettings } from '../core/settings';
-import { attachAudioTap, audioTapGraphActive, audioTapState, audioSpectrum, deckGraphConnected, ensureEqualizerGraph, fallbackToLocalAudioOutput, kickAudioContext, nativeOutputHealth, outputLevel, readDeckTrimState, resumeAudioContext, setAudioTapVolume, setDeckGraphGain, setDeckTrimGain, setEqualizer, setLoudnessGainDb, setNightCompressor, setVocalFade } from '../core/audioTap';
+import { attachAudioTap, audioTapGraphActive, audioTapState, audioSpectrum, deckGraphConnected, ensureEqualizerGraph, fallbackToLocalAudioOutput, flushNativeOutput, kickAudioContext, nativeOutputHealth, nativeOutputLatencyMs, outputLevel, readDeckTrimState, resumeAudioContext, setAudioTapVolume, setDeckGraphGain, setDeckTrimGain, setEqualizer, setLoudnessGainDb, setNightCompressor, setVocalFade } from '../core/audioTap';
 import { compensationDbFor, loudnessEnabled, nightModeEnabled } from './loudness';
 import {
   cancelCrossfade,
@@ -846,6 +846,42 @@ function durationMs(): number {
   return fallback;
 }
 
+/* ------------------------------------------------------------------ */
+/* 原生输出延迟补偿：展示/歌词时钟对齐到「真正出声」的位置               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 原生音频输出把整条混音推给宿主 WASAPI，宿主先攒 128ms（欠载后最多 360ms）+ 端点缓冲才出声；
+ * 而 audio.currentTime 是 WebAudio 的渲染位置，比耳朵听到的早一整个管道深度。
+ * 页面拿到宿主实测的缓冲延迟（nativeOutputLatencyMs）后只把「展示/歌词」时钟往回调；
+ * 引擎调度（淡入淡出、小节循环、看门狗、seek、持久化）仍使用原始媒体时间 positionMs()。
+ */
+function outputLagMs(): number {
+  try {
+    const value = nativeOutputLatencyMs();
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 起播 / 恢复 / 跳转那一刻的位置：宿主重新预充缓冲的这段时间里可听内容还停在起点，
+ * 展示位置停在这个下限不动，等原始位置追过延迟再跟着走（起播瞬间歌词不会先倒退一段）。
+ */
+let displayFloorMs = 0;
+
+/** 把原始媒体位置换算成「展示/歌词用」位置：原生输出时扣掉尚未出声的缓冲延迟。 */
+function audiblePositionMs(raw: number): number {
+  if (!state.playing) return raw;
+  const lag = outputLagMs();
+  if (lag <= 0) return raw;
+  // 缓冲里装的是「实时秒数」的音频；倍速播放时同样长度对应 rate 倍的媒体时间。
+  const deck = preview && preview.uiSwitched ? preview.deck : audio;
+  const rate = deck && Number.isFinite(deck.playbackRate) && deck.playbackRate > 0 ? deck.playbackRate : 1;
+  return Math.max(Math.max(0, displayFloorMs), Math.max(0, raw - lag * rate));
+}
+
 /**
  * 后台自愈：切歌后元素有时不真的起播（currentTime 一直 0、paused 仍为 true），
  * 表现为「卡在 0 秒」；Web Audio 的上下文也可能被系统挂起，表现为「在放但没声音」。
@@ -1215,9 +1251,17 @@ function tick(): void {
     // 自动过渡在淡化完成前仍展示 A 的进度/时长。
     const deckPos = positionMs();
     const deckDur = durationMs();
-    const nextPos = preview && preview.uiSwitched ? previewPositionMs() : deckPos;
-    const nextDur = preview && preview.uiSwitched ? preview.durationMs : deckDur;
     enforceBarLoop(deckPos);
+    // 小节循环回绕会把 currentTime 拉回循环起点：展示位置要读回绕后的真实位置。
+    const displayDeckPos = loopRange ? positionMs() : deckPos;
+    const switchedPreview = preview && preview.uiSwitched ? preview : null;
+    const nextRawPos = switchedPreview ? previewPositionMs() : displayDeckPos;
+    const nextRawDur = switchedPreview ? switchedPreview.durationMs : deckDur;
+    // 还没拿到元数据（启动恢复后未起播、恢复性重载进行中）：audio.currentTime 读出来是 0，
+    // 不能用它冲掉 state 里已经设好的目标位置/时长 —— 否则恢复/重载瞬间歌词和进度会闪回曲首。
+    const keepPosition = !switchedPreview && audio.readyState === 0;
+    const nextPos = keepPosition ? state.positionMs : audiblePositionMs(nextRawPos);
+    const nextDur = keepPosition ? state.durationMs : nextRawDur;
     if (
       Math.abs(nextPos - state.positionMs) > 40 ||
       Math.abs(nextDur - state.durationMs) > 200 ||
@@ -1297,7 +1341,7 @@ function maybeReport(force = false): void {
       // 宿主（SMTC 缩略图 / 后台切歌胶囊）才取得到图；没有封面就不传，让胶囊退回首字。
       coverUrl: current.cover ? onlineArtwork(current, 300) : undefined,
       durationMs: livePreview ? livePreview.durationMs : state.durationMs,
-      positionMs: livePreview ? previewPositionMs() : state.positionMs,
+      positionMs: livePreview ? displayPositionMs() : state.positionMs,
       playing: livePreview ? true : state.playing,
       // 无缝过渡进行中：宿主那边会把它显示成「过渡中」，而不是「正在播放」。
       transitionProgress: crossfadeProgress(),
@@ -1629,6 +1673,8 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
   // 悬停试听交接：从曲内指定位置开始（普通切歌是 0）。
   const startOffsetSec = Math.max(0, startMs) / 1000;
   const startPositionMs = startOffsetSec > 0 ? Math.round(startOffsetSec * 1000) : 0;
+  // 新曲的起播下限：原生输出缓冲重新预充期间，展示位置停在这首的起点等音频到位。
+  displayFloorMs = startPositionMs;
   // 任何显式切歌都放弃上一首的无缝衔接计划（B 的预加载一并清掉）。
   cancelSeamless('load');
   // V3 六轨 deck 挂在元素上：换源前先拆掉，否则旧 span 的持续 bed 会留在图里。
@@ -1662,6 +1708,8 @@ function load(index: number, autoplay = true, startMs = 0, skipFadeIn = false): 
     return;
   }
   audio.src = url;
+  // 换曲丢弃宿主原生缓冲里上一首还没播完的尾音（没有原生输出时是空操作）。
+  flushNativeOutput();
   attachAudioTap(audio);
   silentStreak = 0;
   silenceHealCount = 0;
@@ -1823,6 +1871,7 @@ export function adoptPlayingElement(
   cueSeconds = 0;
   fadeScale = 1;
   applyDeckRate(audio);
+  displayFloorMs = 0;
   const positionMs = Math.max(0, element.currentTime * 1000);
   const durationMs =
     Number.isFinite(element.duration) && element.duration > 0 ? element.duration * 1000 : (track.durationMs ?? 0);
@@ -1832,7 +1881,7 @@ export function adoptPlayingElement(
     index,
     playing: !element.paused,
     loading: false,
-    positionMs,
+    positionMs: audiblePositionMs(positionMs),
     loadedMs: bufferedAheadMs(element),
     durationMs,
   });
@@ -2132,6 +2181,10 @@ export function toggle(): void {
 /** 开始播放：渐变开启时先把音量压到 0，再按设置曲线淡入；人声保留则同步从暂停状态恢复。 */
 function startPlayback(): Promise<void> {
   cancelFade();
+  // 恢复播放：宿主原生缓冲里可能还压着暂停前后的旧块/静音块，先清掉并重置水位，
+  // 让输出从暂停位置重新预充（否则恢复后延迟仍是上一轮欠载抬高后的水位）。
+  // 仍在发声时（只是撤销暂停淡出）不清，避免把正在播的缓冲掐断。
+  if (audio.paused) flushNativeOutput();
   // 恢复播放时重建无缝衔接计划（分析结果命中缓存，代价很小）。
   cancelSeamless('resume');
   pauseFadePending = false;
@@ -2156,6 +2209,8 @@ function startPlayback(): Promise<void> {
       if (token !== fadeToken) return;
       // 起播成功：清空连续失败计数，否则一次坏歌单会让自动跳过在整段会话里失效。
       skipGuard = 0;
+      // 从暂停位置续播：原生输出要重新预充一个缓冲深度才出声，展示位置停在续播点等它。
+      displayFloorMs = Math.max(0, positionMs(), state.positionMs);
       setState({ playing: true });
       scheduleTick();
       prepareSeamlessNext();
@@ -2438,11 +2493,17 @@ export function seek(ms: number): void {
   cancelSeamless('seek', true);
   const duration = durationMs();
   const target = Math.max(0, Math.min(ms, duration > 0 ? duration : ms));
+  // 启动恢复后还没按过播放：源还没挂上，seek 要更新「首次起播位置」，
+  // 否则 ensureSource 仍按旧的 pendingResumeMs 起播，把用户拖到的位置覆盖掉。
+  if (!audio.src) pendingResumeMs = target;
+  displayFloorMs = target;
   try {
     audio.currentTime = startAt + target / 1000;
   } catch {
     /* 媒体尚未就绪 */
   }
+  // 原生输出：清掉宿主缓冲里 seek 之前的旧位置音频，输出从新位置重新预充。
+  flushNativeOutput();
   setState({ positionMs: target });
   prepareSeamlessNext();
 }
@@ -2464,6 +2525,8 @@ export function stop(): void {
   vocalHold = 0;
   setVocalFade(0);
   fadeScale = 1;
+  displayFloorMs = 0;
+  flushNativeOutput();
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
@@ -2668,6 +2731,8 @@ function enforceBarLoop(position: number): void {
   } catch {
     return;
   }
+  displayFloorMs = loopRange.startMs;
+  flushNativeOutput();
   setState({ positionMs: loopRange.startMs });
 }
 
@@ -2772,9 +2837,10 @@ export function previewPositionMs(): number {
 /**
  * 页面展示用进度：手动切歌已提前切页时读 B，自动过渡延后切页时仍读正在发声的 A。
  * 供封面歌词等直接读进度的展示层使用，避免用 B 的进度驱动 A 的歌词。
+ * 原生输出时扣掉宿主缓冲延迟，让展示进度与「真正听到」的位置一致。
  */
 export function displayPositionMs(): number {
-  return preview && preview.uiSwitched ? previewPositionMs() : positionMs();
+  return audiblePositionMs(preview && preview.uiSwitched ? previewPositionMs() : positionMs());
 }
 
 /**
@@ -2832,10 +2898,12 @@ function beginSeamlessPreview(
   };
   // 自动过渡：暂不改 state.track/index/进度，主页面、歌词、背景和配色全部留在当前曲。
   if (deferUiSwitch) return;
+  // 界面已切到 B：B 的新音频同样要走宿主缓冲才出声，展示位置从 B 的起播点等延迟过去再前进。
+  displayFloorMs = Math.max(0, previewPositionMs());
   setState({
     track,
     index,
-    positionMs: previewPositionMs(),
+    positionMs: audiblePositionMs(previewPositionMs()),
     durationMs: preview.durationMs,
     playing: true,
     loading: false,
@@ -2857,10 +2925,11 @@ function restorePreview(reason: string): void {
     console.debug(`[player] seamless preview 取消（${reason}）`);
     return;
   }
+  displayFloorMs = 0;
   setState({
     track: back.fromTrack,
     index: back.fromIndex,
-    positionMs: positionMs(),
+    positionMs: audiblePositionMs(positionMs()),
     durationMs: durationMs(),
     playing: !audio.paused,
   });
@@ -3044,6 +3113,8 @@ function prepareSeamlessNext(): void {
         nextAnalysis: nextResult,
         nextVocalStartMs,
         currentLastVocalEndMs,
+        lyricEnding: currentRange?.ending,
+        lyricOpening: nextRange?.opening,
         nextUrl,
         baseVolume: () => state.volume,
         baseRate: () => userRate,
@@ -3127,10 +3198,12 @@ function commitSeamless(
   fadeScale = 1;
   vocalHold = 0;
   setVocalFade(0);
+  // 新曲换坐标：起播下限与上一首无关（B 已经在淡入中，展示位置直接按新 deck 的原始位置减延迟）。
+  displayFloorMs = 0;
   setState({
     track,
     index,
-    positionMs: positionMs(),
+    positionMs: audiblePositionMs(positionMs()),
     loadedMs: bufferedAheadMs(audio),
     durationMs: durationMs(),
     playing: true,

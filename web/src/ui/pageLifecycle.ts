@@ -17,16 +17,17 @@
  *   用户肉眼看不到窗口时，rAF 停掉不会有任何观感变化，恢复时引擎自己从播放位置对齐。
  * - 重复 set 同一份列表是 no-op（`switchStageLayer` 每次重绘都会调一次，不能每次都回调）。
  */
-export type PageName = 'home' | 'wall' | 'daily' | 'wallpaper' | 'lyrics';
+export type PageName = 'home' | 'wall' | 'daily' | 'wallpaper' | 'lyrics' | (string & {});
 
 export interface PageHooks {
   onShow(): void;
   onHide(): void;
 }
 
+/** 内置页面名（固定顺序，用于稳定回调顺序）；插件整页舞台层用 slot:<pluginId>:<id> 这类任意名字。 */
 const PAGE_NAMES: readonly PageName[] = ['home', 'wall', 'daily', 'wallpaper', 'lyrics'];
 
-const hooks = new Map<PageName, PageHooks>();
+const hooks = new Map<string, PageHooks>();
 /** 当前在台上的页面。交叉淡入期间会有两层同时在里面。 */
 const active = new Set<PageName>();
 
@@ -39,7 +40,7 @@ export function windowIsActive(): boolean {
 
 
 function isPageName(value: string): value is PageName {
-  return (PAGE_NAMES as readonly string[]).includes(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= 120;
 }
 
 /** 某个页面此刻是否真的「看得见」：既在台上，窗口本身也可见。 */
@@ -80,7 +81,7 @@ export function setVisiblePages(list: readonly string[]): void {
     for (const name of active) if (!before.has(name)) { changed = true; break; }
   }
   if (!changed) return;
-  for (const name of PAGE_NAMES) {
+  for (const name of new Set<PageName>([...PAGE_NAMES, ...before, ...active])) {
     const was = windowActive && before.has(name);
     const now = pageVisible(name);
     if (was === now) continue;
@@ -96,7 +97,7 @@ function syncWindowActive(): void {
   const next = document.visibilityState !== 'hidden';
   if (next === windowActive) return;
   windowActive = next;
-  for (const name of PAGE_NAMES) {
+  for (const name of new Set<PageName>([...PAGE_NAMES, ...active])) {
     const pageHooks = hooks.get(name);
     if (!pageHooks) continue;
     if (pageVisible(name)) pageHooks.onShow();

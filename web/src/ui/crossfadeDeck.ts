@@ -125,6 +125,8 @@ import type { OnlineTrack } from '../online/types';
 import { compensationDbFor } from './loudness';
 import { selectRecipe, signalsFromAnalysis, type V3SelectionResult } from '../audio/v3/select';
 import { v3Tempo } from '../audio/v3/tempo';
+import { decideTempoBridge } from '../audio/v3/tempoBridge';
+import { V3_POLICY_CONFIG } from '../audio/v3/policyConfig';
 import { activityDensity, appleStyleFor, chooseWindowBars, classifyAdaptive, mergeAppleWindowBars, shouldFallbackWideBpm } from '../audio/v3/adaptive';
 import { resolveV3LongEnd } from '../audio/v3/tail';
 import { prepareV3, startV3, finishV3, restoreV3 } from '../audio/v3/engine';
@@ -1249,6 +1251,8 @@ export interface CrossfadePrepareOptions extends DeckPlanCommon {
   nextVocalStartMs?: number | null;
   /** 当前曲「最后一句歌词唱完」的位置（曲内毫秒，player 用 vocalStart.ts 取）；null/0 = 无歌词/未启用歌词衔接 */
   currentLastVocalEndMs?: number | null;
+  lyricEnding?: string;
+  lyricOpening?: import('../online/lyricRange').SingingRange['opening'];
 }
 
 /** 手动切歌 / 单曲循环重启：短过渡，B 从该段开头起播，不等节拍分析、不做 BPM 对齐。 */
@@ -1381,7 +1385,10 @@ interface FadeSchedule {
   extensionPlan?: ExtensionPlan | null;
 }
 
-/** 稳定 32 位种子：同一对曲目同一入口每次都选同一条手法。 */
+// 只有已实际起播的手法才计入历史，预取、取消或重复规划不影响下一次选型。
+const recentV3Recipes: string[] = [];
+
+/** 稳定 32 位种子：相同上下文中的重复规划保持一致。 */
 function v3Seed(text: string): number {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -5224,11 +5231,39 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
   const baseRate = baseDeckRate(options);
   const localA = tempoAtMs(options.current.track, analysisA, plan.fadeStartFileMs) || analysisA.bpm;
   const localB = tempoAtMs(options.next.track, analysisB, plan.bStartFileMs) || analysisB.bpm;
-  const sync = v3Tempo(
+  const legacySync = v3Tempo(
     { bpm: localA, bpmConfidence: analysisA.bpmConfidence },
     { bpm: localB, bpmConfidence: analysisB.bpmConfidence },
     effectiveCrossfadeSettings(options.current.track).tempoRange, baseRate,
   );
+  // 1.5%–4% 的实验拉伸必须先通过真实听音校准，默认关闭。策略模块本身已覆盖显式开启的路径。
+  const enableExperimentalV3Stretch = V3_POLICY_CONFIG.experimentalTempoStretch;
+  const downConfidence = (a: typeof analysisA) => Number.isFinite(a.meterConfidence)
+    ? Math.max(0, Math.min(1, Math.min(a.bpmConfidence, a.meterConfidence))) : 0;
+  const bridge = decideTempoBridge({
+    a: {
+      bpm: localA, beatConfidence: analysisA.bpmConfidence, downbeatConfidence: downConfidence(analysisA),
+      vocal: analysisA.activity?.vocal ? activityDensity(analysisA.activity.vocal) : undefined,
+      percussive: analysisA.activity?.drum ? activityDensity(analysisA.activity.drum) : undefined,
+      tempoStability: analysisA.tempoStability,
+    },
+    b: {
+      bpm: localB, beatConfidence: analysisB.bpmConfidence, downbeatConfidence: downConfidence(analysisB),
+      vocal: analysisB.activity?.vocal ? activityDensity(analysisB.activity.vocal) : undefined,
+      percussive: analysisB.activity?.drum ? activityDensity(analysisB.activity.drum) : undefined,
+      tempoStability: analysisB.tempoStability,
+    },
+    enableExperimentalStretch: enableExperimentalV3Stretch,
+    range: effectiveCrossfadeSettings(options.current.track).tempoRange,
+    baseRate,
+  });
+  // 只有两侧旧缓存都缺小节置信度时沿用原来的严格小幅锁定。已有低置信度观测时尊重“不对拍”。
+  const missingMeterDiagnostics = !Number.isFinite(analysisA.meterConfidence) && !Number.isFinite(analysisB.meterConfidence);
+  const sync = bridge.relation === 'unknown' && missingMeterDiagnostics
+    ? legacySync
+    : { rate: bridge.targetRate, locked: bridge.allowFullBeatLock };
+  logEvent('v3-tempo-policy',
+    `${bridge.relation} · ×${sync.rate.toFixed(3)} · ${bridge.allowFullBeatLock ? '可对拍' : '不强制对拍'} · ${bridge.reasonCodes.join('/') || 'ok'}`);
   const v3Rate = plan.handoff && lyricAnchorMs < MIN_FADE_MS * Math.max(1, sync.rate) ? 1 : sync.rate;
   if (plan.handoff && lyricAnchorMs > 0) {
     const nextStartMs = Math.max(0, options.next.startAt * 1000);
@@ -5321,21 +5356,41 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
   debug.tempoMatched = Math.abs(v3Rate - 1) > 0.001;
   const aStartSec = Math.max(0, plan.fadeStartFileMs / 1000);
   const bStartSec = Math.max(0, plan.bStartFileMs / 1000);
+  const beatSec = 60 / (localA > 0 ? localA : aBpm);
+  const bBeatSec = localB >= 40 && analysisB.bpmConfidence >= 0.7 ? 60 / (localB * v3Rate) : undefined;
+  const bOriginSec = bBeatSec && Number.isFinite(analysisB.firstBeatMs)
+    ? (options.next.startAt + (analysisB.firstBeatMs ?? 0) / 1000 - bStartSec) / v3Rate : undefined;
+  // 速度一样也可能错开半拍（尤其是歌词定位以后）。失相时不让两套鼓长期叠奏。
+  const grid = Math.min(beatSec, bBeatSec ?? beatSec);
+  const phase = bOriginSec !== undefined && Number.isFinite(analysisA.firstBeatMs)
+    ? (bOriginSec - (options.current.startAt + (analysisA.firstBeatMs ?? 0) / 1000 - aStartSec)) / grid : Infinity;
+  const looseBeat = !sync.locked || v3Rate !== sync.rate || !Number.isFinite(phase)
+    || Math.abs(phase - Math.round(phase)) * grid > 0.035;
+  const aOffset = aStartSec - options.current.startAt;
+  const bOffset = bStartSec - options.next.startAt;
+  const seconds = Math.min(plan.fadeMs / 1000, barSec * 2);
+  const downbeat = analysisB.downbeats?.find(ms => Number.isFinite(ms) && ms >= bOffset * 1000 - 1);
+  const bDownbeatSec = downbeat === undefined ? undefined : (downbeat / 1000 - bOffset) / v3Rate;
   let selection: V3SelectionResult;
   try {
     selection = selectRecipe(V3_DAILY_RECIPES, {
       a: signalsFromAnalysis(analysisA, {
+        window: { start: aOffset, seconds },
         durationSec: Math.max(1, durationMsA / 1000),
         genreHint: `${options.current.track.title} ${options.current.track.artist ?? ''}`.trim(),
         style: resolveStyleProfile({ analysis: analysisA }),
       }),
       b: signalsFromAnalysis(analysisB, {
+        window: { start: bOffset, seconds: seconds * v3Rate },
         durationSec: Math.max(1, durationMsB / 1000),
         genreHint: `${options.next.track.title} ${options.next.track.artist ?? ''}`.trim(),
         style: resolveStyleProfile({ analysis: analysisB }),
       }),
-      aStartSec,
-      bStartSec,
+      aStartSec: aOffset,
+      bStartSec: bOffset,
+      looseBeat,
+      handoff: plan.handoff,
+      recentIds: recentV3Recipes,
       maxDurationSec: Math.max(MIN_FADE_MS, plan.fadeMs) / 1000,
       forcedDurationSec: plan.handoff ? Math.max(MIN_FADE_MS / 1000, plan.fadeMs / 1000) : undefined,
       // 长窗口里，短切型（max 4 小节）不配占满整段：否则后半段只剩基线，手法名不副实。
@@ -5351,7 +5406,21 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
   // 用户开着歌词衔接时，B 人声 lane 的手动覆盖不再参与编译；否则 saved preset 会在
   // 50% 把 B 人声拉起来，过渡还没结束就先唱，首句永远对不上终点。
   recipePlan.vocalHandoffLocked = readCrossfadeSettings().handoff;
+  const opening = options.lyricOpening;
+  if (recipePlan.vocalHandoffLocked && plan.handoff && opening && opening.length > 1 &&
+      Math.abs(opening[0].timeMs - lyricAnchorMs) <= 180 && Math.abs((lyricBStartSec ?? 0) - recipePlan.durationSec) < 0.01) {
+    const maxShift = Math.min(8, (recipePlan.durationSec - 0.35) * v3Rate);
+    recipePlan.phraseCues = {
+      ending: options.lyricEnding ?? '',
+      opening: opening.map(line => ({ offset: (line.timeMs - opening[0].timeMs) / 1000, head: line.head }))
+        .filter(line => line.offset >= 0 && line.offset <= maxShift),
+    };
+  }
   recipePlan.tempoRate = v3Rate;
+  recipePlan.tempoPolicy = {
+    relation: bridge.relation, rate: v3Rate, locked: Boolean(sync.locked) && v3Rate === sync.rate,
+    reasonCodes: [...bridge.reasonCodes], policyVersion: bridge.policyVersion,
+  };
   recipePlan.matchCapDb = bIntroVocal ? (bIntroVocalLevel < 0.40 ? 9 : 6) : 15;
   if (bIntroVocal && recipePlan.matchCapDb <= 9) {
     // 人声前奏已经由 match 抬了整条总线；六分轨的优势是再给非人声 +4dB，
@@ -5369,17 +5438,8 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
   // 自动过渡不把整首 B 移到 A 的调。调性差用于控制器乐重叠，微调速度在预取时保调处理。
   recipePlan.pitchShift = 0;
   const distance = Math.abs(selection.context.keyShift);
-  const beatSec = 60 / (localA > 0 ? localA : aBpm);
-  const bBeatSec = localB >= 40 && analysisB.bpmConfidence >= 0.7 ? 60 / (localB * v3Rate) : undefined;
-  const bOriginSec = bBeatSec && Number.isFinite(analysisB.firstBeatMs)
-    ? (options.next.startAt + (analysisB.firstBeatMs ?? 0) / 1000 - bStartSec) / v3Rate : undefined;
-  // 速度一样也可能错开半拍（尤其是歌词定位以后）。失相时不让两套鼓长期叠奏。
-  const grid = Math.min(beatSec, bBeatSec ?? beatSec);
-  const phase = bOriginSec !== undefined && Number.isFinite(analysisA.firstBeatMs)
-    ? (bOriginSec - (options.current.startAt + (analysisA.firstBeatMs ?? 0) / 1000 - aStartSec)) / grid : Infinity;
   recipePlan.exchange = {
-    looseBeat: !sync.locked || v3Rate !== sync.rate || !Number.isFinite(phase)
-      || Math.abs(phase - Math.round(phase)) * grid > 0.035,
+    looseBeat, bDownbeatSec,
     clash: selection.context.a.key < 0 || selection.context.b.key < 0 || (distance !== 0 && distance !== 5),
     beatSec, bBeatSec, bOriginSec, earlyLyric: lyricBStartSec !== null && lyricBStartSec * 1000 < MIN_FADE_MS,
   };
@@ -5519,9 +5579,23 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
           finishedAt: performance.now(),
           active: false,
         };
-        noteFailure('V3 过渡引擎未就绪');
+        noteFailure('AutoMix 引擎未就绪');
       }
       return;
+    }
+    labPreviewCache.delete(runtime.plan);
+    if (recipePlan.vocalMatch && runtime.plan === recipePlan) {
+      if (plan.phase !== 'prepared') {
+        // standby 已按原位置起播，禁止把另一个入口的分轨计划套上去。
+        engine.dispose();
+        noteFailure('接唱点确认晚于起播');
+        return;
+      }
+      const match = recipePlan.vocalMatch;
+      plan.bStartFileMs = Math.round((bStartSec + match.offsetSec) * 1000);
+      debug.bStartFileMs = plan.bStartFileMs;
+      seekDeck(options.standby, plan.bStartFileMs / 1000);
+      logEvent('v3-phrase', `第${match.line}句落点，前句保留 · 音色与字头得分 ${match.score.toFixed(2)}`);
     }
     runtime.engine = engine;
     runtime.ready = true;
@@ -5560,7 +5634,7 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
     // 这里给一次可见提示，说明「正在下载 / 本次先用等功率」。
     if ((status.state === 'downloading' || status.state === 'verifying') && !stemModelNotified) {
       stemModelNotified = true;
-      toast('六轨模型首次下载中（约 258 MB），本次过渡先用等功率；下载完成后自动生效');
+      toast('AutoMix 模型首次下载中（约 258 MB），本次过渡先用等功率；下载完成后自动生效');
     }
     runtime.prepare = {
       ...runtime.prepare,
@@ -5572,19 +5646,19 @@ function prepareV3ForPlan(plan: ActivePlan, options: CrossfadePrepareOptions): v
       },
     };
     if (status.state === 'downloading' || status.state === 'verifying') {
-      logEvent('v3-model', `六轨模型${status.state === 'verifying' ? '校验' : '下载'} ${pct}%`);
+      logEvent('v3-model', `AutoMix 模型${status.state === 'verifying' ? '校验' : '下载'} ${pct}%`);
     }
   }).then((ready) => {
     if (ready && stemModelNotified) {
       stemModelNotified = false;
-      toast('六轨模型已就绪，下次过渡使用六轨');
+      toast('AutoMix 模型已就绪，下次过渡自动生效');
     }
     if (controller.signal.aborted || plan.v3 !== runtime) return;
     if (!ready) {
       runtime.prepare = { ...runtime.prepare, stage: 'error', ratio: 0, finishedAt: performance.now(), active: false };
-      noteFailure('六轨模型不可用');
-      toast('六轨模型不可用，已回退等功率过渡', 'error');
-      logEvent('v3-model-failed', '六轨模型不可用，取消本次 V3 准备');
+      noteFailure('AutoMix 模型不可用');
+      toast('AutoMix 模型不可用，已回退等功率过渡', 'error');
+      logEvent('v3-model-failed', 'AutoMix 模型不可用，取消本次准备');
       return;
     }
     startPrepare();
@@ -5990,18 +6064,6 @@ function startManualFade(plan: ActivePlan): void {
     cancelCrossfade('graph-active');
     return;
   }
-  // V3 是显式选择：六轨没准备好就等，绝不在这里退回标准路径。
-  // crossfadeTick 每 25 ms 会再次调用 startFade，准备好后自然开始。
-  if (plan.kind === 'auto' && readMixTransitionMode() === 'v3') {
-    if (!plan.v3) {
-      debug.autoNote = 'V3 正在准备六轨…';
-      return;
-    }
-    if (!plan.v3.ready) {
-      debug.autoNote = 'V3 正在加载六轨…';
-      return;
-    }
-  }
   const base = clamp01(plan.options.baseVolume());
   plan.phase = 'fading';
   plan.startedAt = performance.now();
@@ -6044,7 +6106,12 @@ function startManualFade(plan: ActivePlan): void {
     () => {
       if (activePlan !== plan || plan.phase !== 'fading') return;
       beginTimeline(plan);
-      if (activePlan !== plan) return;
+      if (activePlan !== plan) {
+        // beginTimeline 内部取消了本次过渡：手动切歌/单曲循环必须通知调用方（player 会
+        // 回退硬切），不能静默返回，否则「下一首」按了没反应、只能等歌自己播完。
+        notifyManualFailure(plan, debug.reason || 'timeline-canceled');
+        return;
+      }
       if (!plan.v2 && !plan.v3Active && !plan.cleanPickup) notifyStart(plan);
       plan.raf = window.setTimeout(fadeStep, 25);
     },
@@ -6054,6 +6121,17 @@ function startManualFade(plan: ActivePlan): void {
       failManualFade(plan, 'b-play-failed');
     },
   );
+}
+
+/** 过渡没走成就通知调用方（手动切歌在 player 里回退硬切；单曲循环靠 ended 兜底）。 */
+function notifyManualFailure(plan: ActivePlan, reason: string): void {
+  const onFail = (plan.options as ManualCrossfadeOptions).onFail;
+  if (!onFail) return;
+  try {
+    onFail(reason);
+  } catch (err) {
+    console.warn('[crossfade] onFail failed', err);
+  }
 }
 
 /** 手动/循环过渡失败：恢复 A 的音量与速率，通知 player 回退硬切。 */
@@ -6093,14 +6171,7 @@ function failManualFade(plan: ActivePlan, reason: string): void {
   debug.progress = 0;
   debug.nextPrepared = false;
   logEvent('manual-cancel', reason);
-  const onFail = (plan.options as ManualCrossfadeOptions).onFail;
-  if (onFail) {
-    try {
-      onFail(reason);
-    } catch (err) {
-      console.warn('[crossfade] onFail failed', err);
-    }
-  }
+  notifyManualFailure(plan, reason);
 }
 
 /** tick 里调用：到点就起播 B 并开始淡化。 */
@@ -6169,6 +6240,12 @@ export function crossfadeTick(positionMs: number, durationMs: number): void {
     return;
   }
   if (past < -TRIGGER_LEAD_MS) return;
+  // 自动切歌在这里触发，手动路径不会经过此处。让预取有最后几次轮询机会，
+  // 但不超出 A 侧起播覆盖检查预留的 150ms（还需留 20ms 排程提前量）。
+  if (plan.v3 && !plan.v3.ready && readMixTransitionMode() === 'v3' && past < 90) {
+    debug.autoNote = 'AutoMix 正在分析…';
+    return;
+  }
   if (past > 0) logEvent('late-start', `晚了 ${Math.round(past)} ms，起播成功后按剩余时间缩短淡化`);
   startFade(plan);
 }
@@ -6240,7 +6317,7 @@ function startFade(plan: ActivePlan): void {
   }
   logEvent(
     'fade-start',
-    `B 从文件 ${Math.round(plan.bStartFileMs)} ms 起播，${plan.am ? '交融' : '等功率'} ${plan.fadeMs} ms`,
+    `B 从文件 ${Math.round(plan.bStartFileMs)} ms 起播，${plan.v3?.ready ? plan.v3.selection.recipe.name : plan.am ? '交融' : '等功率'} ${plan.fadeMs} ms`,
   );
   plan.raf = window.setTimeout(() => {
     if (activePlan !== plan || plan.timelineReady) return;
@@ -7090,14 +7167,19 @@ function beginTimeline(plan: ActivePlan): void {
     // 两条 deck 的 graph gain 必须先拉满——startFade 为了标准路径把 B 压到了 0。
     if (plan.v3?.ready && startV3(plan.v3.plan, clock)) {
       plan.v3Active = true;
+      recentV3Recipes.unshift(plan.v3.plan.id);
+      if (recentV3Recipes.length > 2) recentV3Recipes.pop();
       setDeckGraphGain(plan.options.active, 1, 20);
       setDeckGraphGain(plan.options.standby, 1, 20);
       notifyStart(plan);
       logEvent('v3-start', `六轨 ${plan.v3.selection.recipe.id}，${plan.fadeMs} ms`);
       return;
     }
-    if (readMixTransitionMode() === 'v3') {
-      // 显式 V3：起播失败就取消本次过渡，不在用户不知情时切换成标准等功率。
+    if (plan.kind === 'auto' && readMixTransitionMode() === 'v3') {
+      // 显式 V3 的严格档只约束自动过渡：六轨参数（plan.v3）只给自动计划准备。
+      // 手动切歌 / 单曲循环从来没有 plan.v3，走到这里时必须继续走下面的短等功率
+      // 过渡——以前这里不看 kind，手动点「下一首」会在 beginTimeline 里被静默取消，
+      // 玩家看到的就是怎么点都不换歌、只能等这首播完。
       restoreV3();
       logEvent('v3-strict', '六轨起播失败，取消本次过渡（不降级到标准）');
       cancelCrossfade('v3-start-failed');
@@ -8074,19 +8156,20 @@ export function updateV3LabRecipe(recipeId: string): V3LabSnapshot | null {
   const baseBar = Math.max(0.2, selection.context.barSec || 60 / Math.max(40, selection.context.a.bpm || 120) * selection.context.beatsPerBar);
   const maxBars = Math.max(1, Math.floor(old.durationSec / baseBar + 0.001));
   const candidates = [...recipe.bars].filter((b) => b <= maxBars).sort((a, b) => b - a);
-  const bars = candidates[0] ?? Math.min(...recipe.bars);
+  const bars = recipe.daily ? old.bars : candidates[0] ?? Math.min(...recipe.bars);
   // 当前窗口装不下手法的任何小节档时，压手法时钟而不是把事件裁掉。
   const barSec = Math.min(baseBar, old.durationSec / bars);
   const durationSec = Math.max(1.2, Math.min(old.durationSec, bars * barSec));
   const ctx = { ...selection.context, bars, barSec, beatSec: barSec / selection.context.beatsPerBar, durationSec };
-  const built = recipe.build(ctx);
+  const built = recipe.daily ? { ...old, ...recipe.build(ctx), lab: undefined } : recipe.build(ctx);
   built.durationSec = durationSec;
   if (Number.isFinite(old.aVocalEndSec)) built.aVocalEndSec = Math.min(durationSec, old.aVocalEndSec as number);
   if (Number.isFinite(old.bVocalStartSec)) built.bVocalStartSec = Math.min(durationSec, old.bVocalStartSec as number);
   const preset = recipePreset(recipe.id);
   if (preset) built.lab = preset;
   if (old.stemFit) built.stemFit = { ...old.stemFit };
-  runtime.plan = built;
+  // 预取在同一个对象上回填 RMS、音色与唱句。切换日常手法时保留引用。
+  runtime.plan = recipe.daily && old.exchange ? Object.assign(old, built) : built;
   runtime.selection = {
     ...selection,
     recipe,
@@ -8094,9 +8177,9 @@ export function updateV3LabRecipe(recipeId: string): V3LabSnapshot | null {
     reasons: [`手动选择 ${recipe.name}`, ...selection.reasons.filter((r) => !r.startsWith('手动选择'))],
   };
   plan.fadeMs = Math.round(durationSec * 1000);
-  plan.fadeWallMs = plan.fadeMs;
+  plan.fadeWallMs = plan.fadeMs / baseDeckRate(plan.options);
   debug.fadeMs = plan.fadeMs;
-  labPreviewCache.delete(built);
+  labPreviewCache.delete(runtime.plan);
   logEvent('v3-lab-recipe', `${recipe.name} bars=${bars} ${durationSec.toFixed(2)}s`);
   return crossfadeV3LabSnapshot();
 }

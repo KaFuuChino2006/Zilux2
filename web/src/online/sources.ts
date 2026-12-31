@@ -161,6 +161,8 @@ export function initSourceDescriptors(list: SourceDescriptor[] | null | undefine
     };
   });
   applyLabels(current);
+  // 宿主平台清单（登录方式 / 显示名）换了：登录引导页等按清单渲染的界面据此重排。
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('zilux:sources-changed'));
 }
 
 /** 平台是否应该出现在页面上：隐藏平台永远不出现，实验平台要用户显式开启。 */

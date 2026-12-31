@@ -172,7 +172,16 @@ export function signalScore(song: LumiereSongInput, settings: SignalOptions, red
     const next = lines[i + 1]?.timeMs ?? Infinity;
     const end = Math.min(next, l.timeMs + (l.durationMs > 0 ? l.durationMs : 4000));
     if (end <= l.timeMs) return;
-    append(glyphs(l, end), l.timeMs, end);
+    if (l.songCard && l.translation) {
+      // Split each credit across its own pair of CRTs. On the reverse side
+      // the two rows reunite on the central screen.
+      const title = span(glyphs(l, end));
+      const reveal = Math.min(1600, (end - l.timeMs) * .55);
+      const detail = span(glyphs({ ...l, timeMs: l.timeMs + reveal * .32, text: l.translation, words: [] }, l.timeMs + reveal));
+      const rows = [title, detail];
+      cues.push({ start: l.timeMs, end, rows, tiles: rows.flatMap(row => halves(row.chars).map(span)),
+        font: font(l.text + l.translation) });
+    } else append(glyphs(l, end), l.timeMs, end);
   });
   if (!cues.length) {
     const text = song.title.trim() || song.artist.trim() || 'ZILUX';

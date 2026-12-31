@@ -466,6 +466,35 @@ test('manual transition uses audio automation and rejection restores original de
   assert.equal(h.timers.size, 0);
 });
 
+test('显式六轨 V3 档下手动切歌仍走短过渡，不会被 v3-strict 静默取消（下一首点了没反应回归）', async () => {
+  // 回归：beginTimeline 的「显式 V3 严格档」分支以前不看 plan.kind。手动切歌/单曲循环的
+  // 计划从不准备 plan.v3，于是被当成「六轨起播失败」直接 cancelCrossfade 且不回调 onFail，
+  // 上层 player 既没切歌也没收到失败回退 → 点下一首/上一首/点队列全部毫无反应，只能等当前
+  // 曲自然播完。六轨严格档只应约束自动过渡（plan.kind === 'auto'）。
+  const h = harness({ graph: true });
+  h.store.set('mixTransitionMode', 'v3');
+  const opts = h.options();
+  let started = 0, finished = 0, failed = 0;
+  const manual = {
+    ...opts, nextStartFileMs: 0, fadeMs: 1500, fromTitle: 'A', nextTitle: 'B',
+    onStart: () => { started += 1; },
+    onFinish: () => { finished += 1; },
+    onFail: () => { failed += 1; },
+  };
+  assert.equal(h.engine.startManualCrossfade(manual), true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(failed, 0, '六轨档不能把手动切歌判成失败');
+  assert.equal(started, 1, '手动切歌应立即开始（notifyStart 切到 B）');
+  assert.equal(h.engine.crossfadeIsFading(), true, '短过渡应正在进行');
+  assert.ok(h.timers.size > 0, '淡化推进定时器已排上');
+  h.advance(1.6);
+  h.poll();
+  assert.equal(finished, 1, '淡化到点应交换 deck');
+  assert.equal(failed, 0);
+  assert.equal(h.engine.crossfadeIsFading(), false);
+});
+
 test('regional matching uses measured energy, ignores silence, caps gain and respects peak headroom', () => {
   const h = harness(), { transitionMatchDb, regionLoudness } = h.load('transitionLoudness');
   const a = { ...h.analysis(), loudnessLufs: -14, peakDb: -8, loudnessMethod: 'bs1770',

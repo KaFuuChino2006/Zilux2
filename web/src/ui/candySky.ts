@@ -51,6 +51,9 @@ export function candySky(scene: T.Scene, plane: T.PlaneGeometry) {
   scene.add(sky);
   const temp = new T.Color();
   return {
+    setVisible(visible: boolean) {
+      sky.visible = visible;
+    },
     update(
       from: string[],
       to: string[],

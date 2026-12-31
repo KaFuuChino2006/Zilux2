@@ -17,7 +17,9 @@ namespace Zilux2.Remote;
 /// </summary>
 internal sealed class RemoteHttpServer : IDisposable
 {
-    private const int MaxConcurrentConnections = 16;
+    // 手机遥控舞台页会长期占用一条 SSE 连接（每台手机一条），其余接口都是短连接：
+    // 16 条上限在几台设备同时看歌词效果时会排队失败，放宽到 32。
+    private const int MaxConcurrentConnections = 32;
 
     private readonly object _gate = new();
     private readonly SemaphoreSlim _connections = new(MaxConcurrentConnections, MaxConcurrentConnections);
@@ -201,6 +203,13 @@ internal sealed class RemoteHttpServer : IDisposable
                 response = RemoteResponse.Text(500, "internal", "出错了");
             }
 
+            if (response.StreamWriter is not null)
+            {
+                // 长连接（SSE）：只受服务自身生命周期控制，不能套用普通请求的 20 秒超时。
+                await response.StreamWriter(stream, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             await response.WriteAsync(stream, request.Method, timeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -305,8 +314,8 @@ internal sealed class RemoteRequest
     /// <summary>请求头上限：手机浏览器够用，也挡住无脑灌包。</summary>
     private const int MaxHeaderBytes = 16 * 1024;
 
-    /// <summary>请求体上限：遥控接口只有 JSON 小包。</summary>
-    private const int MaxBodyBytes = 64 * 1024;
+    /// <summary>请求体上限：遥控接口只有 JSON 小包（点歌队列最多带整张歌单的一批曲目）。</summary>
+    private const int MaxBodyBytes = 256 * 1024;
 
     internal static async Task<RemoteRequest?> ReadAsync(NetworkStream stream, string remoteAddress, CancellationToken cancellationToken)
     {
@@ -429,6 +438,28 @@ internal sealed class RemoteResponse
 
     internal bool NoStore { get; init; } = true;
 
+    /// <summary>302 等跳转的 Location 头；空表示不写。</summary>
+    internal string? Location { get; init; }
+
+    /// <summary>流式响应体（SSE 长连接）：设置后忽略 Body，由写入器自己写响应头与帧。</summary>
+    internal Func<Stream, CancellationToken, Task>? StreamWriter { get; init; }
+
+    internal static RemoteResponse Stream(string contentType, Func<Stream, CancellationToken, Task> writer) => new()
+    {
+        Status = 200,
+        ContentType = contentType,
+        StreamWriter = writer,
+    };
+
+    internal static RemoteResponse Redirect(string location) => new()
+    {
+        Status = 302,
+        ContentType = "text/plain; charset=utf-8",
+        Body = Utf8.GetBytes("Found"),
+        NoStore = true,
+        Location = location,
+    };
+
     internal static RemoteResponse Json(int status, string json) => new()
     {
         Status = status,
@@ -468,6 +499,10 @@ internal sealed class RemoteResponse
         head.Append("Content-Type: ").Append(ContentType).Append("\r\n");
         head.Append("Content-Length: ").Append(Body.Length).Append("\r\n");
         head.Append("Connection: close\r\n");
+        if (!string.IsNullOrEmpty(Location))
+        {
+            head.Append("Location: ").Append(Location).Append("\r\n");
+        }
         head.Append("Cache-Control: ").Append(NoStore ? "no-store" : "public, max-age=300").Append("\r\n");
         // 手机页是我自己的同源页面；不放开跨域，避免别的站点借浏览器读本机状态。
         head.Append("X-Content-Type-Options: nosniff\r\n");
@@ -501,6 +536,7 @@ internal sealed class RemoteResponse
     {
         200 => "OK",
         204 => "No Content",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",

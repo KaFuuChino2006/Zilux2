@@ -73,7 +73,7 @@ export function moonfallScore(lines: readonly LyricLine[], first: number) {
     // Fragments on adjacent timestamps can share a mount. Their gold
     // highlights still start at their individual vocal cues.
     if (
-      last &&
+      last && !line.songCard && !lines[i - 1]?.songCard &&
       last.end === start &&
       end - last.start <= 3400 &&
       (last.end - last.start < 1250 || end - start < 1050) &&

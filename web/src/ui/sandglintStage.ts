@@ -4,6 +4,8 @@ import { createDirector } from './sandglint/director';
 import type { LumiereSongInput } from './lyricStage';
 import type { CoverColors } from './coverColors';
 import { onLyricFont } from './lyricFont';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyE.css';
 import { compileScore, createLettering } from './sandglint/score';
 import type { createRenderer } from './sandglint/render';
 
@@ -169,6 +171,40 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
     redraw = true;
   }
   syncSettings();
+  // 透明背景：舞台根节点与设置面板预览宿主（.ts-preview-stage）同时切换类名，
+  // 画布本身的 alpha 由 renderer 每帧读取同一标志决定；切换时强制重绘一帧。
+  let transparent = false;
+  let transparencyHost: Element | null = null;
+  let transparencyView: Element | null = null;
+  // 直播舞台外层 .lyrics-view 也挂透明标记：只在真实歌词舞台（存在 .lyrics-view
+  // 祖先）且舞台激活（is-on）时生效；设置面板预览没有该祖先。
+  function syncTransparencyView(on: boolean) {
+    const view = root.parentElement?.closest('.lyrics-view') ?? null;
+    if (view !== transparencyView) {
+      if (transparencyView?.classList.contains('is-sandglint')) transparencyView.classList.remove('is-lyric-transparent');
+      transparencyView = view;
+    }
+    if (view) view.classList.toggle('is-lyric-transparent', on && root.classList.contains('is-on'));
+  }
+  function syncTransparency() {
+    const on = isLyricEffectTransparent('sandglint');
+    const host = root.parentElement?.closest('.ts-preview-stage') ?? null;
+    const changed = on !== transparent || host !== transparencyHost;
+    if (changed) {
+      if (transparencyHost && transparencyHost !== host) transparencyHost.classList.remove('is-lyric-transparent');
+      root.classList.toggle('is-lyric-transparent', on);
+      if (host) host.classList.toggle('is-lyric-transparent', on);
+    }
+    transparent = on;
+    transparencyHost = host;
+    syncTransparencyView(on);
+    return changed;
+  }
+  syncTransparency();
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'sandglint') return;
+    redraw = true;
+  });
   function reload(e: Event) {
     if (e instanceof StorageEvent && e.key !== storageKey) return;
     Object.assign(settings, read());
@@ -238,6 +274,7 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
     external = false,
   ) {
     if (!active || !renderer || !root.clientWidth || !root.clientHeight || document.hidden) return;
+    if (syncTransparency()) redraw = true;
     const now = performance.now();
     if (draft) {
       const key = JSON.stringify(draft);
@@ -332,6 +369,7 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
     controls.cancel();
     director.reset();
     root.classList.remove('is-on', 'is-painted', 'is-ready', 'is-content');
+    syncTransparencyView(isLyricEffectTransparent('sandglint'));
     // Do not dispose the renderer here: the cached canvas/programs are reused
     // on the next activation (or next lyrics view).
     invalidate();
@@ -344,8 +382,10 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
     activate() {
       if (active) return;
       active = true;
+      redraw = true;
       root.classList.remove('is-failed');
       root.classList.add('is-on');
+      syncTransparency();
       void start();
     },
     deactivate,
@@ -353,6 +393,12 @@ export function createSandglintStage(draft?: Settings, cameraChanged?: () => voi
       alive = false;
       deactivate();
       off();
+      offTransparency();
+      root.classList.remove('is-lyric-transparent');
+      if (transparencyHost) transparencyHost.classList.remove('is-lyric-transparent');
+      transparencyHost = null;
+      if (transparencyView?.classList.contains('is-sandglint')) transparencyView.classList.remove('is-lyric-transparent');
+      transparencyView = null;
       controls.dispose();
       window.removeEventListener(storageKey, reload);
       window.removeEventListener('storage', reload);

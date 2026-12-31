@@ -18,6 +18,7 @@ internal sealed class LiveLyricsServer : IDisposable
     private const string TokenFileName = "obs-lyrics.token";
     private readonly string _root;
     private readonly string _token;
+    private readonly Func<string>? _pluginSnapshot;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _clientGate = new();
@@ -29,9 +30,10 @@ internal sealed class LiveLyricsServer : IDisposable
     internal string Url { get; }
     internal string StateUrl => $"{Url}/state";
 
-    internal LiveLyricsServer(string webRoot)
+    internal LiveLyricsServer(string webRoot, Func<string>? pluginSnapshot = null)
     {
         _root = Path.GetFullPath(webRoot);
+        _pluginSnapshot = pluginSnapshot;
         _token = LoadOrCreateToken(Path.Combine(HostFolders.Root, TokenFileName));
         _listener = new TcpListener(IPAddress.Loopback, FixedPort);
         try { _listener.Start(); }
@@ -154,6 +156,18 @@ internal sealed class LiveLyricsServer : IDisposable
                         await ServeEventsAsync(stream, _cts.Token).ConfigureAwait(false);
                     }
                     return;
+                }
+                else if (rest[(slash + 1)..] == "plugins")
+                {
+                    // 浏览器源是独立来源，拿不到主界面的 pluginRuntime 快照：歌词效果插件清单与入口源码由同源只读端点提供。
+                    var json = "{\"v\":1,\"type\":\"pluginRuntime\",\"event\":\"snapshot\",\"plugins\":[]}";
+                    try
+                    {
+                        var provided = _pluginSnapshot?.Invoke();
+                        if (!string.IsNullOrWhiteSpace(provided)) json = provided;
+                    }
+                    catch { /* 快照失败时给空清单：舞台退回默认歌词，不拖垮整个输出。 */ }
+                    await WriteAsync(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json), headOnly, timeout.Token, "no-store");
                 }
                 else
                 {

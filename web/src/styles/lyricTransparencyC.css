@@ -1,0 +1,46 @@
+/* C 组（月落 moonfall / 像素旅途 pixel）的透明背景模式补充样式。
+   画布本身的透明由舞台 / 世界工厂内切换绘制分支实现；这里只处理舞台根节点、
+   预览外框与页面 scrim 的兜底，不改动页面原有的壁纸 / 封面 / 主题底色设置。 */
+
+.lyrics-stage.is-moonfall.is-lyric-transparent,
+.lyrics-stage.is-pixel.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* 共享 lyricTransparency.css 已为 .lyrics-view.is-lyric-transparent 撤掉 --bg-soft 底色；
+   这里保留同类兜底，避免加载顺序变化时闪回不透明底色。 */
+.lyrics-view.is-moonfall.is-lyric-transparent,
+.lyrics-view.is-pixel.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* 预览外框默认铺 #08090c，透明模式要让面板下方的页面底色透出来。 */
+.ts-preview-stage.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* app.css 在这两个效果绘制时把页面的 .lyrics-bg / .lyrics-scrim 设为 opacity:0。
+   透明模式只撤销这两条效果专属隐藏，不覆盖页面自己的背景模式：
+   - 普通模式才恢复 .lyrics-bg（默认透明度为 1）；app-bg、沉浸壁纸、背景歌词模式
+     原本就会收起模糊封面层，这里不把它重新显示出来；
+   - .lyrics-scrim 在非沉浸模式下原本可见，恢复为 1；沉浸壁纸的压暗由
+     wp-immersive-scrim 提供，不能叠第二层；
+   - display 始终由页面背景设置决定，不强行改变。 */
+.app:not(.is-app-bg):not(.is-wallpaper-immersive)
+  .lyrics-view.is-moonfall.is-lyric-transparent:not(.is-background-lyrics):has(
+    > .lyrics-stage.is-moonfall.is-lyric-transparent
+  )
+  .lyrics-bg,
+.app:not(.is-app-bg):not(.is-wallpaper-immersive)
+  .lyrics-view.is-pixel.is-lyric-transparent:not(.is-background-lyrics):has(
+    > .lyrics-stage.is-pixel.is-lyric-transparent.is-painted
+  )
+  .lyrics-bg,
+.app:not(.is-wallpaper-immersive)
+  .lyrics-view.is-moonfall.is-lyric-transparent:has(> .lyrics-stage.is-moonfall.is-lyric-transparent)
+  .lyrics-scrim,
+.app:not(.is-wallpaper-immersive)
+  .lyrics-view.is-pixel.is-lyric-transparent:has(> .lyrics-stage.is-pixel.is-lyric-transparent.is-painted)
+  .lyrics-scrim {
+  opacity: 1;
+}

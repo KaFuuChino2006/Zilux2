@@ -82,7 +82,12 @@ interface ColumnViewState {
   open: boolean;
   section: HTMLElement;
   list: HTMLElement;
-  buildRange: (from: number, to: number) => DocumentFragment;
+  /** 单行构建器：展开态的虚拟窗口按行号增量更新，只造新进窗口的几行。 */
+  buildRow: (index: number) => HTMLElement;
+  /** 当前窗口里已挂载的行：行号 → 节点。行留在窗口里就复用同一节点（封面不重新请求/解码）。 */
+  rows: Map<number, HTMLElement>;
+  topSpacer: HTMLElement | null;
+  bottomSpacer: HTMLElement | null;
   start: number;
   end: number;
   raf: number;
@@ -134,15 +139,20 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
     const track = state.track;
     const currentKey = track ? `${track.source}:${track.id}` : '';
     const playing = state.playing;
-    root.querySelectorAll<HTMLElement>('.sb-row').forEach((row) => {
+    for (const row of root.querySelectorAll<HTMLElement>('.sb-row')) {
       const playKey = row.dataset.playKey ?? '';
       const trackKey = row.dataset.trackKey ?? '';
       const on = !!currentKey && (playKey === currentKey || trackKey === currentKey);
-      row.classList.toggle('is-current', on);
-      row.classList.toggle('is-playing', on && playing);
-      if (on) row.setAttribute('aria-current', 'true');
-      else row.removeAttribute('aria-current');
-    });
+      const wantPlaying = on && playing;
+      // 只在真的变了时才写：滚动时每帧都会同步一遍，白写的 class / 属性会白白触发样式失效检查。
+      if (row.classList.contains('is-current') !== on) row.classList.toggle('is-current', on);
+      if (row.classList.contains('is-playing') !== wantPlaying) row.classList.toggle('is-playing', wantPlaying);
+      if (on) {
+        if (row.getAttribute('aria-current') !== 'true') row.setAttribute('aria-current', 'true');
+      } else if (row.hasAttribute('aria-current')) {
+        row.removeAttribute('aria-current');
+      }
+    }
   }
 
   /* ------------------------------ 交互动作 ------------------------------ */
@@ -190,15 +200,24 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
     cancelVirtualFrame(state);
     state.list.classList.remove('is-virtual');
     state.list.scrollTop = 0;
+    state.rows.clear();
+    state.topSpacer = null;
+    state.bottomSpacer = null;
     const count = Math.min(state.total, base);
     state.start = 0;
     state.end = count;
-    state.list.replaceChildren(state.buildRange(0, count));
+    const frag = document.createDocumentFragment();
+    for (let index = 0; index < count; index += 1) frag.append(state.buildRow(index));
+    state.list.replaceChildren(frag);
   }
 
   /**
    * 展开态：按滚动位置只把视口附近的行放进 DOM（上下各留 OVERSCAN 行缓冲）。
    * 2000 项时 DOM 里也只有二三十行，滚动时用上下占位块撑出完整滚动高度。
+   *
+   * 滚动更新只增删进出窗口的那几行（同一行号始终复用同一个节点、同一张封面）：
+   * 若每帧整窗重建，滚一行就要重造二三十个行节点并重新解码同样多的封面，
+   * 主线程会被样式重算 / 布局 / 绘制吃满，展开后的列表滚动明显发卡。
    */
   function renderVirtual(state: ColumnViewState, force = false): void {
     if (!state.open || state.total <= 0) return;
@@ -213,19 +232,36 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
     if (!force && start === state.start && end === state.end) return;
     state.start = start;
     state.end = end;
-    const frag = document.createDocumentFragment();
-    if (start > 0) {
-      const top = h('div', { class: 'sb-spacer', 'aria-hidden': 'true' });
-      top.style.height = `${start * rowHeight}px`;
-      frag.append(top);
+    if (!state.topSpacer || !state.bottomSpacer) {
+      state.topSpacer = h('div', { class: 'sb-spacer', 'aria-hidden': 'true' });
+      state.bottomSpacer = h('div', { class: 'sb-spacer', 'aria-hidden': 'true' });
     }
-    frag.append(state.buildRange(start, end));
-    if (end < state.total) {
-      const bottom = h('div', { class: 'sb-spacer', 'aria-hidden': 'true' });
-      bottom.style.height = `${(state.total - end) * rowHeight}px`;
-      frag.append(bottom);
+    const topSpacer = state.topSpacer;
+    const bottomSpacer = state.bottomSpacer;
+    // 1) 移出窗口的行先摘掉（占位块的高度随后补齐，整表总高始终 = total × rowHeight）。
+    for (const [index, node] of state.rows) {
+      if (index < start || index >= end) {
+        node.remove();
+        state.rows.delete(index);
+      }
     }
-    list.replaceChildren(frag);
+    // 2) 新进入窗口的行才构建节点；仍在窗口里的行原地复用。
+    for (let index = start; index < end; index += 1) {
+      if (state.rows.has(index)) continue;
+      state.rows.set(index, state.buildRow(index));
+    }
+    // 3) 占位块归位并更新高度；不读布局（本任务里最终总高与滚动前一致，scrollTop 不会被夹跳）。
+    if (bottomSpacer.parentNode !== list) list.appendChild(bottomSpacer);
+    topSpacer.style.height = `${start * rowHeight}px`;
+    bottomSpacer.style.height = `${(state.total - end) * rowHeight}px`;
+    // 4) 从后往前核对顺序：只有位置不对的节点才移动（新行插到下一个行号节点 / 底部占位块前）。
+    let cursor: Node = bottomSpacer;
+    for (let index = end - 1; index >= start; index -= 1) {
+      const node = state.rows.get(index) as HTMLElement;
+      if (node.nextSibling !== cursor) list.insertBefore(node, cursor);
+      cursor = node;
+    }
+    if (topSpacer.nextSibling !== cursor) list.insertBefore(topSpacer, cursor);
     syncNowPlaying();
   }
 
@@ -278,6 +314,11 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
     state.list.scrollTop = 0;
     state.start = -1;
     state.end = -1;
+    // 从预览行切到虚拟窗口：先清掉预览行，后续由 renderVirtual 按行号增量维护。
+    state.list.replaceChildren();
+    state.rows.clear();
+    state.topSpacer = null;
+    state.bottomSpacer = null;
     renderVirtual(state, true);
     applyLimits();
   }
@@ -314,6 +355,7 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
       src: onlineArtwork(card.track, 96),
       alt: '',
       loading: 'lazy',
+      decoding: 'async',
       draggable: 'false',
     });
     img.addEventListener('error', () => img.classList.add('is-broken'));
@@ -470,24 +512,18 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
 
     const list = h('div', { class: 'sb-list' });
     const total = col.items.length;
-    let offsets: number[] | null = null;
+    let offsets: number[] = [];
     if (col.kind === 'artists') {
-      offsets = [];
       let offset = 0;
       for (const card of col.items) {
         offsets.push(offset);
         offset += card.tracks.length;
       }
     }
-    const buildRange = (from: number, to: number): DocumentFragment => {
-      const frag = document.createDocumentFragment();
-      if (col.kind === 'artists' && offsets) {
-        for (let i = from; i < to; i += 1) frag.append(buildArtistRow(col.items[i], offsets[i], now, queue));
-      } else if (col.kind === 'tracks') {
-        for (let i = from; i < to; i += 1) frag.append(buildTrackRow(col.items[i], queue, col.id));
-      }
-      return frag;
-    };
+    const buildRow = (index: number): HTMLElement =>
+      col.kind === 'artists'
+        ? buildArtistRow(col.items[index], offsets[index], now, queue)
+        : buildTrackRow(col.items[index], queue, col.id);
     section.append(list);
     const state: ColumnViewState = {
       id: col.id,
@@ -495,7 +531,10 @@ export function createSceneBoardView(options: SceneBoardOptions): SceneBoardHand
       open: expanded.has(col.id),
       section,
       list,
-      buildRange,
+      buildRow,
+      rows: new Map(),
+      topSpacer: null,
+      bottomSpacer: null,
       start: -1,
       end: -1,
       raf: 0,

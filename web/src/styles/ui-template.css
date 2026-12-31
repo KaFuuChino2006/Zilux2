@@ -1724,12 +1724,12 @@ html[data-theme='dark'] .fx-name-rail {
 }
 
 /* Embedded library view: the wall header and player already reserve their own space. */
-.wall:has(> .wall-daily-layout) {
+.wall.has-wall-daily-layout {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.wall:has(> .wall-daily-layout) > :not(.wall-daily-layout) { flex-shrink: 0; }
+.wall.has-wall-daily-layout > :not(.wall-daily-layout) { flex-shrink: 0; }
 .wall-daily-layout {
   position: relative;
   flex: 1 1 auto;
@@ -2031,16 +2031,16 @@ html[data-theme='dark'] .fx-name-rail {
    在 200Hz 屏上会让整页持续产生主帧与样式重算。 */
 @keyframes sleeve-registration { to { background-position: 75% center, 0 0; } }
 /* A record sleeve and a typeset index share the active theme palette. */
-.wall:has(> .library-lyric-layout) {
+.wall.has-library-lyric-layout {
   background: linear-gradient(135deg,color-mix(in srgb,var(--accent) 12%,var(--bg)),var(--bg) 60%);
 }
-.wall:has(> .library-lyric-layout) .wall-head {
+.wall.has-library-lyric-layout .wall-head {
   flex-wrap: wrap;
   gap: 8px 18px;
   border-bottom: 1px solid var(--line-strong);
 }
-.wall:has(> .library-lyric-layout) .wall-head-actions { max-width: 100%; flex-wrap: wrap; }
-.wall:has(> .library-lyric-layout) .wall-title {
+.wall.has-library-lyric-layout .wall-head-actions { max-width: 100%; flex-wrap: wrap; }
+.wall.has-library-lyric-layout .wall-title {
   font-family: Georgia,"Songti SC","SimSun",serif;
   font-size: clamp(28px,3.4vw,54px);
   letter-spacing: .025em;
@@ -2299,7 +2299,7 @@ html[data-theme='dark'] .fx-name-rail {
 }
 
 /* Label stock continues through the header and the exposed player margins. */
-.wall:has(> .library-lyric-layout) {
+.wall.has-library-lyric-layout {
   --label-tint: color-mix(in srgb,var(--accent) 22%,var(--bg));
   background:
     repeating-radial-gradient(ellipse at 58% -160%,transparent 0 14px,var(--label-tint) 15px 16px,transparent 17px 24px) center top / 82% 16% no-repeat,
@@ -2308,7 +2308,7 @@ html[data-theme='dark'] .fx-name-rail {
     repeating-radial-gradient(ellipse at 100% 180%,transparent 0 9px,var(--label-tint) 10px 12px,transparent 13px 19px) right bottom / 28% 12% no-repeat,
     linear-gradient(135deg,color-mix(in srgb,var(--accent) 11%,var(--bg)),var(--bg) 64%);
 }
-.wall:has(> .library-lyric-layout) .wall-head {
+.wall.has-library-lyric-layout .wall-head {
   border-image: linear-gradient(90deg,var(--accent) 0 19%,var(--label-tint) 19% 80%,var(--accent) 80%) 1;
   border-bottom-width: 3px;
 }
@@ -2321,7 +2321,7 @@ html[data-theme='dark'] .fx-name-rail {
   color: color-mix(in srgb,var(--text) 80%,var(--bg));
   opacity: 1;
 }
-.wall:has(> .library-lyric-layout) .wall-sub {
+.wall.has-library-lyric-layout .wall-sub {
   display: inline-block;
   padding: 3px 9px;
   border-inline-start: 4px solid var(--accent);
@@ -2330,7 +2330,7 @@ html[data-theme='dark'] .fx-name-rail {
   font-weight: 650;
 }
 /* The end marks sit in the existing footer allowance, clear of the controls. */
-.wall:has(> .library-lyric-layout)::after {
+.wall.has-library-lyric-layout::after {
   content: '';
   position: absolute;
   inset: auto 3% 16px;
@@ -2343,7 +2343,7 @@ html[data-theme='dark'] .fx-name-rail {
     repeating-linear-gradient(115deg,transparent 0 6px,var(--accent) 6px 9px,transparent 9px 15px) right top / 12% 9px no-repeat,
     linear-gradient(90deg,var(--label-tint) 70%,var(--accent) 70%) right bottom / 22% 3px no-repeat;
 }
-.wall:has(> .library-lyric-layout) .wall-head > :first-child {
+.wall.has-library-lyric-layout .wall-head > :first-child {
   background: repeating-linear-gradient(90deg,var(--accent) 0 3px,transparent 3px 8px) right bottom / min(24%,78px) 4px no-repeat;
 }
 

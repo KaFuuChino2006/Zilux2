@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 宿主插件规则回归测试：直接链接宿主真实的依赖规则 / 平台策略源码，不复制实现。
+       运行：在仓库根目录执行 dotnet run，project 参数为 tests\host-rules，Release 配置（完整命令见 README 测试章节）。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginMarket.cs" Link="Host\PluginMarket.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginDependencyRules.cs" Link="Host\PluginDependencyRules.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginPlatformPolicy.cs" Link="Host\PluginPlatformPolicy.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginPlatformBroker.cs" Link="Host\PluginPlatformBroker.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginAccessInfo.cs" Link="Host\PluginAccessInfo.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginCatalogService.cs" Link="Host\PluginCatalogService.cs" />
+    <Compile Include="..\..\src\Zilux2\PluginCredentialVault.cs" Link="Host\PluginCredentialVault.cs" />
+    <Compile Include="..\..\src\Zilux2\BundledPlugins.cs" Link="Host\BundledPlugins.cs" />
+    <Compile Include="..\..\src\Zilux2\HostLog.cs" Link="Host\HostLog.cs" />
+    <Compile Include="..\..\src\Zilux2\Storage\AtomicFile.cs" Link="Host\AtomicFile.cs" />
+    <Compile Include="TestOnlineStubs.cs" />
+  </ItemGroup>
+
+</Project>

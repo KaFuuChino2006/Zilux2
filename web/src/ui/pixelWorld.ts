@@ -9,8 +9,11 @@ import { cueAt, leadOut, locate, plan, type Verse } from './pixelScore';
 import { acts, journeys, type PixelOptions } from './pixelSettings';
 import type { LumiereSongInput } from './lyricStage';
 import { lyricFontStack } from './lyricFont';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyC.css';
 
 const indices = (labels: string[], mask: number) => labels.map((_, i) => i).filter((i) => !mask || mask & (1 << i));
+type DrawArgs = [song: LumiereSongInput, ms: number, o: PixelOptions, pulse: number, quiet: boolean];
 const gold = '#ffcb56',
   cream = '#fffee0',
   aqua = '#87fff1';
@@ -79,10 +82,11 @@ function burst(c: Pen, x: number, y: number, age: number, seed: number, amount: 
     );
   }
 }
-function rays(c: Pen, t: number, pulse: number) {
+function rays(c: Pen, t: number, pulse: number, veil = true) {
   const { width: w, height: h } = c.canvas;
   const rng = random(319);
-  box(c, 0, 0, w, h, '#25154255');
+  // 透明背景模式只去掉全屏暗纱，放射光线作为前景保留。
+  if (veil) box(c, 0, 0, w, h, '#25154255');
   for (let i = 0; i < 62; i++) {
     const a = tau * rng();
     const r = 0.36 + rng() * 0.25 + Math.sin(t * 3 + i) * 0.028 - 0.03 * pulse;
@@ -152,7 +156,8 @@ function postcard(c: Pen, layout: Layout, t: number, finish: number, alpha: numb
 }
 
 export function pixelWorld(canvas: HTMLCanvasElement) {
-  const pen = canvas.getContext('2d', { alpha: false });
+  // 创建时就启用 alpha 通道；关闭透明模式时每帧仍由地景铺满不透明底，观感不变。
+  const pen = canvas.getContext('2d', { alpha: true });
   if (!pen) throw new Error('无法创建像素画布');
   const c: Pen = pen;
   const land = scenery(),
@@ -165,6 +170,29 @@ export function pixelWorld(canvas: HTMLCanvasElement) {
   let steps: Step[] = [];
   const layouts = new Map<Verse, Layout>();
   let config = '';
+  let lastDraw: DrawArgs | null = null;
+  function syncTransparency() {
+    const on = isLyricEffectTransparent('pixel');
+    const stage = canvas.closest<HTMLElement>('.lyrics-stage.is-pixel');
+    if (stage) {
+      stage.classList.toggle('is-lyric-transparent', on);
+      // live 舞台激活时同时撤掉 .lyrics-view 的 --bg-soft 底色，让壁纸 / .lyrics-bg / scrim 透出。
+      const view = stage.closest<HTMLElement>('.lyrics-view');
+      if (view?.classList.contains('is-pixel')) {
+        view.classList.toggle('is-lyric-transparent', on && stage.classList.contains('is-on'));
+      }
+    }
+    const host = canvas.closest<HTMLElement>('.ts-preview-stage');
+    if (host) host.classList.toggle('is-lyric-transparent', on);
+    return on;
+  }
+  syncTransparency();
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'pixel') return;
+    syncTransparency();
+    // 预览 / 舞台暂停时仍立即用上一帧参数重绘，不需要等下一帧时钟。
+    if (lastDraw) draw(...lastDraw);
+  });
   function resize(width: number, height: number) {
     if (width > 0 && height > 0) aspect = Math.min(5, Math.max(0.27, width / height));
   }
@@ -174,13 +202,25 @@ export function pixelWorld(canvas: HTMLCanvasElement) {
     type.clear();
   }
   function dispose() {
+    offTransparency();
+    const stage = canvas.closest<HTMLElement>('.lyrics-stage.is-pixel');
+    if (stage) {
+      stage.classList.remove('is-lyric-transparent');
+      const view = stage.closest<HTMLElement>('.lyrics-view');
+      if (view?.classList.contains('is-pixel')) view.classList.remove('is-lyric-transparent');
+    }
+    const host = canvas.closest<HTMLElement>('.ts-preview-stage');
+    if (host) host.classList.remove('is-lyric-transparent');
     invalidate();
     land.clear();
     canvas.width = canvas.height = 0;
     source = undefined;
     rows = [];
+    lastDraw = null;
   }
   function draw(song: LumiereSongInput, ms: number, o: PixelOptions, pulse: number, quiet: boolean) {
+    lastDraw = [song, ms, o, pulse, quiet];
+    const transparent = syncTransparency();
     const density = [240, 288, 360][o.detail];
     const nextW = Math.round(density * Math.max(0.95, aspect));
     const nextH = Math.round(nextW / aspect);
@@ -190,6 +230,7 @@ export function pixelWorld(canvas: HTMLCanvasElement) {
       c.imageSmoothingEnabled = false;
       invalidate();
     }
+    if (transparent) c.clearRect(0, 0, w, h);
     if (source !== song) {
       rows = plan(song);
       steps = [];
@@ -257,17 +298,20 @@ export function pixelWorld(canvas: HTMLCanvasElement) {
         (track ? 0.026 + 0.08 * track.camera.charge + 0.036 * track.camera.yaw : 0));
     const dy = Math.sin(t * 0.81) * 0.35 + (track?.camera.pitch ?? 0) * 0.46;
     const pan = scroll;
-    if (fade < 1) land.paint(c, pool[(stage - 1) % pool.length], t, pan, beat, zoom, dy, 1);
-    land.paint(c, scene, t, pan, beat, zoom, dy, fade);
-    if (o.contrast > 0) {
-      c.globalAlpha = o.contrast / 100;
-      box(c, 0, 0, w, h, '#100e33');
-      c.globalAlpha = 1;
+    // 透明模式跳过整套烘焙地景（天空、云、远景、中景、近景、水面）以及全屏对比度底色。
+    if (!transparent) {
+      if (fade < 1) land.paint(c, pool[(stage - 1) % pool.length], t, pan, beat, zoom, dy, 1);
+      land.paint(c, scene, t, pan, beat, zoom, dy, fade);
+      if (o.contrast > 0) {
+        c.globalAlpha = o.contrast / 100;
+        box(c, 0, 0, w, h, '#100e33');
+        c.globalAlpha = 1;
+      }
     }
     if (o.magic && row.spell >= 0 && !quiet) magic(c, row, t, ease((ms - row.trigger + 150) / 460) * (1 - exit));
     if (track && track.camera.charge > 0.001) {
       c.globalAlpha = track.camera.charge * (1 - enter) * (1 - exit);
-      rays(c, t, beat);
+      rays(c, t, beat, !transparent);
       c.globalAlpha = 1;
     }
     const alpha = quiet ? 1 : (1 - 0.77 * exit) * (1 - 0.66 * enter);
@@ -388,7 +432,7 @@ export function pixelWorld(canvas: HTMLCanvasElement) {
       c.fillText(sub, w / 2, y, w * 0.84);
       c.restore();
     }
-    if (o.scan) {
+    if (o.scan && !transparent) {
       c.globalAlpha = o.scan / 100;
       for (let j = 1; j < h; j += 2) box(c, 0, j, w, 1, '#080623');
       c.globalAlpha = 1;

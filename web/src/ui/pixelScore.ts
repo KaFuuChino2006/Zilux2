@@ -1,3 +1,4 @@
+import { closingStart, songCredit, vocalLines } from './songCredits';
 import { syllables, split, clamp } from './candyScore';
 import { findRefrains } from './candyPhrasing';
 import type { LumiereSongInput } from './lyricStage';
@@ -23,8 +24,8 @@ const spells = [
 ];
 export function plan(song: LumiereSongInput) {
   const rows: Line[] = [];
-  for (const l of song.lines
-    .filter((l) => l.text.trim() && Number.isFinite(l.timeMs))
+  const credit = songCredit(song);
+  for (const l of vocalLines(song)
     .sort((a, b) => a.timeMs - b.timeMs)) {
     const prev = rows.at(-1);
     if (prev && l.timeMs - prev.timeMs < 60) {
@@ -42,7 +43,7 @@ export function plan(song: LumiereSongInput) {
   function title(start: number, end: number) {
     if (end <= start) return;
     const notes = syllables({
-      text: song.title.trim() || '像素旅途',
+      text: credit.title || '像素旅途',
       translation: '',
       timeMs: start,
       durationMs: end - start,
@@ -52,7 +53,7 @@ export function plan(song: LumiereSongInput) {
       start,
       end,
       notes,
-      sub: song.artist,
+      sub: credit.byline,
       act: 2,
       index: verses.length,
       title: true,
@@ -60,11 +61,14 @@ export function plan(song: LumiereSongInput) {
       trigger: start,
     });
   }
-  if (!rows.length) title(0, Math.max(3000, song.durationMs));
-  else if (rows[0].timeMs > 1150) title(0, rows[0].timeMs);
+  const zero = song.lyricOffsetMs || 0;
+  const finish = zero + song.durationMs;
+  const closing = closingStart(rows, finish);
+  if (!rows.length) title(zero, Math.max(zero + 3000, finish));
+  else if (rows[0].timeMs - zero > 1150) title(zero, rows[0].timeMs);
   rows.forEach((line, index) => {
     const start = line.timeMs;
-    const next = rows[index + 1]?.timeMs ?? Math.max(song.durationMs, start + (line.durationMs || 4000));
+    const next = rows[index + 1]?.timeMs ?? Math.max(finish, start + (line.durationMs || 4000));
     const plain =
       !line.words.length ||
       (line.words.length >= 3 &&
@@ -74,7 +78,8 @@ export function plan(song: LumiereSongInput) {
     const sungEnd = plain
       ? start + Math.min(line.durationMs || next - start, Math.max(4800, split(line.text).length * 450))
       : line.words.at(-1)?.endMs || start + line.durationMs;
-    const stop = next - sungEnd > 3400 && sungEnd > start ? sungEnd + 420 : next;
+    const stop = index === rows.length - 1 ? Math.min(next, closing)
+      : next - sungEnd > 3400 && sungEnd > start ? sungEnd + 420 : next;
     const duration = Math.max(1, Math.min(sungEnd - start || stop - start, stop - start));
     const notes = syllables({ ...line, durationMs: duration, words: plain ? [] : line.words });
     if (!notes.length) return;

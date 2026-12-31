@@ -1,10 +1,12 @@
 /**
- * 全局歌词字体：一份设置供所有歌词效果共用，并可按语言覆盖。
+ * 歌词字体：公共设置供所有歌词效果共用，每个效果也可以有自己的专属字体，
+ * 并都可按语言覆盖。
  *
  * - DOM 歌词（播放效果=默认，含背景歌词窗口）通过根节点上的 --lyric-font / --lyric-font-<lang> 取字体；
  *   每个字/词会带 data-lang（zh/en/ja/ko），特定语言优先用该语言设定的字体。
- * - 画布歌词效果（纯字/房间/唱片/拼合/压力）按整首/整行文本判断主要语言，把该语言的字体插到内置字族栈最前面；
- *   flow 一首歌共用一个主题字体，因此取全曲主要语言对应的字体。
+ * - 画布歌词效果按整首/整行文本判断主要语言，优先读自己的专属字体，再退回公共字体，
+ *   最后把命中的字体插到效果自带字族栈最前面。
+ * - DOM 形态的独立效果（如 AM 样式）把同一组变量挂到自己的根节点，避免只吃公共字体。
  *
  * 背景歌词是独立窗口：它也会 import 本模块，并通过 storage 事件跟上主窗口的改动。
  */
@@ -26,6 +28,8 @@ type FontListener = (family: string, fonts: LyricFontOverrides) => void;
 export type LyricFontOverrides = Partial<Record<LyricFontLang, string>>;
 
 const listeners = new Set<FontListener>();
+/** DOM 歌词的兜底字族：与 app.css 里 html,body 的默认字体保持一致。 */
+const DOM_FALLBACK = 'Zilux2 Sans SC, Segoe UI, Microsoft YaHei UI, system-ui, sans-serif';
 
 const KANA = /[\u3040-\u30ff\u31f0-\u31ff]/;
 const HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
@@ -111,6 +115,16 @@ export function lyricFontFamilyFor(lang: LyricFontLang | ''): string {
   return (lang && overrides[lang]) || current;
 }
 
+/**
+ * 某个效果实际生效的字体：效果专属语言覆盖 → 效果专属主字体 → 公共语言覆盖 → 公共主字体。
+ * 返回空串时表示继续使用效果自带兜底字族。
+ */
+export function lyricFontFamilyForMode(mode: string, lang: LyricFontLang | '' = ''): string {
+  const own = modeFont(mode);
+  const family = (lang && own.overrides[lang]) || own.main;
+  return family || lyricFontFamilyFor(lang);
+}
+
 /** 把指定字体插到字族栈前面；family 为空时原样返回（用于选择器里预览还没应用的字体）。 */
 export function lyricFontStackOf(family: string, fallback: string): string {
   return family ? `${quote(family)}, ${fallback}` : fallback;
@@ -182,29 +196,29 @@ export function setModeFontFamily(mode: string, family: string, lang: LyricFontL
  * 传 mode 时先看这个效果自己的字体，没有再退回全局。
  */
 export function lyricFontStack(fallback: string, text?: string, mode?: string): string {
-  if (mode) {
-    const own = modeFont(mode);
-    const lang = text ? lyricDominantLang(text) : '';
-    const family = (lang && own.overrides[lang]) || own.main;
-    if (family) return lyricFontStackOf(family, fallback);
-  }
   const lang = text ? lyricDominantLang(text) : '';
-  return lyricFontStackOf(lyricFontFamilyFor(lang), fallback);
+  const family = mode ? lyricFontFamilyForMode(mode, lang) : lyricFontFamilyFor(lang);
+  return lyricFontStackOf(family, fallback);
 }
 
-/** DOM 歌词的兜底字族：与 app.css 里 html,body 的默认字体保持一致。 */
-const DOM_FALLBACK = 'Zilux2 Sans SC, Segoe UI, Microsoft YaHei UI, system-ui, sans-serif';
+/**
+ * 把字体变量写到指定根节点。传 mode 时生成该效果自己的局部作用域，
+ * 不传则写公共 DOM 歌词变量。清空专属字体后移除局部变量，自动回落到公共那份。
+ */
+export function applyLyricFontScope(element: HTMLElement, mode?: string): void {
+  const main = mode ? lyricFontFamilyForMode(mode) : current;
+  if (main) element.style.setProperty('--lyric-font', lyricFontStackOf(main, DOM_FALLBACK));
+  else element.style.removeProperty('--lyric-font');
+  for (const { id } of LYRIC_FONT_LANGS) {
+    const family = mode ? lyricFontFamilyForMode(mode, id) : overrides[id];
+    if (family) element.style.setProperty(`--lyric-font-${id}`, quote(family));
+    else element.style.removeProperty(`--lyric-font-${id}`);
+  }
+}
 
 /** 写到根节点：DOM 歌词的 CSS 用 var(--lyric-font) / var(--lyric-font-<lang>) 取。 */
 export function applyLyricFontVar(): void {
-  const root = document.documentElement;
-  if (current) root.style.setProperty('--lyric-font', lyricFontStack(DOM_FALLBACK));
-  else root.style.removeProperty('--lyric-font');
-  for (const { id } of LYRIC_FONT_LANGS) {
-    const family = overrides[id];
-    if (family) root.style.setProperty(`--lyric-font-${id}`, quote(family));
-    else root.style.removeProperty(`--lyric-font-${id}`);
-  }
+  applyLyricFontScope(document.documentElement);
 }
 
 function notify(): void {

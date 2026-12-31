@@ -6,6 +6,7 @@ import {effectPreview} from './effectPreview';
  * 右边是参数列表。话语的画面是每帧现画的，所以这里不走「重建场景」那一套 ——
  * 拖动滑杆直接把草稿推进舞台，画面立刻变；取消读回本机存档，保存才落盘。
  */
+import { songWithCredits } from './songCredits';
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
 import { onPlayer, playerState } from './player';
@@ -622,5 +623,5 @@ export function openHuayuSettingsSheet(): void {
   }
   document.addEventListener('keydown', onKey, true);
   openSheet = root;
-  timeline.mount(root,song=>previewStage?.setSong(song));
+  timeline.mount(root,song=>previewStage?.setSong(songWithCredits(song,'huayu')));
 }

@@ -27,6 +27,8 @@ export interface StageFollowSource {
         display?: {width: number; height: number; scale: {x: number; y: number}};
         motion: {startTime: number; settleTime?: number; enterRotation?: number; lineRotation?: number};
     }[];
+    /** 文闪的曲目信息需要同时看清整行，镜头不追到最后一个字。 */
+    songCard?: boolean;
     offsetX?: number;
     offsetY?: number;
     /** Shot camera zoom applied about the viewport centre. */
@@ -91,7 +93,7 @@ export function resolveLyricAnchor(
     let y = 0;
     for (const glyph of glyphs) {
         const distance = time - glyph.motion.startTime;
-        const sample = Math.exp(-(distance * distance - nearest) / falloff);
+        const sample = source.songCard ? 1 : Math.exp(-(distance * distance - nearest) / falloff);
         weight += sample;
         x += glyph.baseX * sample;
         y += glyph.baseY * sample;
@@ -209,7 +211,7 @@ export function resolveLyricCoverageZoom(
     let maxY = Number.NEGATIVE_INFINITY;
     let counted = 0;
     for (const glyph of source.glyphs) {
-        if (glyph.motion.startTime > time + 0.35) continue;
+        if (!source.songCard && glyph.motion.startTime > time + 0.35) continue;
         const display = glyph.display;
         if (!display) continue;
         const scaleX = Math.abs(display.scale.x) || 1;
@@ -231,6 +233,7 @@ export function resolveLyricCoverageZoom(
     );
     if (!Number.isFinite(coverage) || coverage < 0.001) return 1;
     const zoom = FOLLOW_TARGET_FILL / coverage;
+    if (source.songCard) return Math.min(COVERAGE_ZOOM_MAX, .74 / coverage);
     return Math.max(COVERAGE_ZOOM_MIN, Math.min(COVERAGE_ZOOM_MAX, zoom));
 }
 

@@ -8,6 +8,7 @@ import {installSettingsSections} from './settingsSections';
  * 以后加参数：在 zhiyeSettings.ts 的 ZHIYE_RANGES 里添一行，再到下面 GROUPS 里决定归组；
  * 不归组也不会丢，会落到「其它」。
  */
+import { songWithCredits } from './songCredits';
 import { h, icon, toast } from './dom';
 import { createZhiyeStage } from './zhiye';
 import { onPlayer, playerState } from './player';
@@ -604,7 +605,7 @@ export function openZhiyeSettingsSheet(): void {
   document.body.append(root);
   opened = root;
   coverSeen = coverSignature();
-  timeline.mount(root,song=>previewStage.setSong(song));
+  timeline.mount(root,song=>previewStage.setSong(songWithCredits(song,'zhiye')));
   previewStage.activate();
   // 换歌才重建：同一首的位置更新不动预览，避免整页重排卡顿。
   stopCoverWatch = onPlayer(() => {

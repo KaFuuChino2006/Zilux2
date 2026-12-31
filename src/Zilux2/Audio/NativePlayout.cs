@@ -71,7 +71,10 @@ internal sealed class NativePlayout
 
         int take = Math.Min(frames, count - Skipped);
         int remaining = count - Skipped - take;
-        bool drain = remaining == 0;
+        // 只有真正没凑够这一块（写了静音）才算欠载。环内帧数恰好等于本次要取的帧数时
+        // （remaining == 0 但 take == frames）并没有缺帧，不该进入重预充：下一块要么接上，
+        // 要么由下一次读取按真正的缺口走欠载分支。
+        bool drain = take < frames;
         int blend = Math.Min(take, _fade);
         bool crossfade = Skipped != 0 && _fadeIn >= _fade;
         for (int i = 0; i < take; i++)

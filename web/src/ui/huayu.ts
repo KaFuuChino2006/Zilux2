@@ -36,6 +36,7 @@ import {
   type HuayuSideMode,
 } from './huayuSettings';
 import { drawMessageMotif, lineMotifs } from './huayuMessageMotifs';
+import { isLyricEffectTransparent } from './lyricTransparency';
 import { coverColorsOfUrl } from './coverColors';
 import { lyricClockPositionMs, lyricClockRate, onPlayer, playAt, playerState } from './player';
 import type { OnlineTrack } from '../online/types';
@@ -752,7 +753,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     let quoteText = '';
     let quoteH = 0;
     let quoteWidth = 0;
-    const quoteIndex = quoteSourceOf(index);
+    const quoteIndex = line.songCard ? -1 : quoteSourceOf(index);
     if (quoteIndex >= 0) {
       const source = song?.lines[quoteIndex]?.text.trim() ?? '';
       if (source.length > 0) {
@@ -911,6 +912,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
   let sequenceSettings: ReturnType<typeof huayuSettings> | null = null;
   let sequenceSong = '';
   const shapeForLine = (index: number): HuayuShape => {
+    if (song?.lines[index]?.songCard) return 'bubble';
     const cfg = config();
     return (cfg.randomShapes && shapeSequence[index]) || cfg.shape;
   };
@@ -1404,7 +1406,13 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
       bgOffApplied = off;
       root.classList.toggle('is-bg-off', off);
     }
-    if (off) return;
+    // 透明背景是独立于 bgMode 的覆盖开关：只在绘制阶段跳过封面底图/遮罩，
+    // 不改 cfg.bgMode，也不挂 is-bg-off（那个类会连带隐藏页面的 .lyrics-bg/.lyrics-scrim）。
+    const transparent = isLyricEffectTransparent('huayu');
+    root.classList.toggle('is-lyric-transparent', transparent);
+    const host = root.parentElement;
+    if (host?.classList.contains('ts-preview-stage')) host.classList.toggle('is-lyric-transparent', transparent);
+    if (off || transparent) return;
     const src = trackCover();
     const image = src ? avatarImageOf(src) : null;
     // 封面还没解码好：这一帧什么都不画，让舞台自己的浅底兜着，别闪一块纯色。
@@ -2620,7 +2628,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
 
           // 撤回：气泡按入场同一条轨迹收掉（原地缩、同方向淡出），再留下那行小字。
           // 进度只由时间决定，拖进度条回来会自然倒放，不会留半截动画。
-          const revoke = revokedProgress(entry.index, lyricMs);
+          const revoke = line.songCard ? 0 : revokedProgress(entry.index, lyricMs);
           if (revoke >= 0) {
             const left = 1 - revoke;
             if (left > 0.004) {
@@ -2698,6 +2706,19 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     });
   }
 
+  /** 话语的字体优先级：话语专属 → 公共字体 → 自带字族。按整首歌主要语言选覆盖。 */
+  function refreshFont(): void {
+    const stack = theme?.fontFamilyStack?.filter((name) => Boolean(name)) ?? [];
+    const fallback = stack.length > 0
+      ? stack.map((name) => (/[",]/.test(name) ? name : `"${name}"`)).join(', ')
+      : DEFAULT_FONT_STACK;
+    const nextFont = lyricFontStack(fallback, song?.lines.map((line) => line.text).join(' ') ?? '', 'huayu');
+    if (nextFont === fontFamily) return;
+    fontFamily = nextFont;
+    layoutCache.clear();
+    for (const entry of entries) entry.layout = layoutOf(entry.index);
+  }
+
   /* ── 对外接口 ─────────────────────────────────────────────── */
 
   return {
@@ -2712,6 +2733,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
       rawSong = input;
       splitKey = splitKeyOf();
       song = splitSong(input);
+      refreshFont();
       if (nextKey === songKey) {
         // 同一首歌、只是拆词设置变了：句子变了但气泡位置不必重来。
         sides = buildSides(song);
@@ -2730,14 +2752,7 @@ export function createHuayuStage(options: HuayuStageOptions = {}): HuayuStage {
     setTheme(next: Theme): void {
       theme = next;
       palette = buildPalette(theme);
-      fontFamily = (() => {
-        const stack = next?.fontFamilyStack?.filter((name) => Boolean(name)) ?? [];
-        if (stack.length > 0) return stack.map((name) => (/[",]/.test(name) ? name : `"${name}"`)).join(', ');
-        return next?.fontFamily || lyricFontStack(DEFAULT_FONT_STACK, '', 'huayu');
-      })();
-      layoutCache.clear();
-      // 字面变了：已经在场的气泡要按新字体重排，否则高度与换行还是旧的。
-      for (const entry of entries) entry.layout = layoutOf(entry.index);
+      refreshFont();
     },
 
     activate(): void {

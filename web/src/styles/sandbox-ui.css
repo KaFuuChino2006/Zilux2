@@ -1,0 +1,244 @@
+/* 第三方沙箱插件：隐藏的执行 iframe + 声明式界面树的安全样式。
+   注意：这些类只由宿主为沙箱界面渲染，插件不能自定义 style 或任意 class。 */
+
+.zp-sandbox-frame {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.zp-field,
+.zp-ui {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text, #e9edf5);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.zp-ui {
+  gap: 8px;
+}
+
+.zp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.zp-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.zp-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text, #e9edf5);
+}
+
+.zp-muted,
+.zp-hint {
+  color: var(--muted, #9aa4b5);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.zp-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6ea8ff) 36%, transparent);
+  background: color-mix(in srgb, var(--accent, #6ea8ff) 14%, transparent);
+  color: var(--text, #e9edf5);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.zp-badge.zp-ok {
+  border-color: rgba(80, 200, 120, 0.45);
+  background: rgba(80, 200, 120, 0.16);
+}
+
+.zp-badge.zp-warn {
+  border-color: rgba(240, 180, 80, 0.45);
+  background: rgba(240, 180, 80, 0.16);
+}
+
+.zp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6ea8ff) 35%, rgba(255, 255, 255, 0.16));
+  border-radius: 10px;
+  color: var(--text, #e9edf5);
+  background: color-mix(in srgb, var(--accent, #6ea8ff) 16%, rgba(255, 255, 255, 0.06));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease, opacity 0.16s ease;
+}
+
+.zp-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #6ea8ff) 26%, rgba(255, 255, 255, 0.08));
+  transform: translateY(-1px);
+}
+
+.zp-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.zp-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.zp-btn.zp-primary {
+  color: var(--accent-contrast, #fff);
+  background: linear-gradient(135deg, var(--accent, #6ea8ff), var(--accent-strong, #4f8df7));
+  border-color: transparent;
+}
+
+.zp-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted, #9aa4b5);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.zp-switch.zp-on {
+  color: var(--accent-contrast, #fff);
+  background: linear-gradient(135deg, var(--accent, #6ea8ff), var(--accent-strong, #4f8df7));
+  border-color: transparent;
+}
+
+.zp-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.zp-seg-item {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #9aa4b5);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.zp-seg-item.zp-on {
+  color: var(--text, #e9edf5);
+  background: color-mix(in srgb, var(--accent, #6ea8ff) 24%, rgba(255, 255, 255, 0.08));
+}
+
+.zp-qr {
+  display: block;
+  flex: none;
+  width: 168px;
+  height: 168px;
+  border-radius: 10px;
+  background: #fff;
+  object-fit: contain;
+}
+
+input.zp-input {
+  min-width: 160px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.16);
+  color: var(--text, #e9edf5);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+input.zp-input::placeholder {
+  color: var(--muted, #9aa4b5);
+}
+
+.zp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.zp-error {
+  color: #ff8f8f;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.zp-tile-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+.zp-tile-view > .zp-ui {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.zp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 64px;
+  padding: 10px;
+  text-align: center;
+  color: var(--muted, #9aa4b5);
+  font-size: 12px;
+}

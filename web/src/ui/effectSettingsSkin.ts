@@ -126,8 +126,23 @@ function enhanceRange(row: HTMLElement, input: HTMLInputElement, head: HTMLEleme
     if (Number.isFinite(declared)) return declared;
     return Number.isFinite(openedValue) ? openedValue : bounds().min;
   };
-  const apply = (raw: number): void => {
-    if (input.disabled) return;
+  const apply = (raw: number, typed = false): void => {
+    if (input.disabled || !Number.isFinite(raw)) return;
+    // Grow opt-in ranges before writing the new value so native inputs don't clip it.
+    const expand = input.dataset.fxExpand;
+    if (expand && input.step === 'any') {
+      if (expand === 'positive' && raw <= 0) { sync(); return; }
+      const n = expand === 'signed' ? raw : Math.max(0, raw);
+      const next = typed ? n : Number(n.toFixed(2));
+      if (next < Number(input.min)) input.min = String(Math.floor(next));
+      if (next > Number(input.max)) input.max = String(Math.ceil(next));
+      if (next !== input.valueAsNumber) {
+        input.value = String(next);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      sync();
+      return;
+    }
     const { min, max, step } = bounds();
     let next = Math.min(max, Math.max(min, raw));
     next = stepRound(next, step, min);
@@ -158,7 +173,7 @@ function enhanceRange(row: HTMLElement, input: HTMLInputElement, head: HTMLEleme
       else if (connected) editor.remove();
       if (!connected) return;
       const raw = parseFloat(editor.value.replace(',', '.'));
-      if (commit && Number.isFinite(raw)) apply(raw);
+      if (commit && Number.isFinite(raw)) apply(raw, true);
       else sync();
     } finally {
       finishing = false;
@@ -238,10 +253,17 @@ function enhanceRange(row: HTMLElement, input: HTMLInputElement, head: HTMLEleme
 
   const sync = (): void => {
     if (val.querySelector('input')) return;
+    const unit = input.dataset.fxUnit;
     const shown = row.querySelector('.ts-value')?.textContent?.trim();
-    const text = shown && shown.length ? shown : input.getAttribute('aria-valuetext') || input.value;
+    const number = current();
+    const text = unit
+      ? String(Number((Math.abs(number) < 1e-9 ? 0 : number).toFixed(2))) + unit
+      : shown && shown.length
+        ? shown
+        : input.getAttribute('aria-valuetext') || input.value;
     if (val.textContent !== text) val.textContent = text;
-    val.classList.toggle('is-long', text.length > 9);
+    const long = text.length > 9;
+    if (val.classList.contains('is-long') !== long) val.classList.toggle('is-long', long);
     const disabled = input.disabled;
     row.classList.toggle('is-disabled', disabled);
     // 只在真正变化时才写 disabled：MutationObserver 正在监听 disabled 属性，
@@ -250,7 +272,7 @@ function enhanceRange(row: HTMLElement, input: HTMLInputElement, head: HTMLEleme
     if (plus.disabled !== disabled) plus.disabled = disabled;
     if (val.disabled !== disabled) val.disabled = disabled;
     const defaultAt = defaultNumber();
-    const atDefault = Math.abs(current() - defaultAt) <= Math.max(bounds().step * 0.25, 1e-9);
+    const atDefault = input.dataset.fxExpand ? current() === defaultAt : Math.abs(current() - defaultAt) <= Math.max(bounds().step * 0.25, 1e-9);
     row.classList.toggle('is-modified', !atDefault);
     const resetDisabled = disabled || atDefault;
     if (reset.disabled !== resetDisabled) reset.disabled = resetDisabled;
@@ -481,13 +503,36 @@ function watchSheet(root: HTMLElement): void {
   root.dataset.fxWatched = '1';
   enhanceSheet(root);
   let queued = false;
+  let observer: MutationObserver | null = null;
+  // Only the parameter column drives the skin. The preview transport below it
+  // updates its clock every frame and must not wake the whole sheet observer.
+  const left = root.querySelector<HTMLElement>('.ts-left') ?? root;
+  const options: MutationObserverInit = {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['class', 'disabled', 'value', 'aria-checked', 'aria-pressed'],
+  };
+  const observe = (): void => {
+    try {
+      observer?.observe(left, options);
+    } catch {
+      /* The sheet may have been detached while a mutation was being flushed. */
+    }
+  };
   const flush = (): void => {
     queued = false;
     if (!root.isConnected) {
-      observer.disconnect();
+      observer?.disconnect();
       return;
     }
-    enhanceSheet(root);
+    observer?.disconnect();
+    try {
+      enhanceSheet(root);
+    } finally {
+      observe();
+    }
   };
   const schedule = (): void => {
     if (queued) return;
@@ -495,17 +540,11 @@ function watchSheet(root: HTMLElement): void {
     queueMicrotask(flush);
   };
   // 有些控件只改了内部状态/属性而没有节点增删，靠事件监听补一次同步。
-  root.addEventListener('input', schedule, true);
-  root.addEventListener('change', schedule, true);
-  root.addEventListener('click', schedule, true);
-  const observer = new MutationObserver(schedule);
-  observer.observe(root, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ['class', 'disabled', 'value', 'aria-checked', 'aria-pressed'],
-  });
+  left.addEventListener('input', schedule, true);
+  left.addEventListener('change', schedule, true);
+  left.addEventListener('click', schedule, true);
+  observer = new MutationObserver(schedule);
+  observe();
 }
 
 let installed = false;

@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "zilux2.airplay",
+  "name": "投送（AirPlay）",
+  "version": "1.0.0",
+  "author": "Zilux2",
+  "description": "把本软件的声音投送到局域网里的 AirPlay / HomePod / Apple TV 设备；支持多设备同时投送、音量、配对码与延迟调节。插件自带导航栏入口与快捷设置页签，停用或卸载后入口消失、宿主断开投送。",
+  "license": "AGPL-3.0-only",
+  "apiVersion": 1,
+  "runtime": "web",
+  "entry": "entry.js",
+  "permissions": ["feature.airplay", "ui.rail", "ui.quick"],
+  "contributions": ["feature.airplay", "ui.rail.airplay", "ui.quick.airplay"],
+  "tags": ["投送", "AirPlay", "官方"]
+}

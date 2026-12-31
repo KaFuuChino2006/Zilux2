@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "id": "zilux2.lyric.effect.classroom",
+  "name": "歌词效果 · 放学以后",
+  "version": "2.0.0",
+  "author": "Zilux2",
+  "description": "在三维教室里穿过课桌，听着歌看粉笔写上黑板。拖动换视角，滚轮推拉，双击复位。（独立歌词播放效果插件，自带效果实现与设置面板，按需安装；卸载后不会出现在播放效果菜单中。）",
+  "license": "AGPL-3.0-only",
+  "apiVersion": 1,
+  "runtime": "web",
+  "entry": "entry.js",
+  "permissions": [
+    "lyric.effect"
+  ],
+  "contributions": [
+    "lyric.effect.classroom"
+  ],
+  "tags": [
+    "歌词效果",
+    "放学以后",
+    "官方"
+  ]
+}

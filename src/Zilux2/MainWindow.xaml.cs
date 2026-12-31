@@ -43,11 +43,20 @@ public partial class MainWindow : Window
     private DispatcherTimer? _osdFullscreenWatch;
     private OsdSettings _osdSettings = new();
     private bool _osdFullscreenSuppressed;
+    // 桌面胶囊（OSD）现已插件化：只有 desktop.capsule 贡献的插件已安装启用时才真正生效。
+    private bool _capsulePluginAvailable;
+    // 功能插件启停缓存：投送 / 手机遥控；参与「安装才出现、停用即收起」的宿主侧门禁与收尾。
+    private bool _airPlayFeatureAvailable;
+    private bool _remoteFeatureAvailable;
+    private bool _osdEffectiveEnabled;
     private string _osdLyricLine = string.Empty;
     private string _lastTrackKey = string.Empty;
 
     // 动态壁纸 v2：软件内画布挂在 RootGrid 最底层，WebView2 透明后透出来。
     private Zilux2.Wallpaper.WallpaperHost? _wallpaperHost;
+    private string? _wallpaperPluginId;
+    private string? _wallpaperPluginVersion;
+    private string? _wallpaperPluginDirectory;
 
     // 最近一次曲目 + 已经弹过胶囊的那一首（key 相同就不再弹）：前台切歌先记下，最小化时补弹。
     private Zilux2.Media.MediaState? _lastMediaState;
@@ -610,7 +619,7 @@ public partial class MainWindow : Window
     /// <summary>显示系统音频切换 OSD；同一个设备不重复弹。</summary>
     private void ShowSystemAudioOsd(SystemAudioOutputDevice? from, SystemAudioOutputDevice to)
     {
-        if (to is null || Dispatcher.HasShutdownStarted || !_osdSettings.Enabled)
+        if (to is null || Dispatcher.HasShutdownStarted || !OsdEffectiveEnabled)
         {
             return;
         }
@@ -711,7 +720,7 @@ public partial class MainWindow : Window
     /// </summary>
     internal void ShowAppVolume(int percent, bool muted)
     {
-        if (!_osdSettings.Enabled)
+        if (!OsdEffectiveEnabled)
         {
             return;
         }
@@ -724,7 +733,7 @@ public partial class MainWindow : Window
     /// <summary>全局系统主音量变化（由音量键钩子或混音面板触发），与软件内音量胶囊分开。</summary>
     internal void ShowSystemVolume(int percent, bool muted)
     {
-        if (Dispatcher.HasShutdownStarted || !_osdSettings.Enabled || !_osdSettings.SystemVolumeKeys)
+        if (Dispatcher.HasShutdownStarted || !OsdEffectiveEnabled || !_osdSettings.SystemVolumeKeys)
         {
             return;
         }
@@ -741,7 +750,10 @@ public partial class MainWindow : Window
         }
     }
 
-    internal bool IsIslandAvailable => _osdSettings.Enabled && !_osdFullscreenSuppressed && !Dispatcher.HasShutdownStarted;
+    /// <summary>OSD 实际生效条件：用户设置打开，且提供 desktop.capsule 的插件已安装并启用。</summary>
+    private bool OsdEffectiveEnabled => _osdSettings.Enabled && _capsulePluginAvailable;
+
+    internal bool IsIslandAvailable => OsdEffectiveEnabled && !_osdFullscreenSuppressed && !Dispatcher.HasShutdownStarted;
 
     internal void OpenAudioIsland()
     {
@@ -793,10 +805,105 @@ public partial class MainWindow : Window
             _host?.PostAudioOutputState();
             _host?.NotifyNativeAudioDeviceChanged();
         };
-        osd.ApplySettings(_osdSettings);
+        osd.ApplySettings(EffectiveOsdSettings());
         osd.SetFullscreenSuppressed(_osdFullscreenSuppressed);
         _systemAudioOsd = osd;
         return osd;
+    }
+
+    /// <summary>复制一份胶囊设置，其中 Enabled 反映「设置开关 && 胶囊插件可用」的实际状态。</summary>
+    private OsdSettings EffectiveOsdSettings()
+    {
+        var applied = _osdSettings.Clone();
+        applied.Enabled = OsdEffectiveEnabled;
+        return applied;
+    }
+
+    /// <summary>
+    /// 插件目录变化（安装/卸载/导入完成）时重新计算桌面胶囊能力：
+    /// 插件缺失或停用时立即收起既有胶囊、卸载音量键钩子；插件启用后按设置恢复。
+    /// </summary>
+    internal void RefreshCapsulePluginActivation()
+    {
+        if (_isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(RefreshCapsulePluginActivation));
+            return;
+        }
+
+        var available = _host?.FindPluginContribution(PluginContributions.DesktopCapsule) is not null;
+        if (available == _capsulePluginAvailable) return;
+        _capsulePluginAvailable = available;
+        ApplyOsdSettings(available ? "capsule-plugin-enabled" : "capsule-plugin-disabled");
+    }
+
+    /// <summary>
+    /// 功能插件（桌面胶囊 / 动态壁纸 / AirPlay 投送 / 手机遥控）的启停统一入口：
+    /// 插件目录变化时由 WebViewHost 调用，安装并启用后开放对应宿主能力，停用或卸载后立即收起 / 停止。
+    /// </summary>
+    internal void RefreshFeaturePluginActivation()
+    {
+        if (_isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(RefreshFeaturePluginActivation));
+            return;
+        }
+
+        RefreshCapsulePluginActivation();
+        RefreshWallpaperFeatureActivation();
+        RefreshAirPlayFeatureActivation();
+        RefreshRemoteFeatureActivation();
+    }
+
+    private void RefreshAirPlayFeatureActivation()
+    {
+        var available = _host?.FindPluginContribution(PluginContributions.FeatureAirPlay) is not null;
+        if (available == _airPlayFeatureAvailable) return;
+        _airPlayFeatureAvailable = available;
+        HostLog.Info($"[airplay] feature plugin available={available}");
+        // 停用 / 卸载投送插件：立刻断开当前所有投送，接收端回到空闲。
+        if (!available) StopAirPlayStreaming("feature-plugin-disabled");
+    }
+
+    private void RefreshRemoteFeatureActivation()
+    {
+        var available = _host?.FindPluginContribution(PluginContributions.FeatureRemote) is not null;
+        if (available != _remoteFeatureAvailable)
+        {
+            _remoteFeatureAvailable = available;
+            HostLog.Info($"[remote] feature plugin available={available}");
+        }
+        // 每次都同步一次：服务实例可能晚于本方法创建（App 在窗口显示之后才 Start）。
+        Zilux2.Remote.RemoteService.Instance?.SetFeatureAvailable(available);
+    }
+
+    /// <summary>宿主启动早期（RemoteService.Start 之后）查询某功能插件的贡献点是否可用。</summary>
+    internal bool IsFeaturePluginAvailable(string contribution) =>
+        _host?.FindPluginContribution(contribution) is not null;
+
+    private void RefreshWallpaperFeatureActivation()
+    {
+        var available = _host?.FindPluginContribution(PluginContributions.FeatureWallpaper) is not null;
+        if (available)
+        {
+            if (_wallpaperHost is null) StartWallpaperHost();
+        }
+        else if (_wallpaperHost is not null)
+        {
+            HostLog.Info("[wallpaper] feature plugin missing or disabled: stopping wallpaper host");
+            StopWallpaperHost();
+        }
+        RefreshWallpaperPluginActivation();
     }
 
     private void StartMixerRefresh()
@@ -887,6 +994,8 @@ public partial class MainWindow : Window
             : null;
         // 记下最近一次曲目：前台时先不弹，等用户最小化再补上这一条。
         _lastMediaState = state;
+        // 托盘提示卡片正开着「正在播放」时跟着切歌换内容 / 配色；没显示时这里只是空转。
+        App.Tray?.UpdateNowPlaying(state);
         var baseKey = (state.Title ?? string.Empty) + "|" + (state.Artist ?? string.Empty);
         if (!string.Equals(previousBaseKey, baseKey, StringComparison.Ordinal))
         {
@@ -904,7 +1013,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!_osdSettings.Enabled)
+        if (!OsdEffectiveEnabled)
         {
             _lastShownKey = null;
             _lastShownAsTransition = false;
@@ -953,6 +1062,7 @@ public partial class MainWindow : Window
             // Keep the child HWND hidden until content is ready; it is opaque over glass.
         };
         _host.SystemAudioOutputChanged += ShowSystemAudioOsd;
+        RefreshFeaturePluginActivation();
         StartSystemAudioWatch();
         _ = _host.InitializeAsync();
         StartStartupRevealWatchdog();
@@ -989,17 +1099,28 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ApplyMaximizedInset));
     }
 
-    // 动态壁纸 v2（docs/wallpaper-v2-spec.md §3）：软件内画布只建一次，扫描与首张壁纸由 host
-    // 自己在后台跑；窗口这边只负责把表面挂到 RootGrid 最底层，并按「有没有画面」切换 WebView2
-    // 的透明底——WebView2 是子 HWND，它不透明时下层 WPF 视频表面看不见。
+    // 动态壁纸分两层：软件内层是核心能力，始终随主窗口启动（页面用 <video> 渲染，
+    // 宿主只推状态）；真实桌面层由可安装/卸载的 wallpaper.desktop 插件页渲染。
+    // 没有该插件时只禁用桌面层，软件内壁纸照常工作。
     private void StartWallpaperHost()
     {
         if (_wallpaperHost is not null || _settings is null) return;
+        // 动态壁纸是功能插件：没装或停用时连壁纸宿主也不启动（库 / 规则 / 状态推送 / 桌面层都没有）。
+        if (_host?.FindPluginContribution(PluginContributions.FeatureWallpaper) is null) return;
         try
         {
             var host = new Zilux2.Wallpaper.WallpaperHost(_settings);
-            // 桌面层也走页面里的 <video>：把主 WebView2 的环境与导航地址借给它。
-            host.WebSurfaceSource = () => (_host?.SharedEnvironment, _host?.SharedNavigationUrl, _host?.SharedFolderPath, _host?.SharedVirtualHost);
+            host.DesktopRendererAvailable = () =>
+                _host?.FindPluginContribution(PluginContributions.WallpaperDesktop) is not null;
+            // 复用安装时已验证的插件包目录，只把包内入口映射到独立虚拟主机。
+            // 每次重建桌面表面都重新查找，卸载/换版本后旧目录不会被重新加载。
+            host.WebSurfaceSource = () =>
+            {
+                var current = _host?.FindPluginContribution(PluginContributions.WallpaperDesktop);
+                (Microsoft.Web.WebView2.Core.CoreWebView2Environment? Environment, string? NavigationUrl, string? FolderPath, string? VirtualHost) unavailable = default;
+                if (current is null || _host?.SharedEnvironment is null) return unavailable;
+                return (_host.SharedEnvironment, BuildPluginNavigationUrl(current), current.PackageDirectory, WebViewHost.WallpaperVirtualHost);
+            };
         host.OnlineSource = () => App.Online?.Endpoint is { } endpoint ? (endpoint.Port, endpoint.Token) : null;
             // 壁纸表面和桌面歌词都插在图标层正下方，谁后插谁在上面。
             // 壁纸重挂之后让歌词重新挂一次，避免壁纸把歌词盖住。
@@ -1014,6 +1135,7 @@ public partial class MainWindow : Window
             host.StateChanged += OnWallpaperStateChanged;
             host.Start();
             _wallpaperHost = host;
+            RememberWallpaperPlugin(_host?.FindPluginContribution(PluginContributions.WallpaperDesktop));
             if (App.Online is { } online)
             {
                 online.Wallpaper = host;
@@ -1024,7 +1146,8 @@ public partial class MainWindow : Window
 
             // 设置里「桌面层」开着就要在启动时自己接管，而不是等用户点一次「接管桌面」。
             // 之前只有 --wallpaper-only 分支会调 StartWallpaperDesktopHost()，普通启动一直是关的。
-            if (_settings.WallpaperSnapshot.DesktopEnabled)
+            if (_settings.WallpaperSnapshot.DesktopEnabled
+                && _host?.FindPluginContribution(PluginContributions.WallpaperDesktop) is not null)
             {
                 TryAttachDesktopWhenReady(0);
             }
@@ -1035,6 +1158,89 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string BuildPluginNavigationUrl(PluginRuntimePackage plugin)
+    {
+        var path = string.Join('/', plugin.Entry.Split('/').Select(Uri.EscapeDataString));
+        return $"https://{WebViewHost.WallpaperVirtualHost}/{path}";
+    }
+
+    private void RememberWallpaperPlugin(PluginRuntimePackage? plugin)
+    {
+        _wallpaperPluginId = plugin?.Id;
+        _wallpaperPluginVersion = plugin?.Version;
+        _wallpaperPluginDirectory = plugin?.PackageDirectory;
+    }
+
+    /// <summary>
+    /// 插件导入/卸载后调用：桌面渲染页归属插件，所以只重建桌面表面；
+    /// 软件内壁纸与宿主本身常驻，不随插件卸载而销毁。
+    /// </summary>
+    internal void RefreshWallpaperPluginActivation()
+    {
+        var plugin = _host?.FindPluginContribution(PluginContributions.WallpaperDesktop);
+        var changed = plugin is null
+            || !string.Equals(plugin.Id, _wallpaperPluginId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(plugin.Version, _wallpaperPluginVersion, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(plugin.PackageDirectory, _wallpaperPluginDirectory, StringComparison.OrdinalIgnoreCase);
+        var wasEnabled = _settings?.WallpaperSnapshot.DesktopEnabled == true;
+        RememberWallpaperPlugin(plugin);
+        if (_wallpaperHost is null || _settings is null) return;
+        if (changed && _wallpaperHost.DesktopAttached)
+        {
+            // 表面跑的是旧目录里的页面：先完整释放，换版本时随后按新目录重挂。
+            _wallpaperHost.DetachDesktop();
+        }
+        if (plugin is not null && !_wallpaperHost.DesktopAttached)
+        {
+            var want = _settings.WallpaperSnapshot.DesktopEnabled || (changed && wasEnabled);
+            if (!want) return;
+            if (!_settings.WallpaperSnapshot.DesktopEnabled)
+            {
+                // 换版本/重装：保留用户原本的「桌面层开启」意图。写入设置会触发宿主
+                // OnSettingsChanged 立即补挂；若渲染环境还没好，再由下面的重试兜底。
+                _settings.UpdateWallpaper(options => { options.DesktopEnabled = true; });
+            }
+            if (!_wallpaperHost.DesktopAttached) TryAttachDesktopWhenReady(0);
+        }
+    }
+
+    /// <summary>卸载写盘前先停下目标插件的桌面表面（插件文件即将被删，不能继续读）。</summary>
+    internal void SuspendWallpaperPlugin(string id, string version)
+    {
+        if (string.Equals(id, _wallpaperPluginId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(version, _wallpaperPluginVersion, StringComparison.OrdinalIgnoreCase)
+            && _wallpaperHost?.DesktopAttached == true)
+        {
+            _wallpaperHost.DetachDesktop();
+        }
+    }
+
+    private void StopWallpaperHost(bool notify = true)
+    {
+        var host = _wallpaperHost;
+        if (host is null) return;
+        _wallpaperHost = null;
+        _wallpaperPluginId = null;
+        _wallpaperPluginVersion = null;
+        _wallpaperPluginDirectory = null;
+        host.StateChanged -= OnWallpaperStateChanged;
+        if (App.Online is { } online) online.Wallpaper = null;
+        try
+        {
+            host.Dispose();
+        }
+        catch (Exception exception)
+        {
+            HostLog.Warn($"[wallpaper] 停止失败：{exception.GetType().Name}: {exception.Message}");
+        }
+        _host?.SetTransparentBackdrop(false);
+        if (notify)
+        {
+            NotifyWallpaperState();
+            PublishWallpaperState();
+        }
+    }
+
     /// <summary>
     /// 等主 WebView2 环境就绪再接管桌面：环境没建好时 AttachDesktop 会落到旧的
     /// WPF 位图兜底（多屏就是一片纯色）。这里每 250ms 试一次，最多 10 秒。
@@ -1042,6 +1248,10 @@ public partial class MainWindow : Window
     private void TryAttachDesktopWhenReady(int attempt)
     {
         if (_wallpaperHost is null)
+        {
+            return;
+        }
+        if (_host?.FindPluginContribution(PluginContributions.WallpaperDesktop) is null)
         {
             return;
         }
@@ -1084,8 +1294,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 软件内壁纸改由页面渲染（见 WallpaperHost.BuildLayerPayload 的说明），
-        // WPF 侧不再让窗口透明，也不再把位图铺在 WebView2 底下——那样每帧要吃掉近一个核。
+        // 软件内壁纸由页面里的 <video> 渲染（见 WallpaperHost.BuildLayerPayload 的说明），
+        // WPF 侧保持透明底、不铺位图——那样每帧要吃掉近一个核；WPF 空画布只跟随显隐状态。
         _wallpaperHost.SetVisible(visible);
         _host?.SetTransparentBackdrop(false);
         NotifyWallpaperState();
@@ -1439,6 +1649,14 @@ public partial class MainWindow : Window
         error = _liveLyricsError,
     });
 
+    /// <summary>
+    /// 桌面背景歌词 / OBS 浏览器源 / 手机遥控歌词效果舞台共用的效果插件快照：
+    /// 只含内置歌词效果的贡献、依赖与入口源码（不含桥接令牌与其它插件实现）。
+    /// </summary>
+    internal string LyricEffectPluginsSnapshotJson() =>
+        _host?.BackgroundLyricEffectsSnapshot()
+        ?? "{\"v\":1,\"type\":\"pluginRuntime\",\"event\":\"snapshot\",\"plugins\":[]}";
+
     internal void ForwardToLiveLyrics(string json)
     {
         if (string.IsNullOrWhiteSpace(json)) return;
@@ -1470,7 +1688,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                _liveLyricsServer = new LiveLyricsServer(_host.SharedFolderPath ?? AppContext.BaseDirectory);
+                _liveLyricsServer = new LiveLyricsServer(_host.SharedFolderPath ?? AppContext.BaseDirectory, LyricEffectPluginsSnapshotJson);
                 _liveLyricsUrl = _liveLyricsServer.Url;
                 _liveLyricsError = "";
                 HostLog.Info($"[liveLyrics] loopback source started port={new Uri(_liveLyricsUrl).Port}");
@@ -1506,7 +1724,8 @@ public partial class MainWindow : Window
 
         // 桌面层如果是启动早期就尝试接入，那时 WebView2 环境还没建好，会落到旧的
         // WPF 位图兜底（多屏就没画面）。环境一就绪就补一次，切回 WebView2 表面。
-        if (_settings?.WallpaperSnapshot.DesktopEnabled == true)
+        if (_settings?.WallpaperSnapshot.DesktopEnabled == true
+            && _host?.FindPluginContribution(PluginContributions.WallpaperDesktop) is not null)
         {
             try
             {
@@ -1599,6 +1818,10 @@ public partial class MainWindow : Window
             environment, _settings!, _plan, bounds.X, bounds.Y, bounds.Width, bounds.Height, screen.DeviceName);
         window.Closed += OnBackgroundLyricsClosed;
         window.InitFailed += OnBackgroundLyricsInitFailed;
+        window.LyricEffectsRequested += () =>
+        {
+            if (_host is not null) window.PostJson(_host.BackgroundLyricEffectsSnapshot());
+        };
         window.PlaybackCommandRequested += (action, positionMs, queueIndex, volume) =>
             _host?.SendPlaybackCommand(action, positionMs, queueIndex, volume);
         window.UiCommandRequested += (action) =>
@@ -1619,6 +1842,13 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(_lastMediaJson)) window.PostMediaJson(_lastMediaJson);
         HostLog.Info(
             $"[bgLyrics] desktop background window shown screen={Zilux2.Wallpaper.MonitorCatalog.Short(screen.DeviceName)} bounds={bounds.X},{bounds.Y} {bounds.Width}x{bounds.Height} total={_backgroundLyricsWindows.Count}");
+    }
+
+    internal void RefreshBackgroundLyricEffects()
+    {
+        if (_backgroundLyricsWindows.Count == 0 || _host is null) return;
+        var snapshot = _host.BackgroundLyricEffectsSnapshot();
+        foreach (var window in _backgroundLyricsWindows.Values) window.PostJson(snapshot);
     }
 
     internal void ForwardToBackgroundLyrics(string json)
@@ -1840,7 +2070,7 @@ public partial class MainWindow : Window
             StopAirPlayStreaming("minimize");
 
             // 前台时切歌被跳过了（用户看得见主界面），最小化后补一条，否则这一首就再也不会出现。
-            if (_lastShownKey != _lastTrackKey && _lastMediaState is { } media && !string.IsNullOrWhiteSpace(media.Title))
+            if (OsdEffectiveEnabled && _lastShownKey != _lastTrackKey && _lastMediaState is { } media && !string.IsNullOrWhiteSpace(media.Title))
             {
                 _lastShownKey = _lastTrackKey;
                 _lastShownAsTransition = media.Transitioning;
@@ -1917,25 +2147,7 @@ public partial class MainWindow : Window
         CloseBackgroundLyrics();
         DisposeLiveLyricsOutput();
 
-        if (_wallpaperHost is not null)
-        {
-            _wallpaperHost.StateChanged -= OnWallpaperStateChanged;
-            if (App.Online is { } online)
-            {
-                online.Wallpaper = null;
-            }
-
-            try
-            {
-                _wallpaperHost.Dispose();
-            }
-            catch (Exception exception)
-            {
-                HostLog.Warn($"[wallpaper] 释放失败：{exception.GetType().Name}: {exception.Message}");
-            }
-
-            _wallpaperHost = null;
-        }
+        StopWallpaperHost(notify: false);
 
         _systemAudioWatch?.Stop();
         _systemAudioWatch = null;
@@ -2888,6 +3100,9 @@ public partial class MainWindow : Window
     /// <summary>窗口当前是否隐藏在托盘（页面不可见，但进程、播放、热键都还在）。</summary>
     internal bool IsHiddenToTray => _isHiddenToTray;
 
+    /// <summary>最近一次页面报上来的曲目信息（托盘提示卡片用它显示当前歌名 / 歌手与封面配色）。</summary>
+    internal Zilux2.Media.MediaState? CurrentMediaState => _lastMediaState;
+
     /// <summary>第一次隐藏到托盘时触发，托盘服务用它弹一次气泡提示（只弹一次）。</summary>
     internal event EventHandler? HiddenToTray;
 
@@ -3091,19 +3306,10 @@ public partial class MainWindow : Window
         {
             if (_wallpaperHost is null) StartWallpaperHost();
             if (_wallpaperHost is null) return;
+            if (_host?.FindPluginContribution(PluginContributions.WallpaperDesktop) is null) return;
 
-            // 桌面层需要 UI 线程上的 Dispatcher，等一次 Loaded 之后再挂。
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-            {
-                try
-                {
-                    _wallpaperHost?.AttachDesktop();
-                }
-                catch (Exception exception)
-                {
-                    HostLog.Warn($"[wallpaper] desktop attach failed: {exception.Message}");
-                }
-            }));
+            // 轻量自启也要等桌面插件页的 WebView2 环境就绪后再接管，避免退回旧的软件内绘制宿主。
+            TryAttachDesktopWhenReady(0);
         }
         catch (Exception exception)
         {
@@ -3534,8 +3740,9 @@ public partial class MainWindow : Window
         var next = _settings?.OsdSnapshot ?? new OsdSettings();
         next.HoldMs = Math.Clamp(next.HoldMs, 1500, 6000);
         _osdSettings = next;
+        var effectiveEnabled = next.Enabled && _capsulePluginAvailable;
 
-        if (next.Enabled && next.SystemVolumeKeys)
+        if (effectiveEnabled && next.SystemVolumeKeys)
         {
             InstallVolumeKeyHook();
         }
@@ -3544,13 +3751,14 @@ public partial class MainWindow : Window
             UninstallVolumeKeyHook();
         }
 
-        if (next.Enabled && !previous.Enabled)
+        if (effectiveEnabled && !_osdEffectiveEnabled)
         {
             _lastShownKey = null;
             _lastShownAsTransition = false;
         }
+        _osdEffectiveEnabled = effectiveEnabled;
 
-        if (!next.Enabled)
+        if (!effectiveEnabled)
         {
             _osdFullscreenSuppressed = false;
             StopOsdFullscreenWatch();
@@ -3569,11 +3777,11 @@ public partial class MainWindow : Window
         if (_systemAudioOsd is { } osd)
         {
             osd.SetThemeDark(ResolveNativeDark());
-            osd.ApplySettings(next);
+            osd.ApplySettings(EffectiveOsdSettings());
             osd.SetFullscreenSuppressed(_osdFullscreenSuppressed);
         }
 
-        HostLog.Info($"[osd] settings reason={reason} enabled={next.Enabled} hover={next.HoverControls} " +
+        HostLog.Info($"[osd] settings reason={reason} enabled={effectiveEnabled} settingEnabled={next.Enabled} capsulePlugin={_capsulePluginAvailable} hover={next.HoverControls} " +
             $"lyrics={next.ShowLyrics} spectrum={next.ShowSpectrum} volumeKeys={next.SystemVolumeKeys} " +
             $"avoidFullscreen={next.AvoidFullscreen} screenshots={next.ShowInScreenshots} holdMs={next.HoldMs} " +
             $"hook={_volumeKeyHook is not null} fullscreen={_osdFullscreenSuppressed}");
@@ -3601,7 +3809,7 @@ public partial class MainWindow : Window
 
     private void UpdateOsdFullscreenSuppression()
     {
-        if (!_osdSettings.Enabled || !_osdSettings.AvoidFullscreen)
+        if (!OsdEffectiveEnabled || !_osdSettings.AvoidFullscreen)
         {
             if (_osdFullscreenSuppressed)
             {
@@ -3654,7 +3862,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void InstallVolumeKeyHook()
     {
-        if (!_osdSettings.Enabled || !_osdSettings.SystemVolumeKeys)
+        if (!OsdEffectiveEnabled || !_osdSettings.SystemVolumeKeys)
         {
             UninstallVolumeKeyHook();
             return;
@@ -3686,7 +3894,7 @@ public partial class MainWindow : Window
 
     private void HandleVolumeKey(string action)
     {
-        if (!_osdSettings.Enabled || !_osdSettings.SystemVolumeKeys)
+        if (!OsdEffectiveEnabled || !_osdSettings.SystemVolumeKeys)
         {
             return;
         }

@@ -1,0 +1,259 @@
+/* 「原版磁贴」：排版模式里仍由原版模块渲染的卡片，按 GitHub 原版首页的尺寸与外观呈现。 */
+.tile.is-native-original {
+  --home-card: linear-gradient(155deg, #191c25 18%, color-mix(in srgb, var(--accent, #7c8cff) 13%, #12151c));
+  --home-border: rgb(255 255 255 / .11);
+  --text: #f2f3f6;
+  --muted: #9299a8;
+  --print-color: #60bfa8;
+  --print-ink: #23464b;
+  container: home-card / size;
+  border-width: 0;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: var(--text);
+  overflow: visible;
+}
+.tile.is-native-original[data-native-module="radar"] { --print-color: #a08bc9; --print-ink: #46385d; }
+.tile.is-native-original[data-native-module="collection:qq"] { --print-color: #d693a8; --print-ink: #664254; }
+.tile.is-native-original[data-native-module="collection:kugou"] { --print-color: #83acce; --print-ink: #304d61; }
+.tile.is-native-original[data-native-module="collection:soda"] { --print-color: #d5ac6f; --print-ink: #6b5326; }
+.tile.is-native-original:hover { transform: none; box-shadow: none !important; border-color: transparent !important; }
+.tile.is-native-original > .tile-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+  opacity: 1;
+  filter: none;
+}
+.tile.is-native-original .home.home-native-slot {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text);
+  background: transparent;
+  border-radius: inherit;
+}
+.tile.is-native-original .home.home-native-slot > * { margin-top: 0 !important; margin-bottom: 0 !important; min-width: 0; max-width: 100%; }
+
+/* ── 今日推荐 / 私人雷达 ─────────────────────────────────── */
+.tile.is-native-original .home-native-slot > .home-daily { height: 100%; min-height: 0; padding-top: 0; }
+.tile.is-native-original .home-native-slot > .home-daily > .daily-card {
+  height: 100%;
+  min-height: 0;
+  padding: 14px clamp(15px, 1.3vw, 22px);
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 1.8vw, 30px);
+}
+.tile.is-native-original .home-native-slot > .home-daily .daily-deck {
+  flex: none;
+  width: clamp(84px, 17.4cqi, 130px);
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0;
+  align-self: center;
+}
+.tile.is-native-original .home-native-slot > .home-daily .daily-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0;
+}
+.tile.is-native-original .home-native-slot > .home-daily .daily-title {
+  display: block;
+  font-size: clamp(18px, 2.8cqi, 21px);
+  line-height: 1.25;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile.is-native-original .home-native-slot > .home-daily .daily-meta { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile.is-native-original .home-native-slot > .home-daily .daily-actions { margin-top: 8px; gap: 10px; flex-wrap: wrap; }
+@container home-card (width >= 700px) {
+  .tile.is-native-original .home-native-slot > .home-daily > .daily-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    align-content: center;
+    column-gap: clamp(20px, 2vw, 34px);
+    row-gap: 2px;
+  }
+  .tile.is-native-original .home-native-slot > .home-daily .daily-deck { grid-column: 1; grid-row: 1 / -1; align-self: center; margin: 0; }
+  .tile.is-native-original .home-native-slot > .home-daily .daily-body { display: contents; }
+  .tile.is-native-original .home-native-slot > .home-daily .daily-kicker { grid-column: 2 / -1; grid-row: 1; }
+  .tile.is-native-original .home-native-slot > .home-daily .daily-title { grid-column: 2; grid-row: 2; }
+  .tile.is-native-original .home-native-slot > .home-daily .daily-actions { grid-column: 3; grid-row: 2; margin: 0; align-self: center; flex-wrap: nowrap; }
+  .tile.is-native-original .home-native-slot > .home-daily .daily-meta { grid-column: 2 / -1; grid-row: 3; }
+}
+
+/* ── 平台收藏（叠放封面 + 纵向按钮列） ───────────────────── */
+.tile.is-native-original .home-native-slot > .home-liked { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.tile.is-native-original .home-native-slot > .home-liked > .daily-card {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  padding: 12px 14px;
+  gap: 10px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-deck {
+  flex: none;
+  width: clamp(62px, 28.5cqi, 80px);
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0 25px 0 0;
+  align-self: center;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-cover:not(.daily-cover-0):not(.is-ghost) { display: block; }
+.tile.is-native-original .home-native-slot > .home-liked .daily-deck .daily-cover-0 {
+  border: 3px solid white;
+  border-radius: 4px 10px 4px 8px;
+  box-shadow: 1px 1px 0 1px var(--print-ink), 4px 5px 0 var(--print-color);
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-play { left: 4px; bottom: 4px; width: 24px; height: 24px; }
+.tile.is-native-original .home-native-slot > .home-liked .daily-play svg { width: 12px; height: 12px; }
+.tile.is-native-original .home-native-slot > .home-liked .daily-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-kicker {
+  font-size: 9.5px;
+  line-height: 1.3;
+  letter-spacing: .08em;
+  gap: 3px;
+  padding: 3px 10px 3px 7px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-kicker svg { width: 10px; height: 10px; flex: none; }
+.tile.is-native-original .home-native-slot > .home-liked .daily-title {
+  display: block;
+  font-size: clamp(14px, 5.8cqi, 16px);
+  line-height: 1.25;
+  font-weight: 800;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-meta {
+  font-size: 11px;
+  line-height: 1.35;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-actions {
+  flex-direction: column;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin: 7px 0 0 18px;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-actions .ui-btn {
+  flex: none;
+  height: auto;
+  min-height: 33px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.2;
+  gap: 4px;
+}
+.tile.is-native-original .home-native-slot > .home-liked .daily-actions .ui-btn svg { width: 14px; height: 14px; }
+
+/* ── 最近播放（无卡片底的原版列表） ───────────────────────── */
+.tile.is-native-original .home-native-slot[data-original-module="recent"] { overflow: hidden; padding: 0; border: 0; background: transparent; }
+.tile.is-native-original .home-native-slot > .home-recent { flex: 1 1 auto; display: flex; flex-direction: column; height: 100%; min-height: 0; margin: 0; }
+.tile.is-native-original .home-native-slot > .home-recent > .ui-section-head { flex: none; margin: 0 0 14px; align-items: baseline; justify-content: space-between; }
+.tile.is-native-original .home-native-slot > .home-recent .ui-section-title { font-size: 18px; font-weight: 650; }
+.tile.is-native-original .home-native-slot > .home-recent .recent-strip {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto !important;
+  max-height: none !important;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: auto;
+}
+.tile.is-native-original .home-native-slot > .home-recent .recent-item { height: 32px; min-height: 32px; padding: 1px 4px; border-radius: 8px; gap: 9px; }
+.tile.is-native-original .home-native-slot > .home-recent .recent-item:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.tile.is-native-original .home-native-slot > .home-recent .recent-thumb { width: 29px; height: 29px; border-radius: 7px; }
+.tile.is-native-original .home-native-slot > .home-recent .recent-name { font-size: 12.5px; font-weight: 600; }
+.tile.is-native-original .home-native-slot > .home-recent .recent-artist { font-size: 11.5px; color: var(--muted); }
+
+/* ── 汽水音乐 ─────────────────────────────────────────────── */
+.tile.is-native-original .home-native-slot[data-original-module="soda"] { padding: 0; }
+.tile.is-native-original .home-native-slot > .soda-listen { flex: 1 1 auto; display: flex; flex-direction: column; gap: 0; min-height: 0; height: 100%; margin: 0; }
+.tile.is-native-original .home-native-slot > .soda-listen > .ui-section-head { flex: none; margin: 0 0 14px; align-items: baseline; }
+.tile.is-native-original .home-native-slot > .soda-listen > .ui-section-head .ui-section-title { font-size: 18px; font-weight: 650; }
+.tile.is-native-original .home-native-slot > .soda-listen .soda-modes { flex: 1 1 auto; min-height: 0; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tile.is-native-original .home-native-slot > .soda-listen .soda-modes button { padding: 17px 20px; border-radius: 12px; gap: 10px; min-height: 0; }
+.tile.is-native-original .home-native-slot > .soda-listen .soda-modes strong { font-size: 16px; font-weight: 700; }
+.tile.is-native-original .home-native-slot > .soda-listen .soda-modes small { font-size: 12px; color: var(--muted); }
+.tile.is-native-original .home-native-slot > .soda-listen .home-provider-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.tile.is-native-original .home-native-slot > .soda-listen .home-provider-body:empty { display: none; }
+
+/* ── 平台推荐：卡片行 / 歌单架 ───────────────────────────── */
+.tile.is-native-original .home-native-slot > .home-provider,
+.tile.is-native-original .home-native-slot > .ui-section {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+}
+.tile.is-native-original .home-native-slot > .ui-section > .ui-section-head { flex: none; margin-bottom: 10px; }
+.tile.is-native-original .home-native-slot > .home-provider > .home-provider-body { flex: 1 1 auto; min-height: 0; margin: 0; overflow: hidden; }
+.tile.is-native-original .home-native-slot > .home-provider .home-provider-panel { height: 100%; }
+.tile.is-native-original .home-native-slot > .home-provider .home-collections { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; height: 100%; }
+.tile.is-native-original .home-native-slot > .home-provider .home-collections > * { height: 100%; min-width: 0; }
+.tile.is-native-original .home-native-slot > .home-provider .home-collections .daily-card { height: 100%; min-height: 0; padding: 8px 16px; gap: clamp(14px, 1.5vw, 24px); }
+.tile.is-native-original .home-native-slot > .home-provider .home-collections .daily-deck { width: clamp(70px, 6.4vw, 96px); height: auto; aspect-ratio: 1; margin-right: 18px; }
+.tile.is-native-original .home-native-slot > .home-provider .ui-scroller { flex: 1 1 auto; min-height: 0; padding: 2px 2px 2px; overflow-x: auto; overflow-y: hidden; }
+.tile.is-native-original .home-native-slot > .ui-section > .ui-scroller { flex: 1 1 auto; min-height: 0; padding: 2px 2px 2px; overflow-x: auto; overflow-y: hidden; }
+.tile.is-native-original .home-native-slot > .home-native-stack { display: flex; flex-direction: column; gap: 14px; height: 100%; overflow-y: auto; }
+.tile.is-native-original .home-native-slot > .home-native-stack > * { margin-top: 0 !important; }
+
+/* 高度较紧的平台推荐（网易云推荐默认 165px 高）：把卡片收紧到与原版一致的视觉比例。 */
+@container home-card (height < 182px) {
+  .tile.is-native-original .home-native-slot > .home-provider > .ui-section-head { margin-bottom: 10px; }
+  .tile.is-native-original .home-native-slot > .home-provider .home-collections .daily-deck { width: 88px; }
+}

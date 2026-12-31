@@ -20,11 +20,11 @@ test('countdown has 12 deterministic styles, follows the lyric clock and fades o
 });
 for(const mode of ['flow','overlap','wenflash'])test(mode+' hands off to the preloaded next surface',async()=>{
  let now=0,nextTrack={source:'qq',id:'B',title:'B',artist:'Artist'},state={track:{source:'qq',id:'A'},positionMs:6000,playing:true};
- const listeners=new Set(),raf=new Map(),scenes=[];let nextRaf=0,loads=0;
+ const listeners=new Set(),raf=new Map(),scenes=[],themeModes=[];let nextRaf=0,loads=0;
  const node=()=>({style:{},classList:{add(){},remove(){},toggle(){}},append(){},remove(){}});
  const exports={};
  const makeSurface=(onPainted,_onError,recordUsage)=>{
-    const value={root:node(),disposed:false,usage:recordUsage,positions:[],setSong:input=>value.song=input,setPalette(){},setTheme(){},refresh(){},setUsageRecording:enabled=>value.usage=enabled,resize:()=>Promise.resolve().then(onPainted),update:position=>value.positions.push(position),dispose:()=>{value.disposed=true;}};scenes.push(value);return value;
+    const value={root:node(),disposed:false,usage:recordUsage,positions:[],setSong:input=>value.song=input,setPalette(){},setTheme:theme=>value.theme=theme,refresh(){},setUsageRecording:enabled=>value.usage=enabled,resize:()=>Promise.resolve().then(onPainted),update:position=>value.positions.push(position),dispose:()=>{value.disposed=true;}};scenes.push(value);return value;
    };
  vm.runInNewContext(moduleCode('flow'),{
   exports,console,URLSearchParams,window:{location:{search:''}},document:{hidden:false,createElement:node},performance:{now:()=>now},
@@ -34,10 +34,12 @@ for(const mode of ['flow','overlap','wenflash'])test(mode+' hands off to the pre
    if(specifier==='./player')return {playerState:()=>state,lyricClockPositionMs:()=>state.positionMs,lyricClockRate:()=>state.rate??1,onPlayer:fn=>{listeners.add(fn);fn();return()=>listeners.delete(fn);},peekUpcoming:()=>nextTrack?{track:nextTrack}:null,getTransitionTarget:()=>null};
    if(specifier==='./pageLifecycle')return {pageVisible:()=>true,registerPage(){}};
    if(specifier==='./perfProbe')return {perfOn:()=>false,perfEvent(){},perfMark(){},perfMarkSlow(){},perfTime:(n,run)=>run(),perfTimeAsync:(n,run)=>run(),startPerfMonitor(){}};
-   if(specifier==='./lyricStage')return {lumiereThemeForCover:()=>({backgroundColor:'#000000',primaryColor:'#ffffff',accentColor:'#ffffff',secondaryColor:'#ffffff',fontStyle:'sans',animationIntensity:1})};
+   if(specifier==='./lyricStage')return {lumiereThemeForCover:(_bg,_palette,_text,fontMode)=>{if(fontMode)themeModes.push(fontMode);return {backgroundColor:'#000000',primaryColor:'#ffffff',accentColor:'#ffffff',secondaryColor:'#ffffff',fontFamily:fontMode?fontMode+' font':undefined,fontStyle:'sans',animationIntensity:1};}};
+   if(specifier==='./lyricFont')return {lyricDominantLang:()=> 'en',lyricFontFamilyForMode:()=>''};
    if(specifier==='./crossfadeDeck')return {readCrossfadeDebug:()=>({phase:'prepared',nextTitle:'B',bStartFileMs:2500})};
    if(specifier==='./coverColors')return {coverColorsOf:async()=>({palette:['#123456']}),fallbackColors:()=>({palette:['#123456']})};
    if(specifier==='./overlapScene')return {createOverlapScene:makeSurface,createWenflashScene:makeSurface};
+   if(specifier==='./lyricTransparency')return {isLyricEffectTransparent:()=>false,onLyricEffectTransparency:()=>()=>{}};
    throw new Error(specifier);
   },
  });
@@ -50,6 +52,8 @@ for(const mode of ['flow','overlap','wenflash'])test(mode+' hands off to the pre
   assert.equal(scenes.length,0);assert.equal(loads,0);
  }
  stage.setSong(song('A'));stage.activate();await flush();
+ assert.ok(themeModes.includes(mode),mode+' must resolve its own font slot');
+ assert.equal(scenes[0].theme.fontFamily,mode+' font',mode+' scene theme must carry its own font');
  listeners.forEach(fn=>fn());await flush();
  assert.equal(loads,1);assert.equal(scenes.length,2);assert.equal(scenes[1].song.trackKey,'qq:B');
  assert.ok(scenes[1].positions.includes(2500),'planned crossfade entry was not pre-rendered');assert.equal(scenes[1].usage,false);

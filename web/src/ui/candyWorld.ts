@@ -20,6 +20,7 @@ import { layout } from './candyLayout';
 import { paletteFor } from './candyPalette';
 import { confectionery, sculpt, guidingStar } from './candyJewels';
 import { candySky } from './candySky';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
 import {
   itinerary,
   rotationPool,
@@ -42,7 +43,16 @@ import { outline, subtitle, typeset } from './candyPrint';
 const { sin, cos } = Math;
 
 export function candyWorld(canvas: HTMLCanvasElement) {
-  const renderer = new T.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
+  const renderer = new T.WebGLRenderer({
+    canvas,
+    antialias: false,
+    alpha: true,
+    premultipliedAlpha: true,
+    powerPreference: 'high-performance',
+  });
+  // 透明模式靠画布自带的 alpha 透出页面背景；非透明模式下天空画板会把整个画布写满，视觉与 alpha:false 一致。
+  renderer.setClearColor(0x000000, 0);
+  renderer.setClearAlpha(0);
   // Opening lyrics compiles the candy scene's shader programs synchronously on its first frames.
   // Three's optional diagnostic log fetch blocks that frame even when every shader is healthy.
   renderer.debug.checkShaderErrors = false;
@@ -231,9 +241,18 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       solo,
       guide,
       background,
-      paintBackground(phase: number, opacity: number, frame: ReturnType<typeof backdropFrame>, breathing: number) {
+      setSceneryVisible(visible: boolean) {
+        landscape?.setBackgroundVisible(visible);
+      },
+      paintBackground(
+        phase: number,
+        opacity: number,
+        frame: ReturnType<typeof backdropFrame>,
+        breathing: number,
+        hide = false,
+      ) {
         if (!background) return;
-        background.visible = opacity > 0.001;
+        background.visible = !hide && opacity > 0.001;
         if (!background.visible) return;
         const height = -2 * background.position.z * Math.tan((camera.fov * Math.PI) / 360);
         background.scale.set(height * frame.width, height * frame.height, 1);
@@ -549,6 +568,13 @@ export function candyWorld(canvas: HTMLCanvasElement) {
   }
   const target = new T.Vector3(),
     forward = new T.Vector3();
+  let lastDraw: [LumiereSongInput, number, CandyOptions, number, boolean, CoverColors | null] | null = null;
+  // 画布 / 预览容器上的透明状态类：CSS 据此撤掉舞台与预览外框的底色。
+  function syncTransparency(on: boolean) {
+    if (canvas.classList.contains('is-lyric-transparent') !== on) canvas.classList.toggle('is-lyric-transparent', on);
+    const host = canvas.closest<HTMLElement>('.ts-preview-stage');
+    if (host && host.classList.contains('is-lyric-transparent') !== on) host.classList.toggle('is-lyric-transparent', on);
+  }
   function draw(
     song: LumiereSongInput,
     ms: number,
@@ -557,6 +583,8 @@ export function candyWorld(canvas: HTMLCanvasElement) {
     reduced = false,
     cover: CoverColors | null = null,
   ) {
+    const transparent = isLyricEffectTransparent('candy');
+    syncTransparency(transparent);
     const pool = [
       opts.guideIds,
       opts.dropEnabled,
@@ -765,12 +793,13 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       panY: (target.y - (a.y + (b.y - a.y) * (position - idx)) * spacing) / 1000,
     });
     for (const [i, board] of boards) {
+      board.setSceneryVisible(!transparent);
       if (!board.background) continue;
       const phase = position - i;
       const opacity = backdropOpacity(phase, path[idx].deep || path[idx].drop, !!boards.get(i + 1)?.background);
-      board.paintBackground(phase, opacity, frame, 1 + 0.019 * light * motion + 0.016 * pulse);
+      board.paintBackground(phase, opacity, frame, 1 + 0.019 * light * motion + 0.016 * pulse, transparent);
     }
-    if (motion && (path[idx].deep || path[idx].drop))
+    if (motion && !transparent && (path[idx].deep || path[idx].drop))
       (tunnel ??= candyTunnel(scene)).frame(
         path[idx],
         path[idx + 1],
@@ -786,24 +815,43 @@ export function candyWorld(canvas: HTMLCanvasElement) {
       tunnel.dispose();
       tunnel = undefined;
     } else tunnel?.hide();
-    sky.update(
-      tones[idx],
-      tones[idx + 1],
-      ease(position - idx),
-      sec,
-      camera.aspect,
-      target.x / width,
-      target.y / 1000,
-      pulse * 0.35 + sustain * follow + light * 0.64,
-      frame,
-    );
+    sky.setVisible(!transparent);
+    if (!transparent)
+      sky.update(
+        tones[idx],
+        tones[idx + 1],
+        ease(position - idx),
+        sec,
+        camera.aspect,
+        target.x / width,
+        target.y / 1000,
+        pulse * 0.35 + sustain * follow + light * 0.64,
+        frame,
+      );
     renderer.render(scene, camera);
+    lastDraw = [song, ms, opts, energy, reduced, cover];
   }
+  // 设置面板预览在暂停且稳定后不再由 worldPreview 逐帧调 draw；透明开关变化时用上一帧参数立即重绘，
+  // 让切开关的瞬间就能看到效果，而不必等待下一次播放或调整滑块。画布 / 预览容器类名也在这里同步。
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'candy') return;
+    const on = isLyricEffectTransparent('candy');
+    syncTransparency(on);
+    if (!lastDraw || !canvas.isConnected) return;
+    try {
+      draw(...lastDraw);
+    } catch (error) {
+      console.warn('[糖果飞行] 透明背景切换重绘失败', error);
+    }
+  });
   return {
     draw,
     resize,
     clear,
     dispose() {
+      offTransparency();
+      lastDraw = null;
+      syncTransparency(false);
       clear();
       tunnel?.dispose();
       kit.dispose();

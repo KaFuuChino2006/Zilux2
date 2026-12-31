@@ -476,13 +476,13 @@
 }
 
 /* Let home cards scroll behind the fixed header while preserving their initial position. */
-.app:not(.is-mg-mode) .stage:has(> .home-host:not(.is-hidden) .ui-page.home) {
+.app:not(.is-mg-mode) .stage.has-home-visible {
   overflow: visible;
 }
-.app:not(.is-mg-mode) .stage > .home-host:has(.ui-page.home) {
+.app:not(.is-mg-mode) .stage > .home-host:not(.is-home-tiles):has(.ui-page.home) {
   top: calc(-1 * var(--topbar-total));
 }
-.app:not(.is-mg-mode) .stage > .home-host:not(.is-hidden) .ui-page.home::before {
+.app:not(.is-mg-mode) .stage > .home-host:not(.is-hidden):not(.is-home-tiles) .ui-page.home::before {
   content: '';
   flex: 0 0 var(--topbar-total);
   pointer-events: none;
@@ -520,7 +520,7 @@
 /* 内容页（墙面：全部歌曲 / 歌单 / 喜欢 / 本地库 / 探索 …）和首页一样能滚到窗口最顶：
    滚动容器向上探过顶栏，多出来的那段用 padding 补回去，首屏位置不变；
    滚起来内容就从顶栏下层穿过，而不是被压在顶栏下沿。 */
-.app:not(.is-mg-mode) .stage:has(> .wall:not(.is-hidden)) {
+.app:not(.is-mg-mode) .stage.has-wall-visible {
   overflow: visible;
 }
 .app:not(.is-mg-mode) .stage > .wall:not(.is-hidden) {
@@ -535,7 +535,7 @@
 }
 
 /* 动态壁纸页同理：整页向上探过顶栏，工具栏跟内容一起滚（不吸顶，理由同上）。 */
-.app:not(.is-mg-mode) .stage:has(> .wallpaper-host:not(.is-hidden)) {
+.app:not(.is-mg-mode) .stage.has-wallpaper-visible {
   overflow: visible;
 }
 .app:not(.is-mg-mode) .stage > .wallpaper-host:not(.is-hidden) .wallpaper-page {

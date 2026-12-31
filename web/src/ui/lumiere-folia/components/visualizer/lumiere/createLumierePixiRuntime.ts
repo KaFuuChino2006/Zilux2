@@ -2,6 +2,7 @@
 import type { MotionValue } from '../../../shims/framer-motion';
 import type { Filter } from 'pixi.js';
 import type { AudioBands, LumiereTuning, Theme } from '../../../types';
+import { isLyricEffectTransparent } from '../../../../lyricTransparency';
 import { PixiSceneCache } from '../pixiSceneCache';
 import { loadPixi } from '../pixi/loadPixi';
 import { linkPixiPrograms } from '../pixi/pixiProgramLinks';
@@ -294,6 +295,9 @@ export class LumierePixiRuntime {
         const { program, theme } = this.options.song;
         // 暗场强度每帧从共享 tuning 现读：拖滑块不重建场景；场景还没建好的第一帧也已经铺上。
         this.darkField.update(theme, this.sceneTuning.darkField, this.width, this.height);
+        // 透明背景模式：暗场层只是效果自己的整屏底色，不是歌词前景；隐藏它但不重建运行时，
+        // 也不改用户的暗场强度设置，关掉透明后下一次 update 会按原设置恢复。
+        this.darkField.view.visible = !isLyricEffectTransparent('text');
         const frames = resolveLumiereSceneFrames(program, time, !this.options.staticMode);
         let builtThisFrame = false;
         if (frames.activeIndex !== this.activeIndex) {

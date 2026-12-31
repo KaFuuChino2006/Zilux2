@@ -275,7 +275,7 @@ export interface OverlapSettings {
   singShake: number;
   /** 近景浮尘：镜头前一两粒极近的浮尘，化成一团大而淡的光斑。 */
   foreBokeh: number;
-  /** 第一句唱词前与全曲唱完后各显示一次歌名卡（只显示歌名，不带词曲署名）。 */
+  /** 第一句唱词前与全曲唱完后各显示一次歌名卡（歌名、歌手和专辑）。 */
   titleCard: boolean;
   /** 镜头运动时散落的墨尘/墨溅/字屑。 */
   showDebris: boolean;
@@ -654,7 +654,7 @@ export const OVERLAP_SWITCHES: [OverlapSwitchKey, string, string, string][] = [
   ['showLightDust', '浮尘', '装饰', '光柱里缓慢上浮的微粒：越靠近光池越清楚，落在暗处几乎看不见'],
   ['showWindowLight', '窗外光影', '装饰', '整屏一层缓慢横移的窗棂阴影：不跟镜头走，属于房间；带 multiply 混合，字也跟着变暗'],
   ['showWave', '声纹波带', '装饰', '画面下缘一条随唱字密度起伏的连续波线'],
-  ['titleCard', '曲名卡', '文字', '第一句唱词开口前与全曲唱完后，各显示一次歌名卡，样式跟随当前风格预设'],
+  ['titleCard', '曲名卡', '文字', '第一句唱词开口前与全曲唱完后，显示歌名、歌手和专辑，样式跟随当前风格预设'],
 ];
 
 export const OVERLAP_SETTINGS_KEY = 'zilux2.overlapSettings';

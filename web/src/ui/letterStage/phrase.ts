@@ -8,6 +8,7 @@ import type { StageGlyphPlacement } from './layout';
 import { hashStageSeed, sample } from './inkMath';
 
 export interface Phrase {
+    songCard?:boolean;
     id:string; startTime:number; endTime:number; lyricEndTime:number; holdUntil:number;
     exitAt?:number; scatterAt?:number; slices:{lineIndex:number;segmentStart:number}[];
 }

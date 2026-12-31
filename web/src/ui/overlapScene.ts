@@ -13,6 +13,7 @@ import {
 } from './overlapSettings';
 import { onPlayer, playerState } from './player';
 import { onlineArtwork } from '../online/artwork';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
 import type { StageTheme as Theme } from './lyricStage';
 
 export function createWenflashScene(onPainted: () => void, onError: (error: unknown) => void) {
@@ -64,6 +65,14 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
   coverScrim.hidden = true;
   type.root.insertBefore(coverScrim, coverLayer.nextSibling);
   let coverUrl = '';
+  // 透明背景模式按效果 id 独立判断（重合 'overlap' / 文闪 'wenflash'）：
+  // 只跳过本场景自绘的封面层、压暗层和根底色，不改用户的背景来源设置。
+  let transparentApplied: boolean | null = null;
+  const applyTransparencyClasses = (on: boolean): void => {
+    type.root.classList.toggle('is-lyric-transparent', on);
+    const host = type.root.parentElement;
+    if (host?.classList.contains('ts-preview-stage')) host.classList.toggle('is-lyric-transparent', on);
+  };
   // 需要自己垫封面底的两档：
   // 1) 文闪「背景来源＝封面」——文闪一路都自己画；
   // 2) 重合「跟随主题」在桌面背景歌词窗里——软件内靠页面那层 .lyrics-bg，
@@ -73,7 +82,7 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
     return overlapSettings().backdrop === 'theme' && bgLyricsScene();
   };
   const syncCoverBackdrop = (): void => {
-    const wanted = coverWanted();
+    const wanted = coverWanted() && !isLyricEffectTransparent(owner);
     coverLayer.classList.toggle('is-lyrics-sync', !glyphsOnly);
     coverScrim.hidden = !(wanted && !glyphsOnly);
     if (!wanted) {
@@ -95,7 +104,15 @@ export function createOverlapScene(onPainted: () => void, onError: (error: unkno
   // 桌面背景歌词窗（壁纸模式）：页面把 .lyrics-view 的底色与 .lyrics-bg 都关成透明，
   // 免得挡住桌面壁纸。画布效果在这一窗里就没有「底下那层」了，需要自己垫。
 const paintBackdrop = () => {
+    const transparent = isLyricEffectTransparent(owner);
+    transparentApplied = transparent;
+    applyTransparencyClasses(transparent);
     syncCoverBackdrop();
+    if (transparent) {
+      type.root.style.backgroundColor = 'transparent';
+      if (glyphsOnly) document.documentElement.classList.remove('is-wenflash-cover');
+      return;
+    }
     if (!glyphsOnly) {
       const mode = overlapSettings().backdrop;
       // 「跟随主题」在软件内是透明的：让 .lyrics-view 自己的底色/封面透上来。
@@ -120,6 +137,15 @@ const paintBackdrop = () => {
           ? '#ffffff'
           : 'transparent';
   };
+  const syncTransparency = (): void => {
+    const on = isLyricEffectTransparent(owner);
+    applyTransparencyClasses(on);
+    if (on !== transparentApplied) paintBackdrop();
+  };
+  // 拨动开关时立刻重画背景层并同步预览宿主类；update 里也会兜底同步（见下）。
+  const stopTransparencyWatch = onLyricEffectTransparency((id) => {
+    if (id === owner) syncTransparency();
+  });
   const refreshSplit = () => {
     const update = () => {
       setFxOwner(owner);
@@ -229,6 +255,10 @@ const paintBackdrop = () => {
   // 换歌/重排不会重建 root，指针监听一直有效。
   return {
     ...type,
+    update(ms: number) {
+      syncTransparency();
+      type.update(ms);
+    },
     refreshStyle: refreshSplit,
     setUsageRecording() {},
     setTheme(theme: Theme) {
@@ -238,6 +268,8 @@ const paintBackdrop = () => {
     dispose() {
       unbindManualCamera();
       stopCoverWatch();
+      stopTransparencyWatch();
+      applyTransparencyClasses(false);
       coverLayer.remove();
       if (glyphsOnly) document.documentElement.classList.remove('is-wenflash-cover');
       if (glyphsOnly) window.removeEventListener(WENFLASH_SPLIT_EVENT, refreshSplit);

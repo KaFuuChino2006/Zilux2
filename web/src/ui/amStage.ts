@@ -7,7 +7,8 @@ import { probeStreamSpec, type StreamSpec } from '../online/streamSpec';
 import { probeLiveBitrate } from '../online/streamBitrate';
 import { onlineArtwork } from '../online/artwork';
 import { amSettings, type AmSettings } from './amSettings';
-import { lyricDominantLang } from './lyricFont';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import { applyLyricFontScope, lyricDominantLang } from './lyricFont';
 import { audioSpectrum, playbackAnalyser } from '../core/audioTap';
 import { getSettings } from '../core/settings';
 
@@ -387,6 +388,7 @@ export class AmStage {
   // 而同一帧前面刚写过进度条宽度。这里用 ResizeObserver 缓存。
   private clipHeight = 560;
   private lastProgressPct = '';
+  private readonly offTransparency: () => void;
 
   constructor() {
     const root = document.createElement('div');
@@ -669,6 +671,11 @@ export class AmStage {
 
     root.append(bg, body, queue);
     this.root = root;
+    this.refreshFont();
+    this.syncTransparency();
+    this.offTransparency = onLyricEffectTransparency((id) => {
+      if (id === 'am' && !this.disposed) this.syncTransparency();
+    });
     let lyricsVisible = true;
     try {
       lyricsVisible = localStorage.getItem('zilux2.amLyricsVisible') !== '0';
@@ -773,6 +780,17 @@ export class AmStage {
   }
 
   /** 背景层：直接用封面原图（色雾与暗角由 .am-wash / .am-veil 两层负责）。 */
+  /**
+   * 透明背景模式：挂独立覆盖类，由 CSS 隐藏整层 .am-bg（封面虚化、wash、veil、glow）
+   * 并把根底色覆盖为透明；不改用户的背景模糊/亮度/旋转设置，文字与封面卡保持不动。
+   */
+  private syncTransparency(): void {
+    const on = isLyricEffectTransparent('am');
+    this.root.classList.toggle('is-lyric-transparent', on);
+    const host = this.root.parentElement;
+    if (host?.classList.contains('ts-preview-stage')) host.classList.toggle('is-lyric-transparent', on);
+  }
+
   /** 外部喂进来的频谱（背景歌词窗），没有就用本地分析器。 */
   setExternalSpectrum(bands: number[] | null): void {
     this.externalBands = Array.isArray(bands) && bands.length > 0 ? bands.slice(0, 16) : null;
@@ -1042,6 +1060,7 @@ export class AmStage {
     this.root.classList.toggle('is-no-trans', !settings.showTrans);
     this.root.classList.toggle('is-hot-gold', settings.hotGold);
     this.lead.style.display = settings.showDots ? '' : 'none';
+    this.syncTransparency();
   }
 
   update(
@@ -1068,6 +1087,7 @@ export class AmStage {
     this.durationMs = durationMs > 0 ? durationMs : track?.durationMs ?? 0;
     this.maybeProbeLive(track, playing, positionMs, this.durationMs);
     this.root.classList.toggle('is-playing', playing);
+    this.syncTransparency();
     this.paintTrack(track);
 
     // 播放器每 250ms 才喂一次位置：把两次采样之间的时间补上，逐字才不抖。
@@ -1130,11 +1150,17 @@ export class AmStage {
     this.retrySpecs();
     this.paintPlayer();
     this.root.classList.add('is-on');
+    this.syncTransparency();
     this.root.setAttribute('aria-hidden', 'false');
     document.body.classList.add('is-am-open');
     this.hiddenPause = false;
     document.addEventListener('visibilitychange', this.onWindowVisible);
     this.startLoop();
+  }
+
+  /** AM 的字体作用域：专属字体优先，未设置时回落到公共 DOM 歌词字体。 */
+  refreshFont(): void {
+    if (!this.disposed) applyLyricFontScope(this.root, 'am');
   }
 
   deactivate(): void {
@@ -2385,6 +2411,10 @@ export class AmStage {
     this.stopLoop();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.offTransparency();
+    const host = this.root.parentElement;
+    if (host?.classList.contains('ts-preview-stage')) host.classList.remove('is-lyric-transparent');
+    this.root.classList.remove('is-lyric-transparent');
     this.root.remove();
     this.lines = [];
   }

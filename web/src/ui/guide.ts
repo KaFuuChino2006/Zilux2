@@ -271,7 +271,7 @@ const BASE_TOURS: GuideTour[] = [
       {
         target: '[data-guide="nav-wallpapers"]',
         title: '动态壁纸入口',
-        body: '视频、图片和工坊素材都在这里；选中后可以铺在主窗口或桌面上。',
+        body: '视频、图片和工坊素材都在这里；选中后由桌面壁纸插件铺到电脑桌面，不占用软件页面。',
         placement: 'bottom',
       },
       {
@@ -290,7 +290,7 @@ const BASE_TOURS: GuideTour[] = [
       {
         target: '.wp-grid',
         title: '素材库',
-        body: '点卡片选中，Ctrl + 点击多选；选中后底部会出现收藏、移出库等批量操作。',
+        body: '点卡片打开素材详情，Ctrl + 点击多选；选中后底部会出现收藏、移出库等批量操作。',
         placement: 'top',
       },
     ],
@@ -495,7 +495,7 @@ const PAGE_TIPS: Record<string, { tour: string; text: string }> = {
   discover: { tour: 'discover', text: '发现页有榜单、播客和新歌；顶部搜索可以跨平台找歌。' },
   playlists: { tour: 'library', text: '自建歌单集中在这里；点歌单进入详情，拖拽可以排序。' },
   local: { tour: 'library', text: '本地曲库读取你选择的文件夹；监视目录在设置里管理。' },
-  wallpapers: { tour: 'wallpaper', text: '动态壁纸支持视频和图片；选中后可以铺到主窗口或桌面。' },
+  wallpapers: { tour: 'wallpaper', text: '动态壁纸支持视频和图片；选中后由插件铺到电脑桌面，不再占用软件页面。' },
   stats: { tour: 'library', text: '收听统计来自本机播放历史；可以按时间和平台查看。' },
   airplay: { tour: 'player', text: '投送把当前播放送到局域网设备；没有宿主时按钮会禁用。' },
   lyrics: { tour: 'lyrics', text: '歌词页整窗覆盖；Esc 或点封面退出，播放条会自动隐藏。' },

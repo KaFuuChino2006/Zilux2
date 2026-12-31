@@ -1,3 +1,4 @@
+import { songCredit } from '../songCredits';
 import type { Application, Container } from 'pixi.js';
 import type { FlowSettings } from '../flowSettings';
 import type { OverlapSettings } from '../overlapSettings';
@@ -7,6 +8,7 @@ import { clamp01, mixColors, sample, vertex } from '../letterStage/inkMath';
 import { entryOpacity, LETTER_ENTRIES, letterPose } from '../letterStage/motion';
 import { printPass } from '../letterStage/print';
 import { paletteFor, paperLayer, type Pixi } from './artwork';
+import { isLyricEffectTransparent } from '../lyricTransparency';
 import { handoffSpan, spreadActive, spreadAt, spreadExit, spreadExitAngle, spreadExitStyle, spreadTrack, typeset, type Spread } from './timeline';
 
 const TAU=Math.PI*2;
@@ -136,8 +138,11 @@ export function createPress(pixi:Pixi,app:Application,plan:Spread[],song:Lumiere
     const row=plan[index], seed=flowHash(row.id);
     const palette=paletteFor(settings,colors,row.page);
     const board=art.addChild(new pixi.Container());
+    // 纸片/几何纸层单独装进子容器：透明背景模式下整层隐藏（不销毁、不重建），
+    // 只留下歌词文字、碎片字、落字墨点与角标等前景。
+    const paperArt=board.addChild(new pixi.Container());
     const headline=type.addChild(new pixi.Container());
-    const animate=paperLayer(pixi,board,w,h,row.move.flowAngle,palette,settings,row.ids);
+    const animate=paperLayer(pixi,paperArt,w,h,row.move.flowAngle,palette,settings,row.ids);
     const ink=palette.inks;
     const accent=(i:number)=>ink[i%ink.length];
     const printed=typeset(row,w,h,settings.sizeScale,measure);
@@ -193,8 +198,7 @@ export function createPress(pixi:Pixi,app:Application,plan:Spread[],song:Lumiere
     const credits=row.card||!song.lines.length;
     const creditsTexts:{text:ReturnType<typeof label>;y:number;delay:number;span:number}[]=[];
     if(credits){
-      const title=song.title.trim()||'♪';
-      const byline=[song.artist,song.album].filter(Boolean).join(' · ');
+      const {title,byline}=songCredit(song);
       for(const [i,str]of [title,byline].entries()){
         if(!str)continue;
         const size=Math.min(u*(i?.041:.109),w*.78/Math.max(.1,measure(str)));
@@ -213,6 +217,9 @@ export function createPress(pixi:Pixi,app:Application,plan:Spread[],song:Lumiere
     const leaveSpan=next?Math.max(.001,handoffSpan(plan,index)):Math.min(.6,duration*.6);
     const exitStart=row.until;
     function draw(t:number,artPose:Pose,typePose:Pose){
+      const transparent=isLyricEffectTransparent('flow');
+      paper.visible=!transparent;
+      paperArt.visible=!transparent;
       const elapsed=t-row.start;
       const progress=clamp01(elapsed/duration);
       const exit=Math.max(0,t-exitStart);
@@ -228,7 +235,7 @@ export function createPress(pixi:Pixi,app:Application,plan:Spread[],song:Lumiere
       board.alpha=1-tail;
       board.visible=board.alpha>.001;
       if(board.visible){
-        animate(elapsed);
+        if(!transparent)animate(elapsed);
         for(const s of scraps){
           // 线性漂移贯穿整句，不用 ease 曲线：碎片到句尾也不会提前减速停住。
           const travel=progress;

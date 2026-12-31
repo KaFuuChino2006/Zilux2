@@ -50,7 +50,8 @@ export interface LumiereProgram {
     paragraphGapThreshold: number;
     /** 最后一个段落的结束时间（整个程序覆盖 [0, duration]）。 */
     duration: number;
-    /** 最后一行唱完的时刻（片尾卡从这里开始）；纯音乐为 null。 */
+    /** 片头和片尾用第一句开唱与最后一句唱完的时刻，纯音乐为 null。 */
+    lyricStartTime: number | null;
     lyricEndTime: number | null;
     paragraphs: LumiereParagraph[];
 }
@@ -110,7 +111,7 @@ const planLyricParagraphs = (lines: readonly Line[], params: LumiereParams, dura
             lyricEndTime: draft.lines.at(-1)!.renderEndTime,
         });
     });
-    return { plans, paragraphGapThreshold, lyricEndTime, programEnd };
+    return { plans, paragraphGapThreshold, firstStart, lyricEndTime, programEnd };
 };
 
 /** 纯音乐的段落计划：duration 等分成约 INSTRUMENTAL_PARAGRAPH 秒的段落。 */
@@ -205,6 +206,7 @@ export const compileLumiereProgram = (
         instrumental,
         paragraphGapThreshold: lyric?.paragraphGapThreshold ?? 0,
         duration: lyric ? lyric.programEnd : instrumentalDuration,
+        lyricStartTime: lyric?.firstStart ?? null,
         lyricEndTime: lyric ? lyric.lyricEndTime : null,
         paragraphs: options.seamless ? mergeLumiereParagraphs(paragraphs) : paragraphs,
     };

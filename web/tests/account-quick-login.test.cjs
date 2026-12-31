@@ -1,157 +1,243 @@
+// Run with: node --test web/tests/account-quick-login.test.cjs
+// 平台登录模块自管：真实执行官方平台插件自带的 login(host) 面板（plugins/zilux2.platform.*/entry.js）：
+//  - 本机 QQ 快捷登录：只提交一次、不弹窗；失败留在面板内、轮询可恢复；
+//  - 关闭面板后延迟返回的登录结果不再改界面、不再复活轮询；
+//  - 网易云默认 QQ 扫码、切到 App 扫码换会话并忽略旧扫码回复；取不到码时明确失败；
+//  - 扫码轮询串行、显示平台确认文案。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const ts = require('typescript');
+const { installDom } = require('./helpers/pluginTestKit.cjs');
 
-// Exercise the actual login-panel method, with network/timers and a small DOM harness.
-const source = ts.createSourceFile('app.ts', fs.readFileSync(path.join(__dirname, '../src/ui/app.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-const appClass = source.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'App');
-const method = appClass.members.find(n => n.name?.getText(source) === 'buildLoginPanel');
-const code = ts.transpileModule(`class Harness { ${method.getText(source)} } exports.Harness = Harness;`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText;
+const pluginsRoot = path.resolve(__dirname, '..', '..', 'plugins');
+const importEntry = (dir) => import(
+  `data:text/javascript;base64,${Buffer.from(fs.readFileSync(path.join(pluginsRoot, dir, 'entry.js'), 'utf8'), 'utf8').toString('base64')}`
+);
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
-const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 
-class Node {
-  constructor(tag, props, children) {
-    this.tag = tag; this.children = children; this.events = {}; this.disabled = false;
-    this.classes = new Set((props.class || '').split(' ')); Object.assign(this, props);
-    this._text = props.text || '';
-    this.classList = { add: (...c) => c.forEach(x => this.classes.add(x)), remove: (...c) => c.forEach(x => this.classes.delete(x)) };
-  }
-  set textContent(value) { this._text = value; this.children = []; }
-  get textContent() { return this._text; }
-  append(...nodes) { this.children.push(...nodes); }
-  addEventListener(event, fn) { this.events[event] = fn; }
-  querySelectorAll(selector) { return this.all().filter(n => n.tag === selector); }
-  all() { return this.children.flatMap(n => [n, ...n.all()]); }
-  async click() { if (!this.disabled) await this.events.click?.(); }
-}
+async function panelHarness(source = 'qq', options = {}) {
+  const dom = installDom();
+  const win = dom.window;
+  const timers = new Map();
+  let nextTimer = 0;
+  win.setTimeout = (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay, repeat: false }); return id; };
+  win.setInterval = (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay, repeat: true }); return id; };
+  win.clearTimeout = (id) => timers.delete(id);
+  win.clearInterval = (id) => timers.delete(id);
+  let popups = 0;
+  win.prompt = () => { popups += 1; return options.prompt ?? ''; };
+  win.confirm = () => options.confirm !== false;
 
-function harness(source = 'qq', options = {}) {
-  const calls = [], login = deferred(), polling = deferred();
-  const qrCalls = [], pollCalls = [];
-  const timers = new Map(); let nextTimer = 0, changed = 0, popups = 0;
-  const exports = {};
-  vm.runInNewContext(code, {
-    exports, console: { ...console, warn() {} }, Error,
-    h: (tag, props, ...children) => new Node(tag, props, children.filter(Boolean)),
-    accountOf: () => ({ loggedIn: false }),
-    quickAccount: async () => ({ available: true, accounts: [
-      { id: 'local-qq-A', nickname: 'A', avatarUrl: 'https://q1.qlogo.cn/a' },
-      { id: 'local-qq-B', nickname: 'B', avatarUrl: 'https://q1.qlogo.cn/b' },
-    ] }),
-    quickWebLogin: (platform, id) => { calls.push([platform, id]); return login.promise; },
-    webLogin: () => { popups++; },
-    refreshAccounts: async () => {},
-    requestQr: async (platform, channel) => {
-      qrCalls.push([platform, channel]);
-      return options.requestQr ? options.requestQr(platform, channel)
-        : { key: `qr-${qrCalls.length}`, mode: 'image', imageDataUrl: 'data:image/png;base64,AA==' };
+  const qrCalls = [];
+  const pollCalls = [];
+  const quickLogins = [];
+  const toasts = [];
+  const login = deferred();
+  const polling = deferred();
+  let refreshed = 0;
+  let definition = null;
+  const ctx = {
+    platform: {
+      provide: (def) => { definition = def; return () => {}; },
+      call: (platform, api, op, params) => {
+        if (api !== 'auth') throw new Error(`unexpected api ${api}`);
+        if (op === 'qr') {
+          qrCalls.push([platform, params.channel]);
+          return options.requestQr
+            ? options.requestQr(platform, params.channel)
+            : Promise.resolve({ key: `qr-${qrCalls.length}`, mode: 'image', imageDataUrl: 'data:image/png;base64,AA==' });
+        }
+        if (op === 'loginStatus') {
+          pollCalls.push([platform, params.key]);
+          return options.pollLogin ? options.pollLogin(platform, params.key) : polling.promise;
+        }
+        if (op === 'quickAccount') {
+          return options.quickAccount ? options.quickAccount(platform) : Promise.resolve({
+            available: true,
+            accounts: [
+              { id: 'local-qq-A', nickname: 'A', avatarUrl: 'https://q1.qlogo.cn/a' },
+              { id: 'local-qq-B', nickname: 'B', avatarUrl: 'https://q1.qlogo.cn/b' },
+            ],
+          });
+        }
+        if (op === 'quickLogin') { quickLogins.push([platform, params.accountId]); return login.promise; }
+        if (op === 'logout') return Promise.resolve({ ok: true });
+        throw new Error(`unexpected op ${op}`);
+      },
     },
-    pollLogin: (...args) => { pollCalls.push(args); return polling.promise; },
-    toast: () => {}, SOURCE_LABEL: { qq: 'QQ 音乐', netease: '网易云' },
-    window: {
-      setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay, repeat: false }); return id; },
-      setInterval: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay, repeat: true }); return id; },
-      clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
-    },
-  });
-  const app = new exports.Harness();
-  app.refreshAccountDependentViews = () => {};
-  app.syncAccount = () => {};
-  app.likedCache = { clear() {} };
-  const view = app.buildLoginPanel(source, () => changed++);
-  const find = cls => view.root.all().filter(n => n.classes.has(cls));
-  const startQr = async () => {
-    const entry = [...timers.entries()].find(([, t]) => t.delay === 160);
-    timers.delete(entry[0]); entry[1].fn(); await flush();
   };
-  return { ...view, find, login, polling, calls, qrCalls, pollCalls, timers, startQr, changed: () => changed, popups: () => popups };
+  const mod = await importEntry(`zilux2.platform.${source}`);
+  assert.equal(typeof mod.activate, 'function', `${source} entry must export activate(ctx)`);
+  await mod.activate(ctx);
+  assert.equal(typeof definition.login, 'function', `${source} 平台插件必须自带登录面板 definition.login(host)`);
+  const host = {
+    source,
+    pluginId: `zilux2.platform.${source}`,
+    name: source,
+    shortName: source,
+    account: () => options.account ?? { loggedIn: false },
+    refreshAccounts: async () => { refreshed += 1; },
+    onAccountChanged: () => () => {},
+    drawQr: async () => {},
+    toast: (text, kind) => toasts.push([text, kind]),
+    close: () => {},
+  };
+  const view = definition.login(host);
+  assert.ok(view && view.root, 'login(host) must return { root, dispose }');
+  const root = view.root;
+  const find = (cls) => [...root.querySelectorAll(`.${cls}`)];
+  const buttons = (cls) => [...root.querySelectorAll(`button.${cls}`)];
+  const flushMicro = async () => { for (let i = 0; i < 60; i += 1) await Promise.resolve(); };
+  const startQr = async () => {
+    const entry = [...timers.entries()].find(([, timer]) => timer.delay === 160);
+    assert.ok(entry, 'QR auto-start timer must be scheduled');
+    timers.delete(entry[0]);
+    entry[1].fn();
+    await flushMicro();
+  };
+  const tickPoll = async () => {
+    const entry = [...timers.values()].find((timer) => timer.repeat);
+    assert.ok(entry, 'QR polling interval must be scheduled');
+    entry.fn();
+    await flushMicro();
+  };
+  return {
+    dom, root, find, buttons, timers, startQr, tickPoll, flushMicro,
+    login, polling, qrCalls, pollCalls, quickLogins, toasts,
+    refreshed: () => refreshed,
+    popups: () => popups,
+    dispose: () => view.dispose?.(),
+  };
 }
 
 for (const source of ['qq', 'netease', 'kugou']) {
   test(`${source}: the clicked local account signs in once without a popup`, async () => {
-    const h = harness(source); await flush(); await h.startQr();
-    const buttons = h.find('login-quick-btn');
-    assert.equal(buttons.length, 2);
-    assert.equal(h.calls.length, 0, 'discovery must not authorize');
-    const pending = buttons[1].click();
-    await buttons[0].click(); await buttons[1].click();
-    assert.deepEqual(h.calls, [[source, 'local-qq-B']]);
-    assert.ok(buttons.every(b => b.disabled));
-    h.login.resolve(); await pending;
-    assert.equal(h.changed(), 1); assert.equal(h.popups(), 0);
+    const h = await panelHarness(source);
+    await h.flushMicro();
+    await h.startQr();
+    const quickButtons = h.buttons('login-quick-btn');
+    assert.equal(quickButtons.length, 2);
+    assert.equal(h.quickLogins.length, 0, 'discovery must not authorize');
+    quickButtons[1].click();
+    await h.flushMicro();
+    quickButtons[0].click();
+    await h.flushMicro();
+    quickButtons[1].click();
+    await h.flushMicro();
+    assert.deepEqual(h.quickLogins, [[source, 'local-qq-B']]);
+    assert.ok(quickButtons.every((b) => b.disabled));
+    h.login.resolve();
+    await h.flushMicro();
+    assert.equal(h.refreshed(), 1);
+    assert.equal(h.popups(), 0);
     assert.equal(h.find('qr-note')[0].textContent, '登录成功');
-    h.dispose(); assert.equal(h.timers.size, 1); // only the short QR entrance animation remains
+    h.dispose();
+    assert.equal([...h.timers.values()].filter((t) => t.repeat).length, 0, 'no polling left after dispose');
+    h.dom.cleanup();
   });
 }
 
 test('a QR response in flight cannot overwrite quick-login feedback; failure stays inline', async () => {
-  const h = harness(); await flush(); await h.startQr();
-  [...h.timers.values()].find(t => t.repeat).fn();
-  const pending = h.find('login-quick-btn')[0].click();
-  h.polling.resolve({ state: 'scanned' }); await flush();
+  const h = await panelHarness();
+  await h.flushMicro();
+  await h.startQr();
+  await h.tickPoll();
+  assert.equal(h.pollCalls.length, 1);
+  h.buttons('login-quick-btn')[0].click();
+  await h.flushMicro();
+  h.polling.resolve({ state: 'scanned' });
+  await h.flushMicro();
   assert.equal(h.find('qr-note')[0].textContent, '正在用本机 QQ 登录…');
-  h.login.reject(new Error('请重试或扫码登录')); await pending;
+  h.login.reject(new Error('请重试或扫码登录'));
+  await h.flushMicro();
   assert.equal(h.find('qr-note')[0].textContent, '请重试或扫码登录');
-  assert.equal(h.popups(), 0); assert.equal(h.changed(), 0);
-  assert.ok([...h.timers.values()].some(t => t.repeat), 'QR polling resumes after failure');
-  assert.ok(h.find('login-quick-btn').every(b => !b.disabled));
+  assert.equal(h.popups(), 0);
+  assert.equal(h.refreshed(), 0);
+  assert.ok([...h.timers.values()].some((t) => t.repeat), 'QR polling resumes after failure');
+  assert.ok(h.buttons('login-quick-btn').every((b) => !b.disabled));
+  h.dispose();
+  h.dom.cleanup();
 });
 
 test('closing a panel during login prevents delayed UI updates and polling resurrection', async () => {
-  const h = harness(); await flush(); await h.startQr();
-  const pending = h.find('login-quick-btn')[0].click();
-  h.dispose(); h.login.reject(new Error('cancelled')); await pending;
-  assert.equal(h.changed(), 0); assert.equal(h.popups(), 0);
-  assert.ok(![...h.timers.values()].some(t => t.repeat));
+  const h = await panelHarness();
+  await h.flushMicro();
+  await h.startQr();
+  h.buttons('login-quick-btn')[0].click();
+  await h.flushMicro();
+  h.dispose();
+  h.login.reject(new Error('cancelled'));
+  await h.flushMicro();
+  assert.equal(h.refreshed(), 0);
+  assert.equal(h.popups(), 0);
+  assert.ok(![...h.timers.values()].some((t) => t.repeat));
+  h.dom.cleanup();
 });
 
 test('NetEase defaults to a QQ QR; selecting its app replaces the session and ignores old scan replies', async () => {
-  const h = harness('netease'); await flush(); await h.startQr();
+  const h = await panelHarness('netease');
+  await h.flushMicro();
+  await h.startQr();
   assert.deepEqual(h.qrCalls, [['netease', 'ptlogin']]);
-  assert.ok(h.find('login-qr-channel')[0].classes.has('is-on'));
-  [...h.timers.values()].find(t => t.repeat).fn();
-  await h.find('login-qr-channel')[1].click(); await flush();
+  assert.ok(h.find('login-qr-channel')[0].classList.contains('is-on'));
+  await h.tickPoll();
+  h.find('login-qr-channel')[1].click();
+  await h.flushMicro();
   assert.deepEqual(h.qrCalls, [['netease', 'ptlogin'], ['netease', undefined]]);
-  assert.ok(h.find('login-qr-channel')[1].classes.has('is-on'));
-  h.polling.resolve({ state: 'scanned', message: 'old QQ scan' }); await flush();
+  assert.ok(h.find('login-qr-channel')[1].classList.contains('is-on'));
+  h.polling.resolve({ state: 'scanned', message: 'old QQ scan' });
+  await h.flushMicro();
   assert.equal(h.find('qr-note')[0].textContent, '使用网易云音乐 App 扫一扫登录');
   assert.equal(h.find('login-scan-hint')[0].textContent, '网易云音乐 App 扫一扫');
+  h.dispose();
+  h.dom.cleanup();
 });
 
 test('failure to obtain a QQ QR stays explicit and never silently changes scan apps', async () => {
-  const h = harness('netease', { requestQr: async (_, channel) => {
-    if (channel === 'ptlogin') throw new Error('offline');
-    return { key: 'app-key', mode: 'image', imageDataUrl: 'data:image/png;base64,AA==' };
-  } });
-  await flush(); await h.startQr();
+  const h = await panelHarness('netease', {
+    requestQr: async (_platform, channel) => {
+      if (channel === 'ptlogin') throw new Error('offline');
+      return { key: 'app-key', mode: 'image', imageDataUrl: 'data:image/png;base64,AA==' };
+    },
+  });
+  await h.flushMicro();
+  await h.startQr();
   assert.equal(h.qrCalls.length, 1);
-  assert.ok(h.find('login-qr-channel')[0].classes.has('is-on'));
+  assert.ok(h.find('login-qr-channel')[0].classList.contains('is-on'));
   assert.equal(h.popups(), 0);
-  await h.find('login-qr-channel')[1].click(); await flush();
+  h.find('login-qr-channel')[1].click();
+  await h.flushMicro();
   assert.equal(h.qrCalls.length, 2);
   assert.equal(h.find('qr-note')[0].textContent, '使用网易云音乐 App 扫一扫登录');
+  h.dispose();
+  h.dom.cleanup();
 });
 
 test('QR polling is serialized for each code and displays the platform confirmation message', async () => {
-  const h = harness('netease'); await flush(); await h.startQr();
-  const tick = [...h.timers.values()].find(t => t.repeat).fn;
+  const h = await panelHarness('netease');
+  await h.flushMicro();
+  await h.startQr();
+  const tick = [...h.timers.values()].find((timer) => timer.repeat).fn;
   tick(); tick(); tick();
+  await h.flushMicro();
   assert.equal(h.pollCalls.length, 1);
-  h.polling.resolve({ state: 'scanned', message: '手机 QQ 已确认，正在完成网易云授权…' }); await flush();
+  h.polling.resolve({ state: 'scanned', message: '手机 QQ 已确认，正在完成网易云授权…' });
+  await h.flushMicro();
   assert.equal(h.find('qr-note')[0].textContent, '手机 QQ 已确认，正在完成网易云授权…');
+  h.dispose();
+  h.dom.cleanup();
 });
 
 test('closing before a QR arrives cannot start a background polling loop', async () => {
   const qr = deferred();
-  const h = harness('netease', { requestQr: () => qr.promise }); await flush(); await h.startQr();
+  const h = await panelHarness('netease', { requestQr: () => qr.promise });
+  await h.flushMicro();
+  await h.startQr();
   h.dispose();
-  qr.resolve({ key: 'late', mode: 'image', imageDataUrl: 'data:image/png;base64,AA==' }); await flush();
-  assert.ok(![...h.timers.values()].some(t => t.repeat));
+  qr.resolve({ key: 'late', mode: 'image', imageDataUrl: 'data:image/png;base64,AA==' });
+  await h.flushMicro();
+  assert.ok(![...h.timers.values()].some((t) => t.repeat));
   assert.equal(h.popups(), 0);
+  h.dom.cleanup();
 });

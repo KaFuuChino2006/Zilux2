@@ -187,6 +187,7 @@ export class Rig {
                 : rollStart + 1;
             return {
                 glyphs,
+                songCard: shot.shot.songCard,
                 screenPlacement: shot.screenPlacement,
                 offsetX: shot.frameX,
                 offsetY: shot.frameY,

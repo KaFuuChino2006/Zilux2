@@ -17,7 +17,7 @@ import { lyricFontStack } from '../lyricFont';
 
 type Line = LumiereSongInput['lines'][number];
 type Token = { text: string; start: number; end: number; gap: boolean; ticks?: { start: number; end: number }[] };
-type Cue = { tokens: Token[]; start: number; end: number; index: number; color: number };
+type Cue = { songCard?: boolean; tokens: Token[]; start: number; end: number; index: number; color: number };
 type Upload = { row: number; width: number; data: Uint8Array };
 export type CueFocus = {
   index: number;
@@ -145,11 +145,11 @@ function tokensOf(line: Line, end: number) {
 export function compileScore(lines: readonly Line[], first: number, title: string) {
   const cues: Cue[] = [];
   let color = 0;
-  function push(tokens: Token[]) {
+  function push(tokens: Token[], songCard = false) {
     if (!tokens.length) return;
     const start = tokens[0].start,
       end = Math.max(...tokens.map((t) => t.end));
-    cues.push({ start, end, tokens, index: cues.length, color });
+    cues.push({ start, end, tokens, index: cues.length, color, songCard });
     color += tokens.length;
   }
   for (let i = first; i < lines.length; i++) {
@@ -162,7 +162,8 @@ export function compileScore(lines: readonly Line[], first: number, title: strin
     if (end <= line.timeMs) continue;
     let group: Token[] = [];
     let span = 0;
-    for (const t of tokensOf(line, end)) {
+    const tokens = tokensOf(line, end);
+    for (const t of tokens) {
       if (group.length >= 7 || span + units(t.text) > 20) {
         push(group);
         group = [];
@@ -171,7 +172,9 @@ export function compileScore(lines: readonly Line[], first: number, title: strin
       group.push(t);
       span += units(t.text);
     }
-    push(group);
+    // Keep the last group legible until the first lyric takes its place.
+    if (line.songCard) for (const token of group) token.end = end / 1000;
+    push(group, line.songCard);
   }
   if (!cues.length && title) {
     const text = Array.from(title.trim()).slice(0, 26).join('');
@@ -270,7 +273,7 @@ function layout(ctx: CanvasRenderingContext2D, cue: Cue, aspect: number, s: Sett
     for (let i = a; i < b; i++) sum += widths[i] + (i === a ? 0 : gap(i));
     return sum;
   };
-  const maxWidth = s.width * 0.02 * aspect;
+  const maxWidth = (cue.songCard ? Math.min(1.42, s.width * .02) : s.width * .02) * aspect;
   const desired = s.size * 0.0036;
   let split = tokens.length;
   if (length(0, split) * desired > maxWidth) {
@@ -294,9 +297,9 @@ function layout(ctx: CanvasRenderingContext2D, cue: Cue, aspect: number, s: Sett
   const boxH = (bottom ? row : 0) + size * 0.8;
   const xSlot = [0, -1, 1, 0, 1, -1, 1, -1, 0][index % 9];
   const ySlot = [0.22, -0.45, 0.68, -0.3, 0.32, 0.78, -0.55, 0.2, 0.76][index % 9];
-  const x = [xSlot, 0, -1, 1][s.placement] * Math.max(0, aspect * 0.89 - size * Math.max(top, bottom) * 0.5);
+  const x = cue.songCard ? 0 : [xSlot, 0, -1, 1][s.placement] * Math.max(0, aspect * 0.89 - size * Math.max(top, bottom) * 0.5);
   const limit = 0.87 - boxH * 0.5;
-  const y = Math.max(
+  const y = cue.songCard ? 0 : Math.max(
     -limit,
     Math.min(limit, 1 - s.height * 0.02 + (s.placement === 0 ? ySlot * Math.max(0.12, 0.68 - boxH * 0.5) : 0)),
   );

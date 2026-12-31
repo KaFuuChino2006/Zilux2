@@ -23,16 +23,14 @@ import { refreshArtworkCovers } from './online/artwork';
 import { initUpdates, downloadUpdate, installUpdate, openReleasePage, onUpdateChange, updateSnapshot } from './ui/updates';
 import { showUpdateNotes } from './ui/updateNotes';
 import { ignoreUpdateVersion, shouldPromptUpdate } from './ui/updateReminders';
-import { startWallpaperLayer } from './ui/wallpaperLayer';
-import { refreshPageWallpaperSwitches } from './wallpaper/client';
 import { startLyricVisualizer } from './ui/lyricsVisualizer';
-import { startAppearanceLink } from './ui/wallpaperAutoPreset';
-import { bootWallpaperScene, isWallpaperScene } from './ui/wallpaperScene';
 import { initAudio } from './core/audio';
 import { bootBackgroundLyricsScene, installBackgroundLyricsPublisher, isBackgroundLyricsScene } from './ui/backgroundLyrics';
 import { installLiveLyricsPublisher } from './core/liveLyricsOutput';
 import { installGpuStarvationGuard } from './core/gpuGuard';
 import { seedMixTransitionModeDefault } from './core/mixTransitionMode';
+import { initializeLyricEffectPlugins } from './ui/lyricEffectRuntime';
+import { initializePluginActivations } from './core/pluginActivation';
 
 /** 主题模块只认一对起止时刻：自动定时用用户时段；跟随日出日落用预报缓存，尚无缓存时用默认时段并在界面说明。 */
 function scheduleForTheme(appearance: Settings['appearance']): { dayStartTime: string; nightStartTime: string } {
@@ -180,25 +178,13 @@ async function main(): Promise<void> {
   // 这个订阅必须早于任何消费端（壁纸节拍脉冲、可视化、歌词动效），否则它们永远拿到空帧。
   initAudio();
   onWallpaperState(() => {});
-  // 软件内壁纸层：订阅宿主推送、按页面开关决定显隐。
-  // TEMP-HOLD（2026-11-18）：软件内壁纸层与壁纸页/歌词页的组合仍会把主线程卡死（video 反复重建、
-  // media 请求被 abort），先不启动它；桌面层每块屏的页面独立渲染，不受影响。
-  startWallpaperLayer();
-  // 设置里的「页面显示壁纸」四个开关决定哪些页面把底让给壁纸：开机先读一次，
-  // 否则用户上次开着的开关要等他进过壁纸页（那次才拉 options）才生效。
-  refreshPageWallpaperSwitches();
   startLyricVisualizer();
-  startAppearanceLink();
+  // 软件内壁纸层（#wallpaper-root）、页面壁纸开关与「外观→壁纸预设」联动现在由「动态壁纸」功能插件在
+  // 激活时挂载（ctx.ui.rail 整页 + 宿主 wallpaper 端口）；插件停用/卸载后这些常驻层不会启动。
   // 混音过渡：新装/重置后默认走「自动（按两首判断）」；用户手动切过档就不再覆盖。
   seedMixTransitionModeDefault();
 
   // 桌面背景歌词：宿主把这块页面挂在桌面壁纸层下，只需要演出，不启动整套 App。
-  // 桌面壁纸层：挂在 Progman 下的第二个页面，只演壁纸，不启动整套 App。
-  if (isWallpaperScene()) {
-    await bootWallpaperScene();
-    return;
-  }
-
   if (isBackgroundLyricsScene()) {
     await bootBackgroundLyricsScene();
     return;
@@ -249,6 +235,8 @@ async function main(): Promise<void> {
   }, 11000);
   const app = new App();
   app.mount(root);
+  initializeLyricEffectPlugins();
+  initializePluginActivations();
   installGuides();
   installBackgroundLyricsPublisher();
   installLiveLyricsPublisher();

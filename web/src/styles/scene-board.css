@@ -53,11 +53,11 @@ html[data-theme='dark'] .scene-board {
 }
 
 /* 页头与内容同宽居中；墙的标题保留原样，只在右侧加一行小报眉。 */
-.wall:has(.scene-board) {
+.wall.has-scene-board {
   padding-left: clamp(16px, 2.2vw, 44px);
   padding-right: clamp(16px, 2.2vw, 44px);
 }
-.wall:has(.scene-board) .wall-head {
+.wall.has-scene-board .wall-head {
   position: relative;
   width: 100%;
   max-width: var(--home-max-w, clamp(1640px, 78vw, 2560px));
@@ -68,13 +68,13 @@ html[data-theme='dark'] .scene-board {
 }
 /* app.css 里有更高优先级的 `.app:not(.is-mg-mode) .stage > .wall:not(.is-hidden) .wall-head { position: static }`，
    不压过它，标题栏右侧的小报眉就会以整面滚动墙为定位基准、跑到屏幕右下角。 */
-.app:not(.is-mg-mode) .stage > .wall:not(.is-hidden):has(.scene-board) .wall-head {
+.app:not(.is-mg-mode) .stage > .wall:not(.is-hidden).has-scene-board .wall-head {
   position: relative;
 }
-.wall:has(.scene-board) .wall-sub {
+.wall.has-scene-board .wall-sub {
   margin-top: 5px;
 }
-.wall:has(.scene-board) .wall-head::after {
+.wall.has-scene-board .wall-head::after {
   content: 'ZILUX  ·  收听小报  ·  LISTENING JOURNAL';
   position: absolute;
   right: 0;
@@ -1472,13 +1472,13 @@ html[data-theme='dark'] .sb-empty-ghost:hover {
 }
 
 @media (max-width: 900px) {
-  .wall:has(.scene-board) .wall-head::after {
+  .wall.has-scene-board .wall-head::after {
     content: none;
   }
 }
 
 @media (max-width: 760px) {
-  .wall:has(.scene-board) {
+  .wall.has-scene-board {
     padding-left: 12px;
     padding-right: 12px;
   }
@@ -1589,7 +1589,7 @@ html[data-theme='dark'] .sb-empty-ghost:hover {
   .scene-board *,
   .scene-board *::before,
   .scene-board *::after,
-  .wall:has(.scene-board) .wall-head::after {
+  .wall.has-scene-board .wall-head::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

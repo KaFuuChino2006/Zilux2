@@ -6,9 +6,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/verify-signal-assets.mjs && tsc --noEmit && vite build && node scripts/verify-signal-assets.mjs --check-dist",
+    "build": "node scripts/generate-lyric-effect-plugins.mjs && node scripts/build-official-plugins.mjs && node scripts/verify-signal-assets.mjs && tsc --noEmit && vite build && vite build --config vite.wallpaper.config.ts && node scripts/verify-signal-assets.mjs --check-dist && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-feature-plugins.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-lyric-effect-plugins.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-official-plugins.ps1",
     "preview": "vite preview",
-    "test": "node --test tests/"
+    "test": "node --test tests/",
+    "plugin:validate": "node ../scripts/validate-plugin.mjs",
+    "plugin:pack": "node ../scripts/pack-plugin.mjs"
   },
   "dependencies": {
     "@chenglou/pretext": "1.0.0",
@@ -26,6 +28,7 @@
   "devDependencies": {
     "@types/qrcode": "^1.5.6",
     "@types/three": "^0.180.0",
+    "happy-dom": "^21.0.4",
     "typescript": "~5.9.3",
     "vite": "^7.1.7"
   }

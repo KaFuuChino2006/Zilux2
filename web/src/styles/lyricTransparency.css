@@ -1,0 +1,20 @@
+/* 歌词效果设置面板中统一的「背景透明模式」分组（17 个面板共用）。 */
+.lyric-transparency-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.lyric-transparency-head .lyric-transparency-switch {
+  flex: 0 0 auto;
+}
+.lyric-transparency-hint {
+  line-height: 1.5;
+}
+/* 透明背景开启时，歌词舞台根节点上会由各效果挂上 .is-lyric-transparent；
+   下面只做各效果自己的根底色兜底，具体背景层由各舞台按需跳过绘制。 */
+.lyrics-view.is-lyric-transparent,
+.ts-preview-stage.is-lyric-transparent {
+  background: transparent !important;
+}

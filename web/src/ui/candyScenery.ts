@@ -183,11 +183,14 @@ function highway(colors: string[]) {
 
 export function scenery(mode: number, width: number, colors: string[], print: Print, index: number) {
   const background = print(horizon(mode, colors, width), -1500);
+  // 地形/公路这类贴地背景层与远景画板同属「效果自绘的背景」，透明模式下要一起隐藏。
+  const ground: T.Mesh[] = [];
   const unit = Math.min(1, Math.sqrt(width / 1390));
   const side = index % 2 ? -1 : 1;
   const objects: ((time: number, energy: number, alpha: number, phase: number) => void)[] = [];
   if (mode === SUNSET) {
     const road = print(highway(colors), -720);
+    ground.push(road);
     const map = road.material.map!;
     map.wrapT = T.RepeatWrapping;
     map.repeat.y = 6;
@@ -233,6 +236,10 @@ export function scenery(mode: number, width: number, colors: string[], print: Pr
   }
   return {
     background,
+    setBackgroundVisible(visible: boolean) {
+      background.visible = visible;
+      for (const mesh of ground) mesh.visible = visible;
+    },
     animate(seconds: number, enter: number, opacity: number, hit: number, pulse: number, phase: number) {
       const alpha = opacity * ease(enter / 0.66);
       for (const update of objects) update(seconds, hit * 0.64 + pulse * 0.36, alpha, phase);

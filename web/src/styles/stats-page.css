@@ -2,11 +2,11 @@
    An editorial, print-inspired statistics page. All data comes from the local
    listening archive; this stylesheet only sets the stage. */
 
-.wall:has(.lx-archive) {
+.wall.has-lx-archive {
   padding-top: 14px;
 }
 
-.wall:has(.lx-archive) > .wall-head {
+.wall.has-lx-archive > .wall-head {
   display: none;
 }
 

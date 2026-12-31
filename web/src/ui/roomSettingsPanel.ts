@@ -100,7 +100,7 @@ const NEIGHBOR_OPTIONS = [
 const TEXT_RANGES: RangeSpec[] = [
   { key: 'sizeScale', label: '字号缩放', hint: '整首歌词的字号倍数，1 = 当前大小', min: 0.6, max: 1.8, step: 0.02, digits: 2, unit: 'x' },
   { key: 'keywordScale', label: '重点词字号', hint: '重点词比普通词大多少，1 = 和普通词一样大', min: 0.8, max: 1.6, step: 0.01, digits: 2, unit: 'x' },
-  { key: 'introTitleScale', label: '歌名字号', hint: '前奏歌名卡的字号倍数，1 = 当前大小', min: 0.5, max: 2.2, step: 0.02, digits: 2, unit: 'x' },
+  { key: 'introTitleScale', label: '歌名字号', hint: '前奏和尾奏歌名卡的字号倍数，1 = 当前大小', min: 0.5, max: 2.2, step: 0.02, digits: 2, unit: 'x' },
   { key: 'letterSpacing', label: '字距', hint: '一个词里每个字之间的间距（em），负值更紧凑', min: -0.05, max: 0.2, step: 0.001, digits: 3, unit: 'em' },
   { key: 'glow', label: '辉光强度', hint: '正在唱的那句字外围的光晕强度，0 = 不发光', min: 0, max: 2, step: 0.05, digits: 2, unit: 'x' },
   { key: 'unsungOpacity', label: '未唱亮度', hint: '还没唱到的词有多亮；调低更聚焦当前句', min: 0, max: 1, step: 0.01, digits: 0, scale: 100, unit: '%' },
@@ -162,8 +162,8 @@ const KEYWORD_COLORS: ToggleSpec = {
 
 const INTRO_TITLE: ToggleSpec = {
   key: 'introTitle',
-  label: '前奏显示歌名',
-  hint: '第一句歌词开口前，在画面中央显示歌曲名和歌手；开口后自动淡出，拖回前奏会重新出现',
+  label: '前奏和尾奏显示歌曲信息',
+  hint: '第一句开唱前和最后一句唱完后，在房间中央显示歌名、歌手和专辑。',
 };
 
 const RUG_VISIBLE: ToggleSpec = { key: 'rugVisible', label: '显示地毯', hint: '画面底部那条长条地毯；关掉只剩背景和歌词' };

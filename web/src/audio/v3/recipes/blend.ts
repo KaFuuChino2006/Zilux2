@@ -3,8 +3,8 @@
  *
  * 这一族的唯一目标：让两首歌像同一张唱片里的连续段落一样接起来，
  * 不切片、不倒放、不搓盘、不做军鼓滚奏，尽量不改变原曲的节奏与结构。
- * 长窗口的逐轨换手由 longExchangeBaseline 负责；这里只定义短窗口的
- * 等功率形状和极轻的混响/滤波个性差异。
+ * 自动过渡的逐轨时序和音色处理由 dailyExchange 结合分轨决定，
+ * 这里同时提供未分析素材的基础曲线和手动编辑起点。
  */
 
 import { builder } from './helpers';
@@ -66,7 +66,7 @@ function buildSmooth(ctx: V3BuildContext): V3RecipePlan {
   equalPower(b, ALL, ctx.durationSec);
   b.points('a', '*', 'reverb', [{ t: 0, v: 0.02, curve: 'hold' }, { t: ctx.durationSec, v: 0.02, curve: 'hold' }]);
   return b.finish(
-    '六轨整段等功率融合，不加切点、不加效果，让两首歌像同一张唱片的连续段落。',
+    '器乐用较长的窗口渐变，鼓和低音各自按拍交接。',
     ['blend-smooth-six', 'blend-smooth-nocut', 'blend-smooth-nofx', 'blend-smooth-cont'],
   );
 }
@@ -80,7 +80,7 @@ function buildDrumFirst(ctx: V3BuildContext): V3RecipePlan {
   equalPower(b, ['vocals'], d, 0.78, 0.52);
   b.points('a', '*', 'reverb', [{ t: 0, v: 0.04, curve: 'hold' }, { t: d, v: 0.04, curve: 'hold' }]);
   return b.finish(
-    '鼓先进入、贝斯随后、和声床再铺、人声最后；顺序固定但全程等功率，不出现音量台阶。',
+    '鼓先铺进来，随后换贝斯，上一首的和声留到后段。',
     ['blend-df-drums', 'blend-df-bass', 'blend-df-bed', 'blend-df-vocal'],
   );
 }
@@ -106,7 +106,7 @@ function buildBassLast(ctx: V3BuildContext): V3RecipePlan {
   ]);
   b.points('a', '*', 'reverb', [{ t: 0, v: 0.05, curve: 'hold' }, { t: d, v: 0.05, curve: 'hold' }]);
   return b.finish(
-    '贝斯 70% 前不换，只让鼓/和声/人声先过渡；低频最后 26% 用等功率收口，避免低频叠成一团。',
+    '鼓与和声先过渡，原曲贝斯尽量保留到后段再换。',
     ['blend-bl-bass', 'blend-bl-low', 'blend-bl-bed', 'blend-bl-eq'],
   );
 }
@@ -127,7 +127,7 @@ function buildReverbBridge(ctx: V3BuildContext): V3RecipePlan {
     { t: d, v: 0, curve: 'linear' },
   ]);
   return b.finish(
-    '在等功率融合上只加一层很浅的混响桥，把 B 的早期细节藏进 A 的尾音里，不改变节奏。',
+    '新曲的器乐先带着混响进入，接管后逐渐还原干声。',
     ['blend-rb-eq', 'blend-rb-verb', 'blend-rb-nocut', 'blend-rb-glue'],
   );
 }
@@ -148,7 +148,7 @@ function buildReverbTail(ctx: V3BuildContext): V3RecipePlan {
     { t: d, v: 0, curve: 'linear' },
   ]);
   return b.finish(
-    'A 的尾段在 62% 后慢慢裹上混响，B 以干声进入；用空间尾巴遮住换手，不改原曲节奏。',
+    '旧曲器乐退出时增加混响，给新曲的干声留出位置。',
     ['blend-rt-atail', 'blend-rt-bdry', 'blend-rt-eq', 'blend-rt-mask'],
   );
 }
@@ -168,7 +168,7 @@ function buildGentleLowpass(ctx: V3BuildContext): V3RecipePlan {
     { t: d, v: 20_000, curve: 'hold' },
   ]);
   return b.finish(
-    'B 前 60% 只保留 15–16k 以下的频段，90% 才完全打开；削的是空气不是节奏。',
+    '新曲器乐从暗到亮，接过和声时打开高频。',
     ['blend-gl-lp', 'blend-gl-air', 'blend-gl-eq', 'blend-gl-nocut'],
   );
 }
@@ -190,7 +190,7 @@ function buildVocalWindow(ctx: V3BuildContext): V3RecipePlan {
     { t: d, v: 1, curve: 'hold' },
   ]);
   return b.finish(
-    '器乐先融合，两条人声都留到最后 25%；B 人声先用半电平垫住，90% 才完全接管。',
+    '提前铺好新曲器乐，主唱在唱句间隙交接。',
     ['blend-vw-late', 'blend-vw-bed', 'blend-vw-half', 'blend-vw-eq'],
   );
 }
@@ -238,12 +238,12 @@ function recipe(
 }
 
 export const BLEND_RECIPES: readonly V3Recipe[] = [
-  recipe('blend-smooth', '无缝融合', 'structural', '六轨等功率整段融合，不加切点与效果。', buildSmooth, ['blend-smooth-six', 'blend-smooth-nocut', 'blend-smooth-nofx', 'blend-smooth-cont']),
-  recipe('blend-drum-first', '鼓先融合', 'structural', '鼓先、贝斯随后、和声床再铺、人声最后。', buildDrumFirst, ['blend-df-drums', 'blend-df-bass', 'blend-df-bed', 'blend-df-vocal']),
-  recipe('blend-bass-last', '贝斯留后', 'structural', '贝斯 70% 前不换，低频最后收口。', buildBassLast, ['blend-bl-bass', 'blend-bl-low', 'blend-bl-bed', 'blend-bl-eq']),
-  recipe('blend-reverb-bridge', '混响桥', 'space', '只加一层浅混响，把 B 的早期细节藏进 A 的尾音。', buildReverbBridge, ['blend-rb-eq', 'blend-rb-verb', 'blend-rb-nocut', 'blend-rb-glue']),
+  recipe('blend-smooth', '无缝融合', 'structural', '器乐长渐变，鼓与低音分开换手。', buildSmooth, ['blend-smooth-six', 'blend-smooth-nocut', 'blend-smooth-nofx', 'blend-smooth-cont']),
+  recipe('blend-drum-first', '鼓先融合', 'structural', '鼓先进入，贝斯随后，旧曲和声保留到后段。', buildDrumFirst, ['blend-df-drums', 'blend-df-bass', 'blend-df-bed', 'blend-df-vocal']),
+  recipe('blend-bass-last', '贝斯留后', 'structural', '先换鼓与和声，低频留到后段。', buildBassLast, ['blend-bl-bass', 'blend-bl-low', 'blend-bl-bed', 'blend-bl-eq']),
+  recipe('blend-reverb-bridge', '混响桥', 'space', '让新曲带着混响提前进入，再回到干声。', buildReverbBridge, ['blend-rb-eq', 'blend-rb-verb', 'blend-rb-nocut', 'blend-rb-glue']),
   recipe('blend-reverb-tail', '尾段混响', 'space', 'A 尾段慢慢裹上混响，B 干声进入。', buildReverbTail, ['blend-rt-atail', 'blend-rt-bdry', 'blend-rt-eq', 'blend-rt-mask']),
-  recipe('blend-gentle-lowpass', '轻柔低通', 'spectral', 'B 前 60% 只保留 15–16k 以下，90% 才全开。', buildGentleLowpass, ['blend-gl-lp', 'blend-gl-air', 'blend-gl-eq', 'blend-gl-nocut']),
-  recipe('blend-vocal-window', '人声最后', 'voice', '器乐先融合，两条人声留到最后 25%。', buildVocalWindow, ['blend-vw-late', 'blend-vw-bed', 'blend-vw-half', 'blend-vw-eq']),
+  recipe('blend-gentle-lowpass', '轻柔低通', 'spectral', '新曲器乐从暗到亮，接过和声时打开高频。', buildGentleLowpass, ['blend-gl-lp', 'blend-gl-air', 'blend-gl-eq', 'blend-gl-nocut']),
+  recipe('blend-vocal-window', '人声最后', 'voice', '器乐先融合，主唱在唱句间隙交接。', buildVocalWindow, ['blend-vw-late', 'blend-vw-bed', 'blend-vw-half', 'blend-vw-eq']),
   recipe('blend-stagger', '逐轨错峰', 'structural', '六轨错开进场，A/B 后段交叉，不留音量空窗。', buildStagger, ['blend-st-stagger', 'blend-st-eq', 'blend-st-nocut', 'blend-st-cont']),
 ];

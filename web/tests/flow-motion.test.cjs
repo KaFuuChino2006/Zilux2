@@ -145,7 +145,7 @@ test('scene records only rendered shots and applies same-window/cross-window set
   exports,console,crypto:{getRandomValues:array=>array},
   requestAnimationFrame:fn=>{frames.set(++frame,fn);return frame;},cancelAnimationFrame:id=>frames.delete(id),
   ResizeObserver:class {observe(){} disconnect(){}},
-  document:{hidden:false,fonts:{ready:Promise.resolve()},createElement:()=>({clientWidth:1280,clientHeight:720,style:{},isConnected:true,prepend(){},remove(){}})},
+   document:{hidden:false,fonts:{ready:Promise.resolve()},createElement:()=>({clientWidth:1280,clientHeight:720,style:{},isConnected:true,classList:{add(){},remove(){},toggle(){},contains(){return false;}},prepend(){},remove(){}})},
   window:{addEventListener:(name,fn)=>{if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn);},removeEventListener:(name,fn)=>handlers.get(name)?.delete(fn)},
   require:specifier=>{
    if(specifier==='./flowRotation')return rotation;
@@ -161,6 +161,7 @@ test('scene records only rendered shots and applies same-window/cross-window set
     return {dispose(){},render:t=>({row:plan[Math.floor(t)]})};
    }};
    if(specifier==='pixi.js')return {Application:class {renderer={resize(){}};async init(){} destroy(){}}};
+   if(specifier==='./lyricTransparency')return {isLyricEffectTransparent:()=>false,onLyricEffectTransparency:()=>()=>{}};
    throw Error(specifier);
   }
  });

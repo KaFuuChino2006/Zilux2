@@ -1,6 +1,7 @@
 import { pageVisible, registerPage } from './pageLifecycle';
 import type { LumiereMode, LumiereSongInput, LumiereStage } from './lyricStage';
 import { lumiereThemeForCover } from './lyricStage';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
 import { lyricClockPositionMs, lyricClockRate, onPlayer, playerState, peekUpcoming, getTransitionTarget } from './player';
 import type { OnlineTrack } from '../online/types';
 import { coverColorsOf, fallbackColors } from './coverColors';
@@ -42,10 +43,21 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
  let spare:Slot|null=null;
  let song:LumiereSongInput|null=null,palette:string[]=[],theme:Theme|null=null;
   let active=false,disposed=false,raf=0,token=0,pendingKey='',retryAt=0;
-   let anchor=0,stamp=0,playing=false,playbackRate=1,transitionAt=0;
+  let anchor=0,stamp=0,playing=false,playbackRate=1,transitionAt=0;
+  /** 外层的 .lyrics-stage.is-flow 跟着当前档位（flow / overlap / wenflash）挂透明覆盖类，供页面级 CSS 恢复壁纸层。 */
+  const syncTransparency=()=>{const on=isLyricEffectTransparent(overlap||'flow');root.classList.toggle('is-lyric-transparent',on);};
+  const offTransparency=onLyricEffectTransparency(()=>syncTransparency());
+  syncTransparency();
   let liveTimer=0,lastFrameAt=0;
  let cueCheckedAt=-Infinity,cue= {phase:'idle',nextTitle:'',bStartFileMs:0};
  let unsubscribe:(()=>void)|null=null;
+ const activeMode=()=>overlap||'flow';
+ const withModeFont=(base:Theme,input:LumiereSongInput|null):Theme=>{
+  const text=input?.lines.map(line=>line.text).join(' ')??'';
+  const font=lumiereThemeForCover('solid',null,text,activeMode()).fontFamily;
+  if(font)return {...base,fontFamily:font};
+  const next={...base};delete next.fontFamily;return next;
+ };
  const currentKey=()=>{const track=playerState().track;return track?`${track.source}:${track.id}`:'';};
   const background=new URLSearchParams(window.location.search).get('scene')==='backgroundLyrics';
   const liveOutput=typeof document!=='undefined'&&document.documentElement?.classList?.contains('is-live-output')===true;
@@ -70,7 +82,7 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
    pooled.song=input;pooled.signature=flowSongSignature(input);pooled.colors=[...colors];
     pooled.ready=false;pooled.failed=false;pooled.position=0;pooled.expectedPosition=0;pooled.stamp=performance.now();
    pooled.scene.setPalette(colors);
-   const pooledTheme=forcedTheme??theme;if(pooledTheme)pooled.scene.setTheme(pooledTheme);
+   const pooledTheme=forcedTheme??theme;if(pooledTheme)pooled.scene.setTheme(withModeFont(pooledTheme,input));
    pooled.scene.setSong(input);
     // 复用的运行时不会再触发 onPainted。已经画过的热运行时在微任务里同步换歌并推一帧，
     // 不向 rAF 借“已经画好”的确认：直播窗被遮挡时 rAF 可能整段停住，画面仍要照常切歌。
@@ -108,12 +120,13 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
    else if(slot===spare){spare=null;release(slot);}
   },false);
   slot={scene,song:input,signature:flowSongSignature(input),colors:[...colors],ready:false,warmed:false,failed:false,position:0,expectedPosition:0,stamp:performance.now()};
-  {const startedAt=perfOn()?performance.now():0;scene.root.style.opacity='0';root.append(scene.root);scene.setPalette(colors);const slotTheme=forcedTheme??theme;if(slotTheme)scene.setTheme(slotTheme);scene.setSong(input);scene.resize();if(startedAt)perfMark('flow.createSlot',startedAt);}
+  {const startedAt=perfOn()?performance.now():0;scene.root.style.opacity='0';root.append(scene.root);scene.setPalette(colors);const slotTheme=forcedTheme??theme;if(slotTheme)scene.setTheme(withModeFont(slotTheme,input));scene.setSong(input);scene.resize();if(startedAt)perfMark('flow.createSlot',startedAt);}
   return slot;
  }
  /** 预建备场时就把「这首歌自己的主题」算出来：切歌瞬间歌词页再推一次主题时签名相同，
   *  scene.setTheme 直接短路，省掉一次整场清空重建（大段落重建能到 200ms 以上）。 */
- const themeForSong=(input:LumiereSongInput,colors:string[]):Theme=>lumiereThemeForCover(lyricsBackgroundMode(),colors,input.lines.map(line=>line.text).join(' '));
+ const themeForSong=(input:LumiereSongInput,colors:string[]):Theme=>withModeFont(
+  lumiereThemeForCover(lyricsBackgroundMode(),colors,input.lines.map(line=>line.text).join(' ')),input);
  function accept(input:LumiereSongInput){perfEvent('flow.accept');
   if(!active||input.trackKey!==currentKey()||(overlap&&!input.lines.length))return;
   const signature=flowSongSignature(input);
@@ -213,15 +226,15 @@ export function createFlowStage({createFlowScene,preloadLyricSong,lyricsBackgrou
  return {
   root,
   setPalette(colors){previewPalette=[...colors];palette=[...colors];const key=currentKey();for(const slot of [current,standby])if(slot?.song.trackKey===key&&JSON.stringify(slot.colors)!==JSON.stringify(colors)){slot.colors=[...colors];slot.scene.setPalette(colors);}},
-  setMode(mode:LumiereMode){const next=mode==='overlap'||mode==='wenflash'?mode:false;if(next!==overlap){deactivate();overlap=next;}},
+  setMode(mode:LumiereMode){const next=(mode==='overlap'||mode==='wenflash'?mode:false) as false|'overlap'|'wenflash';if(next!==overlap){deactivate();overlap=next;}syncTransparency();},
   // 换歌滑出的旧画面不该被重新上色：它只剩 450ms，重建一次整场却正好落在切歌帧上。
-  setTheme(next:Theme){perfEvent('flow.stage.setTheme');theme=next;for(const slot of [current,standby])slot?.scene.setTheme(next);},
+  setTheme(next:Theme){perfEvent('flow.stage.setTheme');theme=next;for(const slot of [current,standby])if(slot)slot.scene.setTheme(withModeFont(next,slot.song));},
   setSong(input){song=input;if(input)accept(input);root.classList.toggle('is-content',!!input&&(!overlap||input.lines.length>0));},
   activate(){
    if(active||disposed)return;active=true;root.classList.remove('is-failed');root.classList.add('is-on');
    sync();if(song)accept(song);unsubscribe=onPlayer(sync);lastFrameAt=performance.now();frame();startLivePump();
   },
   deactivate,
-  dispose(){disposed=true;deactivate();root.remove();},
+  dispose(){disposed=true;deactivate();offTransparency();root.classList.remove('is-lyric-transparent');root.remove();},
  };
 }

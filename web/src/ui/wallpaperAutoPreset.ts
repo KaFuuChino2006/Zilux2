@@ -74,19 +74,30 @@ async function drainThemeQueue(): Promise<void> {
   }
 }
 
-/** 幂等：main() 里调一次即可。 */
-export function startAppearanceLink(): void {
-  if (started) return;
+let linkObserver: MutationObserver | null = null;
+
+/** 幂等：壁纸功能插件 activate 时调一次；返回的停止函数在插件停用/卸载时断开监听。 */
+export function startAppearanceLink(): () => void {
+  if (started) return stopAppearanceLink;
   started = true;
   lastTheme = currentTheme();
   queuedTheme = lastTheme;
   handledTheme = lastTheme;
 
-  new MutationObserver(() => {
+  linkObserver = new MutationObserver(() => {
     const theme = currentTheme();
     if (theme === lastTheme) return;
     lastTheme = theme;
     queuedTheme = theme;
     void drainThemeQueue();
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  });
+  linkObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return stopAppearanceLink;
+}
+
+/** 停掉外观联动（壁纸功能插件停用 / 卸载时调用）。 */
+export function stopAppearanceLink(): void {
+  linkObserver?.disconnect();
+  linkObserver = null;
+  started = false;
 }

@@ -16,11 +16,11 @@ namespace Zilux2.Remote;
 internal static class RemoteAgent
 {
     /// <summary>脚本版本：页面重载后 RemoteBridge 会重新注入，版本号只用于日志。</summary>
-    internal const int Version = 1;
+    internal const int Version = 2;
 
     internal const string Script = """
 (function () {
-  var VERSION = 1;
+  var VERSION = 2;
   var existing = window.__zxr;
   if (existing && existing.v === VERSION) { return 'kept'; }
 
@@ -80,9 +80,30 @@ internal static class RemoteAgent
     });
   }
 
+  // 优先读播放器真实状态（队列完整、与主界面一致）；没有全局状态时才退回抓待播面板 DOM。
   // 播放条上的待播面板是懒渲染的：关着的时候 .upnext-row 不刷新。点一下摘要行（页面监听的是
   // click）让页面自己走 openUpNext() → renderUpNextList(true)，然后同步读回来。
   A.queue = function () {
+    if (typeof window.__ziluxPlayer === 'function') {
+      try {
+        var st = window.__ziluxPlayer();
+        if (st && Array.isArray(st.queue)) {
+          return {
+            available: st.queue.length > 0,
+            current: typeof st.index === 'number' ? st.index : 0,
+            items: st.queue.map(function (t, i) {
+              return {
+                i: i,
+                title: (t && t.title) || '',
+                artist: (t && t.artist) || '',
+                source: (t && t.source) || '',
+                current: i === st.index
+              };
+            })
+          };
+        }
+      } catch (err) { /* 退回 DOM 采样 */ }
+    }
     var root = upnextRoot();
     if (!root) { return { available: false, reason: 'no-player' }; }
     var items = upnextRows();
@@ -98,17 +119,50 @@ internal static class RemoteAgent
     return { available: items.length > 0, items: items };
   };
 
+  A.effect = function () {
+    try {
+      if (window.__ziluxRemote && typeof window.__ziluxRemote.currentEffect === 'function') {
+        return window.__ziluxRemote.currentEffect() || 'off';
+      }
+    } catch (err) { /* 退回存储读取 */ }
+    try { return localStorage.getItem('zilux2.lumiere') || 'off'; } catch (err) { return 'off'; }
+  };
+
+  A.effects = function () {
+    var items = [];
+    try {
+      var remote = window.__ziluxRemote;
+      var list = remote && typeof remote.effects === 'function' ? remote.effects() : [];
+      for (var i = 0; i < list.length; i += 1) {
+        var item = list[i];
+        if (item && item.id) {
+          items.push({ id: String(item.id), label: String(item.label || item.id), hint: String(item.hint || '') });
+        }
+      }
+    } catch (err) { /* 插件列表读不到时只留默认档 */ }
+    var hasDefault = false;
+    for (var j = 0; j < items.length; j += 1) { if (items[j].id === 'off') { hasDefault = true; break; } }
+    if (!hasDefault) { items.unshift({ id: 'off', label: '默认', hint: '基础歌词页，不启用插件效果' }); }
+    return { current: A.effect(), items: items };
+  };
+
   A.state = function () {
     var btn = modeButton();
     var vol = volumeInput();
     var muted = !!q1('.volume-icon.is-muted') || !!q1('.volume-wrap .is-muted');
+    var player = null;
+    try { player = typeof window.__ziluxPlayer === 'function' ? window.__ziluxPlayer() : null; } catch (err) { player = null; }
+    var track = player && player.track ? { source: player.track.source || '', id: player.track.id || '' } : null;
     return {
       v: VERSION,
       hasPlayer: !!q1('.playerbar'),
       mode: btn ? (btn.getAttribute('data-mode') || '') : '',
       modeTitle: btn ? (btn.getAttribute('title') || '') : '',
       volume: vol ? clamp(Number(vol.value) || 0, 0, 100) : null,
-      muted: muted
+      muted: muted,
+      liked: !!(player && player.liked),
+      effect: A.effect(),
+      track: track
     };
   };
 
@@ -140,6 +194,10 @@ internal static class RemoteAgent
   };
 
   A.jump = function (queueIndex) {
+    var target = Number(queueIndex);
+    if (typeof window.__ziluxPlayAt === 'function') {
+      try { window.__ziluxPlayAt(target); return { ok: true }; } catch (err) { /* 退回 DOM 双击 */ }
+    }
     var root = upnextRoot();
     if (!root) { return { ok: false, reason: 'no-player' }; }
     var items = upnextRows();
@@ -212,195 +270,7 @@ internal static class RemoteAgent
     return { ok: true };
   };
 
-  /* ------------------------------------------------------------------ */
-  /* 设置页里的「手机遥控」卡片                                            */
-  /* ------------------------------------------------------------------ */
-
-  var card = { root: null, refs: null };
-
-  function activePane() {
-    var panes = qa('.settings-pane');
-    for (var i = 0; i < panes.length; i += 1) {
-      var pane = panes[i];
-      if (pane.offsetParent !== null && pane.getBoundingClientRect().height > 0) { return pane; }
-    }
-    return panes.length ? panes[panes.length - 1] : null;
-  }
-
-  function copyText(value) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(value).then(function () { post({ v: 1, type: 'remote', op: 'copied', ok: true }); },
-          function () { post({ v: 1, type: 'remote', op: 'copied', ok: false }); });
-        return;
-      }
-    } catch (err) { /* fall through */ }
-    var area = document.createElement('textarea');
-    area.value = value;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    var ok = false;
-    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
-    document.body.removeChild(area);
-    post({ v: 1, type: 'remote', op: 'copied', ok: ok });
-  }
-
-  function buildCard(payload) {
-    var root = document.createElement('div');
-    root.className = 'zxr-card';
-    root.id = 'zxr-remote-card';
-    root.setAttribute('data-zxr', '1');
-    root.style.cssText = 'margin:18px 4px 8px;padding:16px 18px;border-radius:14px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.035)';
-
-    var head = document.createElement('div');
-    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px';
-    var title = document.createElement('div');
-    title.className = 'field-label';
-    title.textContent = '手机遥控';
-    title.style.cssText = 'font-weight:700;font-size:14px';
-    var sw = document.createElement('button');
-    sw.type = 'button';
-    // 复用主程序的 .switch（app.css 里有 46x26 尺寸、:after 圆点、.is-on 的渐变与位移），
-    // 自绘会跟其它设置行的开关长得不一样；同时给稳定 id，方便页面/自动化定位。
-    sw.id = 'zxr-remote-switch';
-    sw.className = 'switch';
-    sw.setAttribute('role', 'switch');
-    sw.setAttribute('aria-label', '手机遥控开关');
-    sw.style.cssText = 'border:0;padding:0;cursor:pointer;flex:0 0 auto';
-    head.appendChild(title);
-    head.appendChild(sw);
-
-    var note = document.createElement('div');
-    note.id = 'zxr-remote-note';
-    note.className = 'set-note';
-    note.style.cssText = 'font-size:12px;line-height:1.6;opacity:.72;margin:0 0 10px';
-
-    var linkRow = document.createElement('div');
-    linkRow.style.cssText = 'display:flex;gap:8px;align-items:stretch;flex-wrap:wrap';
-    var link = document.createElement('div');
-    link.id = 'zxr-remote-link';
-    link.style.cssText = 'flex:1 1 240px;min-width:0;font:600 13px/1.5 ui-monospace,Consolas,monospace;word-break:break-all;padding:9px 11px;border-radius:10px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.08)';
-    var copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = 'pill';
-    copy.textContent = '复制链接';
-    var open = document.createElement('button');
-    open.type = 'button';
-    open.className = 'pill';
-    open.textContent = '本机预览';
-    linkRow.appendChild(link);
-    linkRow.appendChild(copy);
-    linkRow.appendChild(open);
-
-    var row2 = document.createElement('div');
-    row2.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px';
-    var portLabel = document.createElement('span');
-    portLabel.className = 'set-value';
-    portLabel.textContent = '端口';
-    var portInput = document.createElement('input');
-    portInput.id = 'zxr-remote-port';
-    portInput.type = 'number';
-    portInput.min = '0';
-    portInput.max = '65535';
-    portInput.className = 'set-number';
-    portInput.style.cssText = 'width:96px;padding:7px 9px;border-radius:9px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.25);color:inherit';
-    var apply = document.createElement('button');
-    apply.type = 'button';
-    apply.className = 'pill';
-    apply.textContent = '应用端口';
-    row2.appendChild(portLabel);
-    row2.appendChild(portInput);
-    row2.appendChild(apply);
-
-    var status = document.createElement('div');
-    status.id = 'zxr-remote-status';
-    status.className = 'set-note';
-    status.style.cssText = 'font-size:12px;margin-top:10px;opacity:.72';
-
-    root.appendChild(head);
-    root.appendChild(note);
-    root.appendChild(linkRow);
-    root.appendChild(row2);
-    root.appendChild(status);
-
-    sw.addEventListener('click', function () {
-      post({ v: 1, type: 'remote', op: 'setEnabled', value: sw.dataset.on !== '1' });
-    });
-    copy.addEventListener('click', function () { copyText(link.textContent || ''); });
-    open.addEventListener('click', function () {
-      var url = link.textContent || '';
-      if (url) { post({ v: 1, type: 'remote', op: 'openUrl', value: url }); }
-    });
-    apply.addEventListener('click', function () {
-      post({ v: 1, type: 'remote', op: 'setPort', value: Number(portInput.value) || 0 });
-    });
-
-    card.refs = { root: root, sw: sw, note: note, link: link, port: portInput, status: status };
-    return root;
-  }
-
-  A.cardUpdate = function (payload) {
-    var refs = card.refs;
-    if (!refs) { return 'no-card'; }
-    var enabled = !!payload.enabled;
-    refs.sw.classList.toggle('is-on', enabled);
-    refs.sw.dataset.on = enabled ? '1' : '0';
-    refs.sw.setAttribute('aria-checked', enabled ? 'true' : 'false');
-    refs.link.textContent = payload.url || '（未开启）';
-    refs.link.style.opacity = payload.url ? '1' : '.45';
-    refs.note.textContent = payload.note || '';
-    if (document.activeElement !== refs.port) { refs.port.value = String(payload.port || 0); }
-    refs.status.textContent = payload.status || '';
-    return 'ok';
-  };
-
-  // 设置页是每次打开重建的：每 800ms 检查一次，卡片不在页面上就挂回去。
-  // 只挂「通用」那一页 —— 之前挂在 .settings-content（所有 tab 共用的容器）上，
-  // 结果每一页底部都能看到这张卡；手机遥控本来就属于通用设置。
-  // 手机遥控属于「通用」设置：用该页独有文案判定（启动时最大化 / 开机自启 / 自启动时不显示窗口）。
-  // 通用页内部还有「启动 / 桌面歌词 / 系统」三个子 tab，卡片要再收窄到「系统」那一栏：
-  // 只看子 tab 的选中态，不再用正文文案判定（正文在三栏里都还在 DOM 里）。
-  function isRemoteHostPane(pane) {
-    if (!pane) { return false; }
-    var onTab = pane.querySelector('.settings-subtab.is-on');
-    if (!onTab) { return false; }
-    return (onTab.textContent || '').trim() === '系统';
-  }
-
-  function ensureCard() {
-    var pane = activePane();
-    var host = isRemoteHostPane(pane) ? pane : null;
-    if (!host) {
-      // 当前不是动态壁纸页：把卡片摘掉，避免它跟着出现在别的设置页里。
-      var stale = q1('[data-zxr="1"]');
-      if (stale && stale.parentNode) { stale.parentNode.removeChild(stale); }
-      return;
-    }
-
-    var nodes = document.querySelectorAll('[data-zxr="1"]');
-    for (var i = 1; i < nodes.length; i++) { nodes[i].parentNode.removeChild(nodes[i]); }
-
-    if (!card.refs) {
-      var placeholder = buildCard({});
-      card.refs.root = placeholder;
-    }
-
-    var root = card.refs.root;
-    if (root.parentNode === host) { return; }
-    if (root.parentNode) { root.parentNode.removeChild(root); }
-    host.appendChild(root);
-    post({ v: 1, type: 'remote', op: 'cardMounted' });
-  }
-
-  if (!A._cardTimer) {
-    A._cardTimer = window.setInterval(function () {
-      try { ensureCard(); } catch (err) { /* 设置页还没建好 */ }
-    }, 800);
-  }
-
-  window.__zxr = A;
+  window.__zxr = A;  window.__zxr = A;
   return 'installed';
 })()
 """;

@@ -1,0 +1,42 @@
+/* D 组（糖果飞行 candy / 摘星 zhaixing）透明背景模式补充样式。
+   画布是否绘制天空 / 远景 / 星云 / 隧道等背景层由舞台在每帧读取 isLyricEffectTransparent 决定；
+   这里只处理舞台根节点、预览外框与页面 .lyrics-bg / .lyrics-scrim 的兜底，不改动页面原有的
+   壁纸 / 封面 / 主题底色设置。 */
+
+.lyrics-stage.is-candy.is-lyric-transparent,
+.lyrics-stage.is-zhaixing.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* 共享 lyricTransparency.css 已为 .lyrics-view.is-lyric-transparent 撤掉 --bg-soft 底色；
+   这里保留同类兜底，避免加载顺序变化时闪回不透明底色。 */
+.lyrics-view.is-candy.is-lyric-transparent,
+.lyrics-view.is-zhaixing.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* 设置面板预览外框默认铺深色底；透明模式让面板下方的页面底色透出来。 */
+.ts-preview-stage.is-lyric-transparent,
+.ts-preview-stage:has(> .lyrics-stage.is-candy.is-lyric-transparent),
+.ts-preview-stage:has(> .lyrics-stage.is-zhaixing.is-lyric-transparent),
+.ts-preview-stage:has(> canvas.is-lyric-transparent) {
+  background: transparent !important;
+}
+
+/* app.css 在这两个效果绘制时把页面的 .lyrics-bg / .lyrics-scrim 设为 opacity:0
+   （.lyrics-view.is-candy:has(.is-candy.is-painted) / .lyrics-view.is-zhaixing 规则）。
+   透明模式撤销这两条效果专属隐藏，恢复页面自己的背景层 / 压暗层透明度；.lyrics-bg 是否
+   display 仍由页面背景设置（app.css）决定，不强行改变。限定 .lyrics-view.is-lyric-transparent
+   是为了只在舞台激活（JS 在 activate 时添加、deactivate 时移除）且开启透明时生效。 */
+.lyrics-view.is-lyric-transparent.is-candy:has(> .lyrics-stage.is-candy.is-lyric-transparent) :is(.lyrics-bg, .lyrics-scrim),
+.lyrics-view.is-lyric-transparent.is-zhaixing:has(> .lyrics-stage.is-zhaixing.is-lyric-transparent) :is(.lyrics-bg, .lyrics-scrim) {
+  opacity: 1;
+}
+
+/* 壁纸沉浸模式：页面自己的压暗由壁纸层内的 .wp-immersive-scrim 提供，wallpaper.css 把
+   .lyrics-scrim 设为 opacity:0。上面的恢复规则不能把页面 scrim 叠在沉浸壁纸上，破坏用户
+   原有的背景设置；这条特异性更高，保持沉浸模式的原表现。 */
+.app.is-wallpaper-immersive .lyrics-view.is-lyric-transparent.is-candy:has(> .lyrics-stage.is-candy.is-lyric-transparent) .lyrics-scrim,
+.app.is-wallpaper-immersive .lyrics-view.is-lyric-transparent.is-zhaixing:has(> .lyrics-stage.is-zhaixing.is-lyric-transparent) .lyrics-scrim {
+  opacity: 0;
+}

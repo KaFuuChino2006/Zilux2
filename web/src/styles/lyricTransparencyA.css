@@ -1,0 +1,171 @@
+/* A 组歌词效果「透明背景模式」补充样式：text / huayu / toss / am / overlap / wenflash / flow。
+   开启时各舞台模块会在自己的根节点（以及设置面板预览宿主）挂 .is-lyric-transparent；
+   关闭即撤掉该类，所有规则失效，原有背景设置与样式原样恢复。
+   这里只撤掉效果自己铺的底色 / 背景层，并恢复被这些效果专属 CSS 压掉的页面 .lyrics-bg / .lyrics-scrim /
+   页面底色，不通过隐藏页面背景层实现透明，也不改动共享 lyricTransparency*.css。 */
+
+/* ───────────── 1. 舞台根 / 预览宿主透明兜底 ───────────── */
+.lyrics-stage.is-pure.is-lyric-transparent,
+.lyrics-stage.is-huayu.is-lyric-transparent,
+.lyrics-stage.is-toss.is-lyric-transparent,
+.lyrics-stage.is-flow.is-lyric-transparent,
+.am-stage.is-lyric-transparent,
+.zl-flow-scene.is-lyric-transparent {
+  background: transparent !important;
+}
+
+.ts-preview-stage.is-lyric-transparent,
+.ts-preview-stage:has(.is-lyric-transparent) {
+  background: transparent !important;
+}
+
+/* AM 设置面板预览外框自带深色底，透明模式下让面板底色透出来。 */
+#am-settings .amx-frame:has(.am-stage.is-lyric-transparent),
+#am-settings .amx-preview:has(.am-stage.is-lyric-transparent) {
+  background: transparent !important;
+}
+
+/* ───────────── 2. 页面底色：撤掉 --bg-soft / 效果专属整页底色，露出页面自己的背景 ───────────── */
+html:root:not(.is-bg-lyrics-scene) .app .lyrics-view:is(.is-lumiere, .is-toss, .is-huayu, .is-flow, .is-overlap, .is-am):not(.is-background-lyrics):has(> .is-lyric-transparent) {
+  background: transparent !important;
+}
+
+/* 页面 .lyrics-bg 原本的基础参数（app.css:163 / 浅色 7961），只在页面未启用 app-bg 统一背景层时恢复；
+   如果页面用 .app-bg 提供封面/壁纸，则 reverting 到透明即可让 app-bg 透出，不抢它的层。 */
+html:root:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-lumiere:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.85 !important;
+  filter: blur(64px) saturate(1.3) brightness(var(--lyrics-bg-brightness, 0.92)) !important;
+}
+html:root[data-theme='light']:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-lumiere:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.42 !important;
+}
+
+html:root:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-toss:not(.is-background-lyrics):has(> .lyrics-stage.is-toss.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.85 !important;
+  filter: blur(64px) saturate(1.3) brightness(var(--lyrics-bg-brightness, 0.92)) !important;
+}
+html:root[data-theme='light']:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-toss:not(.is-background-lyrics):has(> .lyrics-stage.is-toss.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.42 !important;
+}
+
+html:root:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-flow:not(.is-background-lyrics):has(> .lyrics-stage.is-flow.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.85 !important;
+  filter: blur(64px) saturate(1.3) brightness(var(--lyrics-bg-brightness, 0.92)) !important;
+}
+html:root[data-theme='light']:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-flow:not(.is-background-lyrics):has(> .lyrics-stage.is-flow.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.42 !important;
+}
+
+/* 话语：透明开启时恢复被 .is-huayu 专属规则压低的页面背景。bgMode=off 的 is-bg-off 仍保留在舞台上
+   （不改用户设置），透明作为覆盖层在开启期间同样让页面自己的背景层透出来；关闭透明后原行为原样恢复。 */
+html:root:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-huayu:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.85 !important;
+  filter: blur(64px) saturate(1.3) brightness(var(--lyrics-bg-brightness, 0.92)) !important;
+}
+html:root[data-theme='light']:not(.is-bg-lyrics-scene) .app:not(.is-app-bg) :where(.lyrics-view.is-huayu:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-bg {
+  opacity: 0.42 !important;
+}
+
+/* ───────────── 3. 页面 .lyrics-scrim：恢复被效果专属规则替换/隐藏的页面遮罩 ─────────────
+   下面按 app.css 原有优先级复刻页面遮罩的四种基线：
+   - G1 默认暗色（app.css:166）
+   - G2 data-bg=cover / gradient（app.css:1298）
+   - G3 .app.is-app-bg 统一背景层（app.css:1419）
+   - G4 浅色主题（app.css:7967），优先级最高
+   所有选择器用 :where() 把变体条件降到同一优先级，靠书写顺序还原原本层叠。 */
+
+/* 3.1 文字（Lumiere / Pixi）：app.css 3932 / 7973 / 9851 会强制暗色遮罩，透明模式还原页面自己的遮罩。 */
+html:root:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-lumiere:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(80% 60% at 50% 42%, rgb(var(--ink-rgb) / 0.18), rgb(var(--ink-rgb) / 0.88) 78%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.72), rgb(var(--ink-rgb) / 0.4) 30%, rgb(var(--ink-rgb) / 0.86)) !important;
+}
+html:root:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-lumiere[data-bg=cover]:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(90% 70% at 50% 34%, rgb(var(--ink-rgb) / 0.12), rgb(var(--ink-rgb) / 0.8) 82%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.56), rgb(var(--ink-rgb) / 0.3) 32%, rgb(var(--ink-rgb) / 0.74)) !important;
+}
+html:root:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-lumiere[data-bg=gradient]:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(90% 70% at 50% 34%, rgb(var(--ink-rgb) / 0.12), rgb(var(--ink-rgb) / 0.8) 82%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.56), rgb(var(--ink-rgb) / 0.3) 32%, rgb(var(--ink-rgb) / 0.74)) !important;
+}
+html:root:not(.is-bg-lyrics-scene) .app.is-app-bg :where(.lyrics-view.is-lumiere:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    linear-gradient(
+      180deg,
+      rgb(var(--overlay-rgb) / 0.26) 0%,
+      rgb(var(--overlay-rgb) / 0.12) 34%,
+      rgb(var(--overlay-rgb) / 0.3) 100%
+    ) !important;
+}
+html:root[data-theme='light']:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-lumiere:not(.is-background-lyrics):has(> .lyrics-stage.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(80% 60% at 50% 42%, rgb(var(--ink-rgb) / 0.44), rgb(var(--ink-rgb) / 0.94) 78%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.88), rgb(var(--ink-rgb) / 0.68) 30%, rgb(var(--ink-rgb) / 0.92)) !important;
+}
+
+/* 3.2 抛物线 / 拼合：app.css 只把页面 .lyrics-scrim 设为 opacity:0，背景本身没改，恢复显示即可。 */
+html:root:not(.is-bg-lyrics-scene) .lyrics-view.is-toss:not(.is-background-lyrics):has(> .lyrics-stage.is-toss.is-lyric-transparent) .lyrics-scrim {
+  opacity: 1 !important;
+}
+html:root:not(.is-bg-lyrics-scene) .lyrics-view.is-flow:not(.is-background-lyrics):has(> .lyrics-stage.is-flow.is-lyric-transparent) .lyrics-scrim {
+  opacity: 1 !important;
+}
+
+/* 3.3 话语：app.css 5457 把 .lyrics-scrim 设成 transparent，这里还原页面遮罩的四种基线。 */
+html:root:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-huayu:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(80% 60% at 50% 42%, rgb(var(--ink-rgb) / 0.18), rgb(var(--ink-rgb) / 0.88) 78%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.72), rgb(var(--ink-rgb) / 0.4) 30%, rgb(var(--ink-rgb) / 0.86)) !important;
+}
+html:root:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-huayu[data-bg=cover]:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(90% 70% at 50% 34%, rgb(var(--ink-rgb) / 0.12), rgb(var(--ink-rgb) / 0.8) 82%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.56), rgb(var(--ink-rgb) / 0.3) 32%, rgb(var(--ink-rgb) / 0.74)) !important;
+}
+html:root:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-huayu[data-bg=gradient]:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(90% 70% at 50% 34%, rgb(var(--ink-rgb) / 0.12), rgb(var(--ink-rgb) / 0.8) 82%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.56), rgb(var(--ink-rgb) / 0.3) 32%, rgb(var(--ink-rgb) / 0.74)) !important;
+}
+html:root:not(.is-bg-lyrics-scene) .app.is-app-bg :where(.lyrics-view.is-huayu:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    linear-gradient(
+      180deg,
+      rgb(var(--overlay-rgb) / 0.26) 0%,
+      rgb(var(--overlay-rgb) / 0.12) 34%,
+      rgb(var(--overlay-rgb) / 0.3) 100%
+    ) !important;
+}
+html:root[data-theme='light']:not(.is-bg-lyrics-scene) .app :where(.lyrics-view.is-huayu:not(.is-background-lyrics):has(> .lyrics-stage.is-huayu.is-lyric-transparent)) .lyrics-scrim {
+  background:
+    radial-gradient(80% 60% at 50% 42%, rgb(var(--ink-rgb) / 0.44), rgb(var(--ink-rgb) / 0.94) 78%),
+    linear-gradient(180deg, rgb(var(--ink-rgb) / 0.88), rgb(var(--ink-rgb) / 0.68) 30%, rgb(var(--ink-rgb) / 0.92)) !important;
+}
+
+/* ───────────── 4. 各效果自己的背景层 ───────────── */
+
+/* 抛物线：整屏封面模糊底 + 暗色压暗层；字面、拖拽交互不变，draft.backdrop / is-bg-off 不改。 */
+.lyrics-stage.is-toss.is-lyric-transparent .toss-backdrop,
+.lyrics-stage.is-toss.is-lyric-transparent .toss-shade {
+  display: none !important;
+}
+
+/* 话语：预览里为「无整页 .lyrics-bg」补的封面垫层；主画布每帧自行清空，透明时 paintBackdrop 跳过封面绘制。 */
+.lyrics-stage.is-huayu.is-lyric-transparent .huayu-preview-cover,
+.ts-preview-stage:has(.lyrics-stage.is-huayu.is-lyric-transparent) .huayu-preview-cover {
+  display: none !important;
+}
+
+/* AM：整屏封面底（封面图 + wash + veil + 暗角 + glow）。隐藏后保留文字、封面卡、进度条与控件。 */
+.am-stage.is-lyric-transparent .am-bg {
+  display: none !important;
+}
+
+/* 重合 / 文闪 / 拼合：overlapScene 的封面底与压暗层、根底色由脚本跳过；拼合的纸底（白底 Graphics）与
+   paperLayer 纸片层在 press.ts 的 draw() 里按透明开关切 visible；flowScene 的 #100f13 根底色脚本已切透明。 */
+.zl-flow-scene.is-lyric-transparent .flow-cover-backdrop,
+.zl-flow-scene.is-lyric-transparent .flow-cover-scrim {
+  display: none !important;
+}

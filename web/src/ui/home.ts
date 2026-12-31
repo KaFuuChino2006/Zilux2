@@ -15,7 +15,6 @@ import { BlockEntrance } from './blockEntrance';
 import { MOTION, prefersReducedMotion } from './motion';
 import { onPlayer, playerState } from './player';
 import { ui } from './theme';
-import { enableWheelScroll } from './wheelScroll';
 
 /* 首页逐块运动：可变体、可打断的入场 / 出场统一交给 BlockEntrance，这里只定选择器。 */
 /** 逐块目标：今日推荐卡 / 最近播放行 / 歌单封面（区块标题单独走轻量款）。 */
@@ -115,6 +114,7 @@ export interface HomeSpecial {
 
 export class HomeView {
   readonly root: HTMLDivElement;
+  private readonly callbacks: HomeCallbacks;
   private deckEl: HTMLDivElement | null = null;
   private titleEl: HTMLHeadingElement | null = null;
   private deckKey: string[] = [];
@@ -135,7 +135,8 @@ export class HomeView {
   private readonly panelMotions = new WeakMap<HTMLElement, BlockEntrance>();
   private readonly playerDispose: () => void;
 
-  constructor(private readonly callbacks: HomeCallbacks) {
+  constructor(callbacks: HomeCallbacks) {
+    this.callbacks = callbacks;
     this.root = h('div', { class: ui.page('home') });
     this.entrance = new BlockEntrance(this.root, { items: HOME_ITEMS, heads: HOME_HEADS, titles: HOME_TITLES });
     this.playerDispose = onPlayer((state) => {
@@ -192,18 +193,30 @@ export class HomeView {
     for (const source of ['netease', 'qq'] as const) {
       this.root.append(this.buildProviderSection(source, data));
     }
-    for (const section of this.buildSpecialSections(data.specials.filter(item => item.source === 'kugou'))) this.root.append(section);
+    for (const section of this.buildSpecialSections(data.specials.filter(item => item.source === 'kugou'))) {
+      section.dataset.tileId = 'provider:kugou';
+      this.root.append(section);
+    }
 
     // 左中：各平台收藏；右侧：最近播放（窄栏，内部滚动）。下面每日推荐、热门歌单。
 
     const recommendPlaylists = this.buildPlaylistSection(data.recommendPlaylists, '每日推荐歌单', true);
-    if (recommendPlaylists) this.root.append(recommendPlaylists);
+    if (recommendPlaylists) {
+      recommendPlaylists.dataset.tileId = 'playlistGroup:recommend';
+      this.root.append(recommendPlaylists);
+    }
 
     const playlists = this.buildPlaylistSection(data.playlists, '热门歌单', true);
-    if (playlists) this.root.append(playlists);
+    if (playlists) {
+      playlists.dataset.tileId = 'playlistGroup:playlists';
+      this.root.append(playlists);
+    }
 
     const neteasePlaylists = this.buildPlaylistSection(data.neteasePlaylists, '网易云热门歌单', false);
-    if (neteasePlaylists) this.root.append(neteasePlaylists);
+    if (neteasePlaylists) {
+      neteasePlaylists.dataset.tileId = 'playlistGroup:netease';
+      this.root.append(neteasePlaylists);
+    }
 
     this.syncDailyDeck(playerState().track, false);
     this.syncLikedDeck(playerState().track, false);
@@ -242,7 +255,7 @@ export class HomeView {
   /* 今日推荐（单卡片：封面叠放在后面，悬停封面左下角出播放按钮）         */
   /* ------------------------------------------------------------------ */
 
-  private buildDaily(data: HomeData): HTMLElement {
+  private buildDaily(data: HomeData, includeRadar = true): HTMLElement {
     const sourceLabel = SOURCE_LABEL[data.dailySource] ?? data.dailySource;
     const covers = data.daily.slice(0, 5);
     const deck = h('div', { class: 'daily-deck' });
@@ -326,8 +339,9 @@ export class HomeView {
         actions,
       ),
     );
+    card.dataset.tileId = 'today';
 
-    const radar = this.buildRadarCard(data);
+    const radar = includeRadar ? this.buildRadarCard(data) : null;
     if (!radar) return h('section', { class: ui.section('home-daily') }, card);
     const row = h('div', { class: 'home-daily-row' });
     row.append(card, radar);
@@ -385,7 +399,7 @@ export class HomeView {
       deck.addEventListener('click', () => this.callbacks.onRadar());
       deck.classList.add('is-openable');
     }
-    return h(
+    const radarCard = h(
       'div',
       { class: `daily-card radar-card${covers.length > 0 ? '' : ' is-empty'}` },
       deck,
@@ -398,6 +412,8 @@ export class HomeView {
         actions,
       ),
     );
+    radarCard.dataset.tileId = 'radar';
+    return radarCard;
   }
 
   private playRadar(): void {
@@ -547,6 +563,7 @@ export class HomeView {
     this.recentShown = Math.min(10, items.length);
 
     const section = h('section', { class: `${ui.section()} home-recent` });
+    section.dataset.tileId = 'recent';
     const head = h(
       'div',
       { class: ui.sectionHead() },
@@ -675,7 +692,9 @@ export class HomeView {
       ),
     );
 
-    return h('section', { class: ui.section('home-liked') }, card);
+    const section = h('section', { class: ui.section('home-liked') }, card);
+    section.dataset.tileId = `collection:${item.source}`;
+    return section;
   }
 
   /* ------------------------------------------------------------------ */
@@ -740,6 +759,7 @@ export class HomeView {
     }
     const body = h('div', { class: 'home-provider-body' });
     const section = h('section', { class: ui.section('home-provider') }, head, body);
+    section.dataset.tileId = `provider:${source}`;
     const specials = data.specials.filter(item => item.source === source);
     const tracks = specials.flatMap(item => item.tracks);
     let version = 0;
@@ -1005,8 +1025,6 @@ export class HomeView {
     }
 
     const scroller = h('div', { class: ui.scroller() });
-    // 鼠标滚轮竖向滚动时，把横向歌单平滑滚起来（rAF 缓动，不直接位移）
-    enableWheelScroll(scroller);
     items.forEach((item) => {
       const cover = item.cover
         ? coverAtWidth(item.cover, 300)

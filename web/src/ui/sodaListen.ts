@@ -65,6 +65,7 @@ export function sodaListen(swap: SwapPanel) {
   const day = new Date().toDateString();
   if (cached?.swap === swap && cached.user === user && cached.day === day) return cached.root;
   const root = h('section', {class: ui.section('soda-listen')});
+  root.dataset.tileId = 'soda';
   cached = {swap, user, day, root};
   const body = h('div', {class: 'home-provider-body', 'aria-live': 'polite'});
   const daily = button('今日推荐', () => show(daily), '每天一份专属歌单');

@@ -474,7 +474,92 @@ function sendNativeMessage(payload: Record<string, unknown>): void {
   postMessage({ v: 1, type: 'nativeAudio', ...payload });
 }
 
+/* ------------------------------------------------------------------ */
+/* 原生输出延迟回传：宿主实测缓冲深度，供歌词/展示时钟扣掉「已渲染未出声」 */
+/* ------------------------------------------------------------------ */
+
+/** 宿主上报的「环内排队 + 端点缓冲 + 声卡延迟」毫秒数（平滑后）；0 表示尚未测到。 */
+let nativeHostDelayMs = 0;
+/** 最近一次收到宿主延迟上报的 performance.now()。 */
+let nativeHostDelayAt = 0;
+let nativeLatencyTimer = 0;
+/** 页面向宿主询问缓冲深度的间隔。 */
+const NATIVE_LATENCY_POLL_MS = 200;
+/** 这么久没收到新的宿主上报就认为延迟数据失效（旧宿主 / 链路异常），不做补偿。 */
+const NATIVE_LATENCY_STALE_MS = 2000;
+/** 宿主上报之外，页面侧 worklet 攒块（1024 帧平均半块 ≈ 11ms）与 Worker/WebSocket 投递的余量。 */
+const NATIVE_TRANSPORT_COMPENSATION_MS = 12;
+/** 补偿上限：异常宿主值也不能把展示时钟拖到暂停。 */
+const NATIVE_MAX_LAG_MS = 2000;
+
+/** 平滑宿主上报的延迟：+50ms 水位台阶与环计数的锯齿被抹平，跳变过大则直接吸附。 */
+export function smoothNativeDelayMs(previous: number, next: number): number {
+  const clamped = Math.max(0, Math.min(NATIVE_MAX_LAG_MS, Number.isFinite(next) ? next : 0));
+  if (!(previous > 0) || Math.abs(clamped - previous) > 150) return clamped;
+  return previous + (clamped - previous) * 0.35;
+}
+
+/**
+ * 原生输出下「已渲染但还没听到」的估计延迟（毫秒）：宿主实测缓冲 + 页面侧攒块/投递余量；
+ * 未激活、未测到或上报过期时为 0。纯计算便于测试。
+ */
+export function composeNativeOutputLagMs(
+  active: boolean,
+  hostDelayMs: number,
+  reportedAt: number,
+  now: number,
+  transportMs = NATIVE_TRANSPORT_COMPENSATION_MS,
+): number {
+  if (!active) return 0;
+  if (!Number.isFinite(hostDelayMs) || hostDelayMs <= 0) return 0;
+  if (!Number.isFinite(now) || !Number.isFinite(reportedAt) || now - reportedAt > NATIVE_LATENCY_STALE_MS) return 0;
+  return Math.min(NATIVE_MAX_LAG_MS, hostDelayMs + Math.max(0, transportMs));
+}
+
+/** 记一条宿主上报：只认当前路由（tap）的上报，平滑后记录时间。 */
+function noteNativeHostDelay(tap: number, rawDelayMs: number): void {
+  if (!nativeActive || !nativeNode || nativeTapId <= 0 || tap !== nativeTapId) return;
+  if (typeof rawDelayMs !== 'number' || !Number.isFinite(rawDelayMs)) return;
+  nativeHostDelayMs = smoothNativeDelayMs(nativeHostDelayMs, rawDelayMs);
+  nativeHostDelayAt = performance.now();
+}
+
+function pollNativeLatency(tap: number): void {
+  if (!nativeActive || nativeTapId !== tap) return;
+  sendNativeMessage({ action: 'latency', tap });
+}
+
+function startNativeLatencyPolling(tap: number): void {
+  stopNativeLatencyPolling();
+  pollNativeLatency(tap);
+  nativeLatencyTimer = window.setInterval(() => pollNativeLatency(tap), NATIVE_LATENCY_POLL_MS);
+}
+
+function stopNativeLatencyPolling(): void {
+  if (nativeLatencyTimer) window.clearInterval(nativeLatencyTimer);
+  nativeLatencyTimer = 0;
+  nativeHostDelayMs = 0;
+  nativeHostDelayAt = 0;
+}
+
+/** 原生输出激活且宿主已上报时，当前从页面渲染到真正出声的估计延迟（毫秒）；否则为 0。 */
+export function nativeOutputLatencyMs(): number {
+  return composeNativeOutputLagMs(
+    nativeActive && nativeNode !== null,
+    nativeHostDelayMs,
+    nativeHostDelayAt,
+    performance.now(),
+  );
+}
+
+/** 跳转 / 切歌 / 恢复播放时清掉宿主端尚未播出的旧 PCM（没有原生输出时是空操作）。 */
+export function flushNativeOutput(): void {
+  if (!nativeActive || !nativeNode) return;
+  sendNativeMessage({ action: 'flush' });
+}
+
 function teardownNativeRoute(sendReset: boolean): void {
+  stopNativeLatencyPolling();
   const node = nativeNode;
   const sink = nativeSink;
   const ctx = context;
@@ -764,6 +849,7 @@ async function syncNativeOutput(state: AppAudioOutputState): Promise<void> {
       channels: 2,
       device: state.sinkId ? state.deviceLabel : '',
     });
+    startNativeLatencyPolling(tapId);
   } catch (error) {
     console.warn('[audioTap] native output node failed; keeping WebView2 output', error);
     nativeBlockedKey = key;
@@ -802,7 +888,13 @@ export function initNativeAudioOutput(): void {
         error?: string;
         tap?: number;
         action?: string;
+        delayMs?: number;
       };
+      if (payload.action === 'latency') {
+        // 宿主实测的原生缓冲深度：记下来供 nativeOutputLatencyMs() 从歌词/展示时钟里扣掉。
+        noteNativeHostDelay(typeof payload.tap === 'number' ? payload.tap : -1, payload.delayMs ?? Number.NaN);
+        return;
+      }
       if (payload.action === 'deviceChanged') {
         // 宿主发现 Windows 默认播放设备变化：跟随系统时强制重建原生输出到新端点。
         if (!currentAppSinkId()) void applyAppAudioOutput({ force: true });
@@ -870,7 +962,7 @@ let auxInput: GainNode | null = null;
 // 压缩器会自动补偿电平，阈值并非峰值上限。只在六轨叠加期间留出额外的本地输出余量。
 export function setSixTrackHeadroom(active: boolean): void {
   if (!transitionOutput) return;
-  rampGain(transitionOutput.gain, active ? 10 ** (-0.7 / 20) : 1, active ? 60 : 450,
+  rampGain(transitionOutput.gain, active ? 10 ** (-1.2 / 20) : 1, active ? 180 : 450,
     transitionOutput.context.currentTime);
 }
 /**

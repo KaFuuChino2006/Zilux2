@@ -1,0 +1,80 @@
+/* B 组（vinyl 唱片 / room 房间 / zhiye 零散）的透明背景模式补充样式。
+   舞台在每帧直接读 isLyricEffectTransparent(id)，按需跳过自己的背景绘制层；
+   这里只负责舞台根底色、预览外框、被效果专属规则收起的页面 .lyrics-bg / .lyrics-scrim 兜底。
+   不改动用户原有的壁纸 / 封面 / 主题底色配置，也不改 .lyrics-bg 在页面设置里的 display 行为。 */
+
+/* 1) 舞台根 / 场景根：透明时撤掉 app.css 给这三个效果铺的底色（含零散的纸色渐变）。 */
+.lyrics-stage.is-vinyl.is-lyric-transparent,
+.lyrics-stage.is-room.is-lyric-transparent,
+.lyrics-stage.is-zhiye.is-lyric-transparent,
+.zl-vinyl-scene.is-lyric-transparent,
+.zl-room-scene.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* 共享 lyricTransparency.css 已为 .lyrics-view.is-lyric-transparent 撤掉 --bg-soft 底色；
+   这里保留同类兜底，避免加载顺序变化时闪回不透明底色。 */
+.lyrics-view.is-vinyl.is-lyric-transparent,
+.lyrics-view.is-room.is-lyric-transparent,
+.lyrics-view.is-zhiye.is-lyric-transparent {
+  background: transparent !important;
+}
+
+/* 2) 设置面板预览外框：普通 .ts-preview-stage（#08090c）与 shijian 纸色渐变都由 JS 挂类后让位。 */
+.ts-preview-stage.is-lyric-transparent,
+.ts-preview-stage:has(> .lyrics-stage.is-vinyl.is-lyric-transparent),
+.ts-preview-stage:has(> .lyrics-stage.is-room.is-lyric-transparent),
+.ts-preview-stage:has(> .lyrics-stage.is-zhiye.is-lyric-transparent),
+.ts-preview-stage:has(> .zl-vinyl-scene.is-lyric-transparent),
+.ts-preview-stage:has(> .zl-room-scene.is-lyric-transparent) {
+  background: transparent !important;
+}
+
+/* 3) 房间的 DOM 颗粒层（全屏胶片噪点）也属于背景，透明时收起；画布里的暗角 / 粒子已在 drawBackground 分支跳过。 */
+.zl-room-scene.is-lyric-transparent .zlr-grain {
+  opacity: 0 !important;
+}
+
+/* 4) 零散的书脊暗线与四边内阴影是「被装订的纸」的覆盖层，透明时撤掉；散字歌词、页眉页码仍由画布绘制。 */
+.lyrics-stage.is-zhiye.is-lyric-transparent::after {
+  content: none !important;
+}
+
+/* 5) app.css 在唱片 / 房间 / 零散激活时把页面自己的 .lyrics-bg 透明度压到 0（房间、唱片还 visibility:hidden）。
+   透明模式撤销这几条效果专属隐藏：仅限普通模式（app-bg / 沉浸壁纸 / 背景歌词模式保留页面自己的设定），
+   恢复后 .lyrics-bg 的 display 仍由页面背景设置决定，不强行把全局 display:none 改成显示。 */
+.app:not(.is-app-bg):not(.is-wallpaper-immersive)
+  .lyrics-view.is-vinyl.is-lyric-transparent:not(.is-background-lyrics)
+  .lyrics-bg,
+.app:not(.is-app-bg):not(.is-wallpaper-immersive)
+  .lyrics-view.is-room.is-lyric-transparent:not(.is-background-lyrics)
+  .lyrics-bg,
+.app:not(.is-app-bg):not(.is-wallpaper-immersive)
+  .lyrics-view.is-zhiye.is-lyric-transparent:not(.is-background-lyrics)
+  .lyrics-bg {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* 6) 唱片 / 房间激活时 app.css 把 .lyrics-scrim 的背景改成 transparent，盖住了页面原有的暗场压暗。
+   透明模式恢复页面常态的暗场渐变（app-bg 的 !important 渐变仍优先；沉浸壁纸把 scrim 设为 opacity:0 也不受影响；
+   浅色主题下同样的暗场景观由 app.css 的 is-lumiere 规则提供）。 */
+.app
+  .lyrics-view.is-vinyl.is-lyric-transparent:not(.is-background-lyrics)
+  .lyrics-scrim,
+.app
+  .lyrics-view.is-room.is-lyric-transparent:not(.is-background-lyrics)
+  .lyrics-scrim {
+  background:
+    linear-gradient(180deg, rgb(2 4 9 / 0.72), rgb(2 4 9 / 0.44) 42%, rgb(2 4 9 / 0.86)),
+    radial-gradient(120% 80% at 50% 45%, transparent, rgb(2 4 9 / 0.5));
+}
+
+/* 7) 零散激活时 app.css 把页面 .lyrics-scrim 的 opacity 设为 0；透明模式恢复为页面可读性需要的压暗。
+   在 app-bg 模式下，上面恢复出来的渐变是 app.css 自己那条 !important 渐变；默认模式下是 is-lumiere 暗场渐变。
+   沉浸壁纸模式排除在外面，避免把壁纸自带的 wp-immersive-scrim 叠成两层压暗。 */
+.app:not(.is-wallpaper-immersive)
+  .lyrics-view.is-zhiye.is-lyric-transparent:not(.is-background-lyrics)
+  .lyrics-scrim {
+  opacity: 1;
+}

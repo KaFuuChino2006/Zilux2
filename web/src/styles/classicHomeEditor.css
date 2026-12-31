@@ -1,0 +1,524 @@
+/* 原版首页就地排版：浮在原版页面之上的 Apple 风格工具栏与选中态，不参与页面布局。 */
+.home-edit-toolbar {
+  --tb-text: #f5f5f7;
+  --tb-secondary: rgba(235, 235, 245, .62);
+  --tb-tertiary: rgba(235, 235, 245, .42);
+  --tb-fill: rgba(255, 255, 255, .08);
+  --tb-fill-strong: rgba(255, 255, 255, .14);
+  --tb-separator: rgba(255, 255, 255, .13);
+  --tb-thumb: rgba(255, 255, 255, .19);
+  --apple-blue: #0a84ff;
+  --apple-blue-hover: #2f97ff;
+  position: absolute;
+  top: var(--topbar-total, 84px);
+  left: calc(max(clamp(14px, 2.35vw, 40px), calc((100% - var(--home-max-w, 1640px)) / 2)) + 10px);
+  right: calc(max(clamp(14px, 2.35vw, 40px), calc((100% - var(--home-max-w, 1640px)) / 2)) + 10px);
+  z-index: 40;
+  display: none;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
+  height: 50px;
+  padding: 0 7px 0 18px;
+  box-sizing: border-box;
+  border-radius: 17px;
+  color: var(--tb-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -.01em;
+  background: rgba(28, 28, 30, .76);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .11),
+    inset 0 1px 0 rgba(255, 255, 255, .1),
+    0 1px 2px rgba(0, 0, 0, .2),
+    0 14px 36px rgba(0, 0, 0, .34);
+  backdrop-filter: blur(40px) saturate(190%);
+  -webkit-backdrop-filter: blur(40px) saturate(190%);
+  pointer-events: auto;
+}
+:root[data-theme="light"] .home-edit-toolbar {
+  --tb-text: #1d1d1f;
+  --tb-secondary: rgba(60, 60, 67, .62);
+  --tb-tertiary: rgba(60, 60, 67, .46);
+  --tb-fill: rgba(120, 120, 128, .12);
+  --tb-fill-strong: rgba(120, 120, 128, .18);
+  --tb-separator: rgba(60, 60, 67, .16);
+  --tb-thumb: rgba(255, 255, 255, .9);
+  --apple-blue: #007aff;
+  --apple-blue-hover: #1a88ff;
+  background: rgba(246, 246, 248, .84);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, .07),
+    inset 0 1px 0 rgba(255, 255, 255, .85),
+    0 14px 36px rgba(0, 0, 0, .15);
+}
+.home-host.is-classic-editing > .home-edit-toolbar { display: grid; }
+.home-host.is-classic-editing > .home-layout-fab { display: none; }
+.home-edit-toolbar [hidden] { display: none !important; }
+.home-toolbar-lead {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  max-width: 290px;
+  pointer-events: none;
+}
+.home-toolbar-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.home-edit-toolbar .tile-toolbar-title {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  line-height: 1.2;
+  color: var(--tb-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 196px;
+}
+.home-edit-toolbar .tile-selection-size {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--tb-fill);
+  color: var(--tb-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.home-edit-toolbar .home-toolbar-subtitle {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 11px;
+  font-weight: 450;
+  letter-spacing: .005em;
+  line-height: 1.3;
+  color: var(--tb-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-toolbar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.home-edit-toolbar .tile-inspector { display: none; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
+.home-edit-toolbar .tile-inspector.has-selection { display: flex; }
+.home-toolbar-divider { width: 1px; height: 20px; flex: none; background: var(--tb-separator); }
+.home-edit-toolbar .tile-board-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.home-edit-toolbar .tile-board-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tb-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -.005em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease, transform .12s ease, opacity .16s ease;
+}
+.home-edit-toolbar .tile-board-btn:hover { background: var(--tb-fill); }
+.home-edit-toolbar .tile-board-btn:active { transform: scale(.96); }
+.home-edit-toolbar .tile-board-btn:disabled { opacity: .3; cursor: default; pointer-events: none; }
+.home-edit-toolbar .home-toolbar-icon-btn { width: 36px; padding: 0; display: grid; place-items: center; color: var(--tb-secondary); }
+.home-edit-toolbar .home-toolbar-icon-btn:hover { color: var(--tb-text); }
+.home-edit-toolbar .tile-reset-btn { padding: 0 12px; color: var(--tb-secondary); font-size: 12.5px; }
+.home-edit-toolbar .tile-reset-btn:hover { color: var(--tb-text); }
+.home-edit-toolbar .home-toolbar-done {
+  padding: 0 19px;
+  background: var(--apple-blue);
+  color: #fff;
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25), inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+.home-edit-toolbar .home-toolbar-done:hover { background: var(--apple-blue-hover); filter: none; }
+@media (max-width: 980px) {
+  .home-edit-toolbar { gap: 10px; padding-left: 14px; }
+  .home-edit-toolbar .home-toolbar-subtitle { display: none; }
+}
+
+/* 选中 / 悬停反馈只画轮廓，不改任何原版卡片的尺寸、配色与内容。 */
+.ui-page.home.is-classic-editing { scroll-behavior: auto; user-select: none; }
+.ui-page.home.is-classic-editing [data-tile-id] {
+  cursor: grab;
+  touch-action: none;
+  outline: 1.5px solid transparent;
+  outline-offset: 3px;
+  transition: outline-color .15s ease;
+}
+.ui-page.home.is-classic-editing [data-tile-id]:hover { outline-color: color-mix(in srgb, var(--accent, #7df9d4) 48%, transparent); }
+.ui-page.home.is-classic-editing [data-tile-id].is-edit-selected { outline: 2px solid var(--accent, #7df9d4); }
+.ui-page.home.is-classic-editing [data-tile-id].is-free-dragging { cursor: grabbing; }
+.ui-page.home.is-classic-editing [data-tile-id] * { pointer-events: none !important; }
+.ui-page.home.is-free-dragging-tile,
+.ui-page.home.is-free-dragging-tile * { cursor: grabbing !important; user-select: none; }
+.ui-page.home.is-free-resizing-tile,
+.ui-page.home.is-free-resizing-tile * { cursor: nwse-resize !important; user-select: none; }
+
+/* 非原版主题：保留原版卡片占位（尺寸/位置不动），由插件主题覆盖绘制。 */
+.ui-page.home [data-tile-id].home-theme-slot { position: relative; }
+.ui-page.home [data-tile-id].home-theme-slot > .slot-theme-mount {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  overflow: hidden;
+  border-radius: 18px;
+  isolation: isolate;
+}
+.ui-page.home [data-tile-id].is-themed-slot {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+.ui-page.home [data-tile-id].is-themed-slot::before,
+.ui-page.home [data-tile-id].is-themed-slot::after { display: none !important; }
+.ui-page.home [data-tile-id].is-themed-slot > :not(.slot-theme-mount) { visibility: hidden !important; }
+.slot-theme-mount > * { width: 100%; height: 100%; }
+.slot-theme-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  color: #f2f3f6;
+  background: rgba(20, 24, 34, .88);
+  font-size: 12px;
+  text-align: center;
+}
+.slot-theme-error strong { font-size: 13px; font-weight: 650; }
+.slot-theme-error span { opacity: .68; }
+
+/* ── Apple 风格尺寸分段控件：小 / 标准 / 大（像 iOS 小组件尺寸选择器） ── */
+.home-edit-toolbar .home-size-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--tb-fill);
+}
+.home-edit-toolbar .home-size-btn {
+  height: 30px;
+  min-width: 58px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--tb-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -.005em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease, transform .1s ease;
+}
+.home-edit-toolbar .home-size-btn:hover { color: var(--tb-text); background: color-mix(in srgb, #fff 7%, transparent); }
+.home-edit-toolbar .home-size-btn:active { transform: scale(.97); }
+.home-edit-toolbar .home-size-btn[aria-pressed="true"] {
+  color: var(--tb-text);
+  background: var(--tb-thumb);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .09), 0 1px 3px rgba(0, 0, 0, .28);
+}
+.home-edit-toolbar .home-size-glyph {
+  display: inline-block;
+  flex: none;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: .58;
+  transition: opacity .16s ease;
+}
+.home-edit-toolbar .home-size-btn[aria-pressed="true"] .home-size-glyph { opacity: 1; }
+.home-edit-toolbar .home-size-btn[data-size="small"] .home-size-glyph { width: 8px; height: 8px; border-radius: 2.5px; }
+.home-edit-toolbar .home-size-btn[data-size="standard"] .home-size-glyph { width: 13px; height: 10px; border-radius: 3px; }
+.home-edit-toolbar .home-size-btn[data-size="large"] .home-size-glyph { width: 18px; height: 12px; border-radius: 3.5px; }
+
+/* 主题选择胶囊：与尺寸分段同一高度与圆角语言 */
+.home-edit-toolbar .tile-inspector .tile-theme-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  min-width: 136px;
+  max-width: 190px;
+  padding: 0 11px 0 5px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: var(--tb-fill);
+  color: var(--tb-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -.005em;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background .16s ease, border-color .16s ease, transform .15s ease;
+}
+.home-edit-toolbar .tile-inspector .tile-theme-trigger:hover { background: var(--tb-fill-strong); border-color: rgba(255, 255, 255, .1); }
+.home-edit-toolbar .tile-inspector .tile-theme-trigger[aria-expanded="true"] { background: var(--tb-fill-strong); border-color: color-mix(in srgb, var(--apple-blue) 62%, transparent); }
+.home-edit-toolbar .tile-theme-trigger:active { transform: scale(.985); }
+.home-edit-toolbar .tile-theme-trigger-glyph {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 8px;
+  font-size: 9px;
+}
+.home-edit-toolbar .tile-theme-trigger-name { font-weight: 600; }
+.home-edit-toolbar .tile-theme-trigger-arrow { opacity: .5; }
+
+/* ── 行内尺寸预设：只有某一行存在非标准尺寸时才切成 48 列，标准状态保持 GitHub 原版布局不动 ──
+   !important：responsive-layout.css 里 [data-collection-count="1|2"]:has(> .home-recent) 的
+   2 列/单列 grid 模板优先级更高，会和 48 列跨列打架；自由布局的 display:contents 同理。 */
+.ui-page.home .home-daily-row.is-size-custom,
+.ui-page.home .home-daily.is-size-custom,
+.ui-page.home .home-row.is-size-custom {
+  display: grid !important;
+  grid-template-columns: repeat(48, minmax(0, 1fr)) !important;
+  gap: 15px;
+  align-items: stretch;
+}
+.ui-page.home .home-row.is-size-custom > .home-collections { display: contents; }
+.ui-page.home .home-row.is-size-custom > .home-collections > .home-liked,
+.ui-page.home .home-row.is-size-custom > .home-recent {
+  grid-column: span var(--home-span, 12);
+  min-width: 0;
+  width: auto !important;
+  max-width: none !important;
+  margin: 0 !important;
+  flex: none !important;
+}
+.ui-page.home .home-daily-row.is-size-custom > .daily-card,
+.ui-page.home .home-daily.is-size-custom > .daily-card {
+  grid-column: span var(--home-span, 24);
+  min-width: 0;
+  width: auto !important;
+  max-width: none !important;
+}
+
+/* 今日推荐 / 私人雷达：小号用紧凑三段栅格填满整张卡片（封面 / 标题与说明 / 主按钮） */
+@media (min-width: 1240px) {
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    align-content: center;
+    column-gap: 14px;
+    row-gap: 1px;
+    padding: 11px 16px;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-deck {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    width: 88px;
+    height: 88px;
+    margin: 0;
+    align-self: center;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-body {
+    display: contents;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-kicker {
+    grid-column: 2 / -1;
+    grid-row: 1;
+    padding: 2px 9px 2px 6px;
+    font-size: 10px;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-title {
+    grid-column: 2;
+    grid-row: 2;
+    font-size: 19px;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-meta {
+    display: block;
+    grid-column: 2;
+    grid-row: 3;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-actions {
+    grid-column: 3;
+    grid-row: 2;
+    margin: 0;
+    align-self: center;
+    flex-wrap: nowrap;
+  }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-actions .ui-btn:not(.ui-btn--primary) { display: none; }
+  .ui-page.home :is(.home-daily-row.is-size-custom, .home-daily.is-size-custom, .is-free-layout .home-daily, .is-free-layout .home-daily-row) > .daily-card[data-size-preset="small"] .daily-actions .ui-btn { min-height: 32px; padding: 7px 14px; font-size: 12px; }
+}
+
+/* 平台收藏：小号收窄封面与按钮，大号放大封面与标题 */
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-card {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  padding: 10px 11px;
+  gap: 0;
+  overflow: hidden;
+}
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-deck { width: 54px; height: 54px; margin: 0 15px 0 0; flex: none; align-self: center; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-deck .daily-cover-0 { border-width: 2px; box-shadow: 1px 1px 0 1px var(--print-ink), 3px 3px 0 var(--print-color); }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-cover-1 { transform: translate3d(5px, -4px, 0) rotate(2deg) scale(.95); }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-cover-2 { transform: translate3d(9px, -7px, 0) rotate(4deg) scale(.9); }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-cover-3 { transform: translate3d(13px, -10px, 0) rotate(6deg) scale(.85); }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-cover-4 { transform: translate3d(16px, -12px, 0) rotate(8deg) scale(.8); }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-play { left: 3px; bottom: 3px; width: 20px; height: 20px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-play svg { width: 10px; height: 10px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-body { flex: 1 1 auto; min-width: 0; margin: 0; align-items: flex-start; justify-content: center; gap: 2px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-title { font-size: 14px; white-space: nowrap; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-kicker { font-size: 9px; padding: 2px 8px 2px 5px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-meta { font-size: 10px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-actions { flex-direction: column; align-items: stretch; align-self: stretch; flex-wrap: nowrap; width: 100%; margin: 5px 0 0; gap: 4px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="small"] .daily-actions .ui-btn { width: 100%; justify-content: center; min-height: 27px; padding: 4px 8px; font-size: 11px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="large"] .daily-deck { width: 108px; height: 108px; margin-right: 34px; }
+.ui-page.home :is(.home-row.is-size-custom, .is-free-layout .home-row) > .home-collections > .home-liked[data-size-preset="large"] .daily-title { font-size: 18px; }
+
+/* 汽水音乐：整宽卡片，用高度表达小 / 标准 / 大 */
+.ui-page.home > .soda-listen[data-size-preset] { display: flex; flex-direction: column; flex: 0 0 auto; }
+.ui-page.home > .soda-listen[data-size-preset] .soda-modes { flex: 1 1 auto; min-height: 0; }
+.ui-page.home > .soda-listen[data-size-preset] .soda-modes button { height: auto; }
+.ui-page.home > .soda-listen[data-size-preset="small"] { height: 98px; }
+.ui-page.home > .soda-listen[data-size-preset="small"] .soda-modes button { padding: 8px 16px; }
+.ui-page.home > .soda-listen[data-size-preset="small"] .soda-modes strong { font-size: 14px; }
+.ui-page.home > .soda-listen[data-size-preset="small"] .soda-modes small { font-size: 11px; margin-top: 1px; }
+.ui-page.home > .soda-listen[data-size-preset="large"] { height: 184px; }
+.ui-page.home > .soda-listen[data-size-preset="large"] .soda-modes button { padding: 24px 26px; }
+.ui-page.home > .soda-listen[data-size-preset="large"] .soda-modes strong { font-size: 18px; }
+.ui-page.home > .soda-listen[data-size-preset="large"] .soda-modes small { font-size: 13px; }
+
+/* 推荐 / 歌单区块：卡片行与歌单架按预设缩放 */
+.ui-page.home .home-provider[data-size-preset="small"] .home-provider-panel .daily-card,
+.ui-page.home .home-special[data-size-preset="small"] .daily-card { min-height: 106px; padding: 6px 14px; gap: 14px; }
+.ui-page.home .home-provider[data-size-preset="small"] .home-provider-panel .daily-deck,
+.ui-page.home .home-special[data-size-preset="small"] .daily-deck { width: 74px; height: auto; aspect-ratio: 1; margin-right: 16px; }
+.ui-page.home .home-provider[data-size-preset="small"] .home-provider-panel .daily-title,
+.ui-page.home .home-special[data-size-preset="small"] .daily-title { font-size: clamp(14px, 1.05vw, 16px); }
+.ui-page.home .home-provider[data-size-preset="large"] .home-provider-panel .daily-card,
+.ui-page.home .home-special[data-size-preset="large"] .daily-card { min-height: 204px; padding: 12px 20px; gap: clamp(18px, 1.6vw, 28px); }
+.ui-page.home .home-provider[data-size-preset="large"] .home-provider-panel .daily-deck,
+.ui-page.home .home-special[data-size-preset="large"] .daily-deck { width: clamp(114px, 8vw, 150px); height: auto; aspect-ratio: 1; margin-right: 26px; }
+.ui-page.home .home-provider[data-size-preset="large"] .home-provider-panel .daily-title,
+.ui-page.home .home-special[data-size-preset="large"] .daily-title { font-size: clamp(18px, 1.35vw, 22px); }
+.ui-page.home .home-provider[data-size-preset="small"] .ui-scroller,
+.ui-page.home .ui-section[data-tile-id^="playlistGroup:"][data-size-preset="small"] .ui-scroller { grid-auto-columns: clamp(96px, 6.2vw, 116px); }
+.ui-page.home .home-provider[data-size-preset="large"] .ui-scroller,
+.ui-page.home .ui-section[data-tile-id^="playlistGroup:"][data-size-preset="large"] .ui-scroller { grid-auto-columns: clamp(150px, 9.6vw, 196px); }
+
+/* ── 自由编排：48 列网格（行高 30px × 间距 15px），拖动移动、右下角自由缩放 ──
+   只有用户真正拖动/缩放卡片或已有保存的自由布局时才挂 is-free-layout；
+   默认原版首页与仅换主题/预设时完全不经过这套网格。 */
+.ui-page.home.is-free-layout {
+  display: grid;
+  grid-template-columns: repeat(48, minmax(0, 1fr));
+  grid-auto-rows: 30px;
+  gap: 15px;
+  align-content: start;
+  align-items: stretch;
+}
+.ui-page.home.is-free-layout::before { display: none; }
+.ui-page.home.is-free-layout > .home-daily,
+.ui-page.home.is-free-layout > .home-daily > .home-daily-row,
+.ui-page.home.is-free-layout > .home-row,
+.ui-page.home.is-free-layout > .home-row > .home-collections { display: contents !important; }
+.ui-page.home.is-free-layout [data-tile-id] {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 !important;
+  width: auto !important;
+  max-width: none !important;
+  overflow: hidden;
+}
+.ui-page.home.is-free-layout [data-tile-id] .daily-card { min-height: 0 !important; }
+.ui-page.home.is-free-layout [data-tile-id].is-free-dragging { z-index: 40; overflow: visible; cursor: grabbing; }
+.ui-page.home.is-free-layout [data-tile-id].is-free-resizing { z-index: 35; }
+
+/* 网格里的卡片撑满自己占的格子：收藏卡铺满高度，最近播放内部滚动，推荐/歌单裁切溢出。 */
+.ui-page.home.is-free-layout .home-row > .home-collections > .home-liked { display: flex; flex-direction: column; }
+.ui-page.home.is-free-layout .home-row > .home-collections > .home-liked > .daily-card { flex: 1 1 auto; min-height: 0; height: 100%; }
+.ui-page.home.is-free-layout .home-recent { display: flex; flex-direction: column; min-height: 0; }
+.ui-page.home.is-free-layout .home-recent .recent-strip { flex: 1 1 auto; height: auto; max-height: none; max-width: none; min-height: 0; }
+.ui-page.home.is-free-layout .home-provider,
+.ui-page.home.is-free-layout .home-special,
+.ui-page.home.is-free-layout > .ui-section[data-tile-id^="playlistGroup:"],
+.ui-page.home.is-free-layout > .soda-listen { display: flex; flex-direction: column; min-height: 0; }
+.ui-page.home.is-free-layout .home-provider > .home-provider-body,
+.ui-page.home.is-free-layout .soda-listen > .home-provider-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.ui-page.home.is-free-layout .home-provider > .home-provider-body > .home-provider-panel,
+.ui-page.home.is-free-layout .soda-listen > .home-provider-body > .home-provider-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; height: auto; }
+.ui-page.home.is-free-layout .home-provider .home-provider-panel > .home-collections,
+.ui-page.home.is-free-layout .home-provider .home-provider-panel > .ui-scroller { flex: 1 1 auto; min-height: 0; }
+.ui-page.home.is-free-layout .home-provider .ui-scroller,
+.ui-page.home.is-free-layout > .ui-section[data-tile-id^="playlistGroup:"] .ui-scroller { flex: 1 1 auto; min-height: 0; align-content: start; }
+.ui-page.home.is-free-layout .home-special > .home-collections { flex: 1 1 auto; min-height: 0; }
+.ui-page.home.is-free-layout > .soda-listen[data-size-preset] { height: auto; }
+.ui-page.home.is-free-layout .soda-listen .soda-modes { flex: 0 0 auto; }
+/* 风格分类下拉浮层：打开时允许溢出卡片与内容区，避免被自由网格的裁切截断。 */
+.ui-page.home.is-free-layout [data-tile-id]:has(.home-cat-picker.is-open) { overflow: visible; z-index: 20; }
+.ui-page.home.is-free-layout .home-provider:has(.home-cat-picker.is-open) > .home-provider-body { overflow: visible; }
+
+/* 拖拽落点预览：网格里的占位块，位于卡片之下。 */
+.ui-page.home > .home-free-drop-preview {
+  position: relative;
+  z-index: 0;
+  box-sizing: border-box;
+  border-radius: 18px;
+  border: 2px dashed color-mix(in srgb, var(--accent, #7df9d4) 62%, transparent);
+  background: color-mix(in srgb, var(--accent, #7df9d4) 12%, transparent);
+  pointer-events: none;
+}
+
+/* 选中卡片右下角的缩放手柄：浮在宿主层，不写进原版 DOM；层级低于顶栏(30)与工具栏(40)。 */
+.home-free-resize {
+  position: absolute;
+  z-index: 25;
+  display: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  place-items: center;
+  background: var(--apple-blue, #0a84ff);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .28);
+  cursor: nwse-resize;
+  touch-action: none;
+  transform: translate(-50%, -50%);
+  transition: transform .12s ease, opacity .15s ease;
+  opacity: 0;
+  pointer-events: none;
+}
+.home-free-resize[hidden] { display: none !important; }
+.home-host.is-classic-editing .home-free-resize.is-visible {
+  display: grid;
+  opacity: 1;
+  pointer-events: auto;
+}
+.home-host.is-classic-editing .home-free-resize.is-visible:hover { transform: translate(-50%, -50%) scale(1.08); }
+.home-free-resize:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }

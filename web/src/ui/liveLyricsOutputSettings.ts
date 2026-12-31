@@ -2,7 +2,7 @@ import { host, hostAvailable, postMessage } from '../core/bridge';
 import { getSettings, onSettingsChange, patchSettings } from '../core/settings';
 import { h, toast } from './dom';
 import { LYRIC_STYLES, lyricStyle, onLyricStyle, setLyricStyle, type LyricStyle } from './lyricStyle';
-import { LUMIERE_MODES } from './lyricStage';
+import { availableLumiereModes } from './lyricEffectRegistry';
 import { lyricsLumiereMode, setLyricsLumiereMode } from './lyrics';
 import '../styles/live-output-settings.css';
 
@@ -197,9 +197,10 @@ export function buildLiveLyricsSettingsSection(): { element: HTMLElement; dispos
 
     // 效果：直接读写主程序的播放效果与默认文字动画，不维护第二套样式。
     const currentMode = lyricsLumiereMode();
-    const activeInfo = LUMIERE_MODES.find((item) => item.id === currentMode) ?? LUMIERE_MODES.find((item) => item.id === 'off')!;
+    const modes = availableLumiereModes();
+    const activeInfo = modes.find((item) => item.id === currentMode) ?? modes.find((item) => item.id === 'off')!;
     const effectGrid = h('div', { class: 'obs-live-effect-grid', role: 'group', 'aria-label': '歌词播放效果' });
-    for (const item of LUMIERE_MODES) {
+    for (const item of modes) {
       const active = item.id === currentMode;
       const button = h('button', {
         class: `obs-live-effect${active ? ' is-on' : ''}`,

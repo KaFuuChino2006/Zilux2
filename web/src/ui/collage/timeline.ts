@@ -45,9 +45,17 @@ function captions(song:LumiereSongInput, whole:boolean):Caption[] {
     for(let time=start;time<stop-.25;time+=6.4)
       timeline.push({start:time,end:Math.min(time+6.4,stop),letters:[],page:timeline.length,card:false});
   }
-  let cursor=0;
+  const zero=(song.lyricOffsetMs||0)/1000;
+  let cursor=zero;
+  // Use the same printed spread as the ending. The first vocal still owns
+  // its original cut, including the camera handoff at the exact onset.
+  const first=result[0]?.start;
+  if(first-zero>=1.15){
+    cursor=Math.min(first,zero+7);
+    timeline.push({start:zero,end:cursor,letters:[],page:0,card:true});
+  }
   for(const line of result){
-    if(line.start-cursor>3.4 || (!timeline.length && line.start>.7))interlude(cursor,line.start);
+    if(line.start-cursor>3.4 || (!timeline.length && line.start-zero>.7))interlude(cursor,line.start);
     timeline.push(line);
     cursor=Math.max(cursor,line.end+.55);
   }

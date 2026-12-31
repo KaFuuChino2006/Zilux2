@@ -1,0 +1,372 @@
+/* 首页账号门卫：未登录引导页 + 登录后加载账号等待页（web/src/ui/accountGate.ts）。
+   两态共用一张欢迎面板（左：品牌字标 / 时段问候 / 操作区；右：登录后同步内容的目录式排版）；
+   加载时抬头不动，左下操作区原位换成带左右扫光的骨架块。 */
+
+/* 门卫激活时首页内容不露面（保留布局，ClassicHomeEditor 等测量不受影响），「排版」入口一并藏起。 */
+.home-host.is-account-gate > .ui-page.home {
+  visibility: hidden;
+  pointer-events: none;
+}
+.home-host.is-account-gate > .home-layout-fab {
+  display: none;
+}
+
+.account-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  padding: 18px 26px calc(var(--player-h, 106px) + 26px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.account-gate::-webkit-scrollbar { display: none; }
+.account-gate[hidden] { display: none; }
+
+/* 氛围光：品牌色光晕铺在壁纸 / 封面背景上，内容浮在光晕之上（克制，只留一层很淡的）。 */
+.account-gate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(56% 52% at 50% 14%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
+    radial-gradient(46% 44% at 86% 90%, color-mix(in srgb, var(--accent-strong, var(--accent)) 10%, transparent), transparent 74%);
+  opacity: 0;
+  transition: opacity var(--motion-fast, 260ms) var(--motion-ease);
+}
+.account-gate.is-visible::before { opacity: 1; }
+
+.account-gate-body {
+  position: relative;
+  margin: auto;
+  width: min(1080px, 100%);
+}
+/* 未标 is-visible 的首帧内容保持隐形，透明度交给 motion.ts 的入场 / 出场动画接管。 */
+.account-gate:not(.is-visible) > .account-gate-body { opacity: 0; }
+
+/* ---- 欢迎面板：左右分栏 ---- */
+.account-gate-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+  width: 100%;
+  min-height: 520px;
+  border-radius: 32px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-solid) 84%, transparent);
+  box-shadow: var(--shadow-2, var(--shadow)), inset 0 1px 0 rgb(var(--overlay-rgb) / .06);
+  backdrop-filter: blur(30px) saturate(140%);
+  -webkit-backdrop-filter: blur(30px) saturate(140%);
+  overflow: hidden;
+  animation: gate-pane-in var(--motion-base) var(--motion-ease) both;
+}
+@keyframes gate-pane-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+.account-gate-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  min-width: 0;
+  padding: clamp(34px, 3.8vw, 54px) clamp(30px, 3.4vw, 50px) clamp(24px, 2.6vw, 34px);
+}
+.account-gate-title {
+  margin: 0;
+  font-size: clamp(46px, 5vw, 74px);
+  font-weight: 800;
+  letter-spacing: -.035em;
+  line-height: 1.04;
+  color: var(--text);
+  text-wrap: balance;
+}
+.account-gate-sub {
+  margin: clamp(14px, 1.6vw, 20px) 0 0;
+  max-width: 470px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+/* ---- 左列操作区：登录 ↔ 加载两态共用同一位置，只换里面的内容 ---- */
+.account-gate-zone {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin-top: clamp(22px, 2.4vw, 30px);
+}
+.account-gate-login-zone,
+.account-gate-loading-zone {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.account-gate[data-mode="loading"] .account-gate-login-zone,
+.account-gate[data-mode="login"] .account-gate-loading-zone {
+  display: none;
+}
+.account-gate[data-mode="login"] .account-gate-login-zone,
+.account-gate[data-mode="loading"] .account-gate-loading-zone {
+  animation: gate-zone-in var(--motion-base) var(--motion-ease) both;
+}
+@keyframes gate-zone-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 未登录：平台胶囊 / 登录按钮 / 脚注 */
+.account-gate-platforms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account-gate-platforms[hidden] { display: none; }
+.account-gate-platform {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 14px 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgb(var(--overlay-rgb) / .05);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition:
+    background var(--motion-quick) var(--ease),
+    border-color var(--motion-quick) var(--ease),
+    color var(--motion-quick) var(--ease),
+    transform var(--motion-quick) var(--ease);
+}
+.account-gate-platform:hover {
+  background: rgb(var(--overlay-rgb) / .1);
+  border-color: var(--line-strong);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.account-gate-platform:active { transform: translateY(0); }
+.account-gate-platform .source-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.account-gate-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: clamp(20px, 2vw, 26px);
+}
+.account-gate-login,
+.account-gate-local {
+  height: 50px;
+  padding: 0 26px;
+  font-size: 14.5px;
+  border-radius: var(--radius-pill);
+}
+.account-gate-login {
+  padding-inline: 38px;
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 14px 32px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.account-gate-login:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+.account-gate-foot {
+  margin: auto 0 0;
+  padding-top: 22px;
+  font-size: 11.5px;
+  color: var(--muted);
+  opacity: .9;
+}
+
+/* 加载：状态行 + 原位骨架块 */
+.account-gate-loading-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 38px;
+}
+.account-gate-loading-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 1.3;
+  color: var(--text);
+}
+.account-gate-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account-gate-accounts[hidden] { display: none; }
+.account-gate-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgb(var(--overlay-rgb) / .06);
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+.account-gate-account img,
+.account-gate-account .account-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  font-size: 10px;
+}
+
+.account-gate-skeleton {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* 占位块共用「左右扫光」：高光带随 background-position 从左往右扫过。 */
+.ags-chip,
+.ags-btn,
+.ags-foot-line {
+  display: block;
+  background-image: linear-gradient(100deg,
+    rgb(var(--overlay-rgb) / .075) 32%,
+    rgb(var(--overlay-rgb) / .13) 45%,
+    rgb(var(--overlay-rgb) / .24) 50%,
+    rgb(var(--overlay-rgb) / .13) 55%,
+    rgb(var(--overlay-rgb) / .075) 68%);
+  background-size: 320% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0;
+  animation: ags-sweep 1.7s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+@keyframes ags-sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+/* 加载拖到慢速文案时，扫光也放慢一点。 */
+.account-gate.is-slow .ags-chip,
+.account-gate.is-slow .ags-btn,
+.account-gate.is-slow .ags-foot-line {
+  animation-duration: 2.6s;
+}
+.ags-row { display: flex; flex-wrap: wrap; }
+.ags-chip-row { gap: 8px; margin-top: 14px; }
+.ags-chip { height: 38px; border-radius: 999px; }
+.ags-btn-row { gap: 10px; margin-top: clamp(20px, 2vw, 26px); }
+.ags-btn { height: 50px; border-radius: 999px; }
+.ags-btn-primary { width: 132px; }
+.ags-btn-ghost { width: 162px; }
+.ags-foot-line {
+  width: 280px;
+  max-width: 70%;
+  height: 10px;
+  border-radius: 999px;
+  margin-top: auto;
+  margin-bottom: 4px;
+}
+
+/* ---- 右栏：克制的目录式排版（中性玻璃 + 细线 + 文字层级，不用大色块） ---- */
+.account-gate-art {
+  position: relative;
+  overflow: hidden;
+  min-height: 100%;
+  border-left: 1px solid var(--line);
+  background: linear-gradient(165deg, rgb(var(--overlay-rgb) / .04), rgb(var(--overlay-rgb) / .015) 60%, transparent);
+  display: flex;
+  align-items: center;
+  padding: clamp(34px, 3.8vw, 54px) clamp(28px, 3vw, 44px);
+}
+.ag-ring {
+  position: absolute;
+  right: -22%;
+  top: -26%;
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid rgb(var(--overlay-rgb) / .09);
+  box-shadow: inset 0 0 0 22px rgb(var(--overlay-rgb) / .022);
+  pointer-events: none;
+}
+.ag-index {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 1.5vw, 20px);
+}
+.ag-index-head { display: flex; align-items: center; gap: 14px; }
+.ag-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .3em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ag-rule { flex: 1; height: 1px; background: var(--line); }
+.ag-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ag-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: clamp(11px, 1.1vw, 15px) 0;
+  border-bottom: 1px solid var(--line);
+}
+.ag-entry:last-child { border-bottom: none; }
+.ag-num {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  color: var(--muted);
+  opacity: .72;
+  font-variant-numeric: tabular-nums;
+}
+.ag-name {
+  font-size: clamp(16px, 1.5vw, 20px);
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.ag-note {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1000px) {
+  .account-gate-card { grid-template-columns: 1fr; min-height: 0; }
+  .account-gate-art { display: none; }
+}
+@media (max-width: 720px) {
+  .account-gate { padding-inline: 14px; }
+  .account-gate-card { border-radius: 24px; }
+  .account-gate-welcome { padding: 28px 22px 22px; }
+}

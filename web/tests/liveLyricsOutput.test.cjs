@@ -15,7 +15,8 @@ test('OBS output reuses the main app entry and never ships a second lyric skin',
   assert.ok(!main.includes('installLiveLyricsStudio'));
   const vite = read('web/vite.config.ts');
   assert.ok(!vite.includes('live-lyrics.html'));
-  assert.ok(!vite.includes('rollupOptions'));
+  // 多入口只服务于歌词效果插件分包与独立壁纸场景；OBS 直播仍只复用主入口，不另建直播皮肤。
+  assert.ok(!vite.includes('live-lyrics') && !vite.includes('liveLyrics'));
   for (const retired of [
     'web/live-lyrics.html', 'web/src/liveLyrics.ts', 'web/src/ui/liveLyricsStudio.ts',
     'web/src/styles/live-lyrics.css', 'web/src/styles/live-lyrics-studio.css',
@@ -80,7 +81,10 @@ test('live output keeps a smooth host clock, survives occlusion and retries slow
   assert.ok(background.indexOf('if (!clockAnchored) return;') < background.indexOf('applyExternalPlayback({', background.indexOf('const pushClock =')));
   assert.ok(watch.includes("is-live-output") && watch.includes('paintMs: 20000') && watch.includes('retries: 3'));
   assert.ok(lyrics.includes('newLyricStageWatch(mode)'));
-  assert.ok(lyrics.includes("applyTextSettings(settings ?? lyricTextSettingsFor('text'))"), 'live text settings must use the pure-text scope, not defaults');
+  // 纯字效果的文字设置作用域由 text 效果自己的插件入口登记（onTextSettings 钩子），内核不再写死这个调用。
+  const textEntry = read('web/src/pluginEntries/text.ts');
+  assert.ok(textEntry.includes("applyTextSettings(settings ?? lyricTextSettingsFor('text'))"), 'live text settings must use the pure-text scope, not defaults');
+  assert.ok(!lyrics.includes("lyricTextSettingsFor('text')"), '内核不再按效果名写死文字设置调用');
   for (const file of ['web/src/ui/flow.ts', 'web/src/ui/pixel.ts', 'web/src/ui/candy.ts']) {
     const source = read(file);
     assert.ok(source.includes("is-live-output"), `${file} must detect live output`);

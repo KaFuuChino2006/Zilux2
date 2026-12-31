@@ -23,6 +23,8 @@
  */
 
 import { LumierePixiRuntime, type LumiereSongContext } from './lumiere-folia/components/visualizer/lumiere/createLumierePixiRuntime';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyA.css';
 import { extractLyricKeywords } from './keywords';
 import { compileLumiereProgram } from './lumiere-folia/components/visualizer/lumiere/lumiereProgram';
 import { LUMIERE_PROFILES } from './lumiere-folia/components/visualizer/lumiere/catalog';
@@ -148,7 +150,7 @@ const BAND_RANGES: Array<[number, number]> = [
 
 export interface LumiereStageOptions {
   preview?: {readonly position:number;readonly playing:boolean; readonly song:LumiereSongInput};
-  /** 只画歌词文字：关掉光束、雾、浮尘、线稿与片尾卡等背景层。 */
+  /** 只画歌词和曲目信息，关掉光束、雾、浮尘和线稿等背景层。 */
   textOnly?: boolean;
   /** 初始主题（跟随封面色时由歌词页传入）。 */
   theme?: Theme;
@@ -162,6 +164,19 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
   let tuning: LumiereTuning = textOnly ? tuningWithSettings(true) : { ...LUMIERE_TUNING };
   const root = document.createElement('div');
   root.className = textOnly ? 'lyrics-stage is-pure' : 'lyrics-stage';
+
+  /**
+   * 透明背景模式：只给舞台根（以及设置面板的预览宿主）挂独立覆盖类，
+   * 不碰用户的背景/暗场设置。Pixi 暗场层由运行时每帧隐藏。
+   * 预览舞台的父节点在 append 之后才出现，所以 activate() 里还会再同步一次。
+   */
+  const syncTransparency = (): boolean => {
+    const on = isLyricEffectTransparent('text');
+    root.classList.toggle('is-lyric-transparent', on);
+    const host = root.parentElement;
+    if (host?.classList.contains('ts-preview-stage')) host.classList.toggle('is-lyric-transparent', on);
+    return on;
+  };
 
   let mode: LumiereMode = 'off';
   let theme: Theme = options.theme ?? LUMIERE_THEME;
@@ -229,6 +244,14 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
   };
 
   const unsubscribe = options.preview?()=>{}:onPlayer(() => syncPlayer());
+  syncTransparency();
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'text') return;
+    const was = root.classList.contains('is-lyric-transparent');
+    const on = syncTransparency();
+    // 暂停时 Pixi ticker 是停的：透明状态变了立刻补画一帧，让暗场层马上消失/恢复。
+    if (on !== was && runtime) runtime.renderOnce();
+  });
 
   /** 「视觉随音乐」是否开启：关闭时清一次能量值并停止读频谱。 */
   let audioReactive = true;
@@ -367,7 +390,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
 
   const themeSignature = (): string => {
     if (!theme) return '';
-    return `${theme.name}|${theme.backgroundColor}|${theme.primaryColor}|${theme.accentColor}|${theme.secondaryColor}|${(palette ?? []).join(',')}`;
+    return `${theme.name}|${theme.backgroundColor}|${theme.primaryColor}|${theme.accentColor}|${theme.secondaryColor}|${theme.fontFamily ?? ''}|${(theme.fontFamilyStack ?? []).join(',')}|${theme.fontWeight ?? ''}|${theme.fontStyle}|${(palette ?? []).join(',')}`;
   };
   const applySong = (next: LumiereSongInput | null): void => {
     if (!runtime) return;
@@ -492,6 +515,10 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
         && next.primaryColor === theme.primaryColor
         && next.secondaryColor === theme.secondaryColor
         && next.backgroundColor === theme.backgroundColor
+        && next.fontFamily === theme.fontFamily
+        && (next.fontFamilyStack ?? []).join('|') === (theme.fontFamilyStack ?? []).join('|')
+        && next.fontWeight === theme.fontWeight
+        && next.fontStyle === theme.fontStyle
         && paletteKey(nextPalette ?? palette) === paletteKey(palette)
       ) return;
       theme = next;
@@ -518,6 +545,7 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
       failed = false;
       root.classList.remove('is-failed');
       root.classList.add('is-on');
+      syncTransparency();
       // 运行时还在（还没被 teardown 销毁）时直接把 ready 补回来，避免快速来回切档后画面一直不出现。
       if (runtime) {
         root.classList.add('is-ready');
@@ -574,6 +602,9 @@ export function createLumiereStage(options: LumiereStageOptions = {}): LumiereSt
         teardownTimer = 0;
       }
       unsubscribe();
+      offTransparency();
+      const host = root.parentElement;
+      if (host?.classList.contains('ts-preview-stage')) host.classList.remove('is-lyric-transparent');
       stop();
       root.remove();
     },

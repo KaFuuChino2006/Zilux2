@@ -7,6 +7,9 @@ uniform float FRESH_SHINE;
 uniform float FOCUS;
 // lens opening, larger blurs the near and far glitter more
 uniform float APERTURE;
+// 透明背景模式：1 时跳过铺满画面的沙面底色，只累加落在闪粉上的采样，
+// 并把五条采样射线的命中覆盖率写入第二个颜色附件供最终合成输出 alpha。
+uniform float transparentBg;
 
 // the glitter is scattered over a 10x10 floor in a 512x512 grid of cells, four flakes to a cell
 uniform float flakeSize;
@@ -192,6 +195,7 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
     // each ray shows the opaque flake it hits or the sheet beneath; the centre ray also sets the depth
     vec4 pigment=textureLod(iChannel0,screenUv(sheetScreen(EYE.xz-EYE.y/d0.y*d0.xz),res),0.);
     vec3 ground=pigment.rgb*(vec3(1.,.498,1.)+FRESH_SHINE*pigment.a),colour=vec3(0.);
+    float cover=0.;
     Look look=Look(vec3(0.),vec3(0.),0.,0.,0.);
     Hit last=Hit(0.,vec2(0.),0u,-1);
     for(int k=NO_UNROLL;k<5;k++){
@@ -205,7 +209,7 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
             hit=Hit(dot(corners.t,e),vec2(dot(corners.cx,e),dot(corners.cz,e)),corners.seed.x*u.x+corners.seed.y*u.y+corners.seed.z*u.z+corners.seed.w*u.w,int(dot(corners.layer,e)));
         }
         if(hit.layer<0){
-            colour+=.2*ground;
+            if(transparentBg<.5)colour+=.2*ground;
             continue;
         }
         // neighbouring rays often meet the same flake, which only needs looking up once
@@ -214,8 +218,10 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
             last=hit;
         }
         colour+=.2*shade(look,rd);
+        cover+=.2;
     }
     // the lens blur of the centre ray's depth, measured from one unit behind the eye
     float away=1.+dot(d0*h0.t,CAM_FORWARD);
+    coverColor=vec4(cover,0.,0.,1.);
     fragColor=vec4(colour,.2*(away-FOCUS)/away*(APERTURE/(FOCUS-APERTURE))/.024);
 }

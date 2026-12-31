@@ -18,8 +18,14 @@ import type { CompiledPlan } from './plan';
 import { applyStemFitToPlan, compilePlan } from './plan';
 import { SixStemDeck } from './deck';
 import { stretchSixStems } from './tempo';
-import { loadSixStemSpan } from './stemSource';
-import { analyzeSixStemSpan, sixTrackMatchDb, stemActivity, stemFitMap, stemTimingMap } from './stemFeatures';
+import { loadSixStemSpan, sixStemWindowSec } from './stemSource';
+import { matchVocalPhrases } from './vocalMatch';
+import { detectVocalPhrases, planVocalThread } from './vocalThread';
+import { auditCompiledPlan, type PlanAuditReport } from './mixAudit';
+import { V3_POLICY_CONFIG } from './policyConfig';
+import { useDailyExchange } from './dailyExchange';
+import { analyzeSixStemSpan, limitIntroBoost, sixTrackMatchDb, stemActivity, stemFitMap, stemTimingMap } from './stemFeatures';
+import { analyzeMixFeatures, measureMixCoherence } from './mixFeatures';
 import { refineAdaptiveForFit } from './adaptive';
 import {
   attachDeckToGraph,
@@ -84,6 +90,7 @@ export class V3Engine {
   private disposed = false;
   private planId: string | null = null;
   private compiled: CompiledPlan | null = null;
+  private audit: PlanAuditReport | null = null;
   private fits: Record<string, number> | null = null;
 
   constructor(options: V3PrepareOptions) {
@@ -105,6 +112,11 @@ export class V3Engine {
   /** 开发者可视化：start() 实际编译出的计划（含长基线/高频让位/人声换手）。 */
   get compiledPlan(): CompiledPlan | null {
     return this.compiled;
+  }
+
+  /** 最近一次实际排程计划的只读审计结果；不参与音频调度。 */
+  get planAudit(): PlanAuditReport | null {
+    return this.audit;
   }
 
   /** 开发者可视化：本次六轨音色匹配度（0..1）。 */
@@ -140,11 +152,13 @@ export class V3Engine {
       }
 
       const planStartA = Math.max(0, Number.isFinite(this.options.aStartSec) ? this.options.aStartSec : active.currentTime);
-      const planStartB = Math.max(0, Number.isFinite(this.options.bStartSec) ? this.options.bStartSec : standby.currentTime);
+      let planStartB = Math.max(0, Number.isFinite(this.options.bStartSec) ? this.options.bStartSec : standby.currentTime);
       const duration = Math.max(
         0.2,
         Number.isFinite(this.options.durationSec) ? this.options.durationSec! : plan.durationSec,
       );
+      let measuredA: ReturnType<typeof stemActivity> | undefined;
+      let measuredB: ReturnType<typeof stemActivity> | undefined;
       const tail = Math.max(0, Number.isFinite(this.options.tailSec) ? this.options.tailSec! : 1.5);
 
       const baseRate = this.options.baseRate ?? 1;
@@ -159,33 +173,117 @@ export class V3Engine {
         'a',
       ));
       this.options.onProgress?.('b', 0);
+      // 候选只读取同一批已分离的窗口，不为试听下一句多请求一个 30s 分离任务。
+      const endB = planStartB + duration * tempoRate + tail;
+      const windowSec = sixStemWindowSec();
+      const limit = Math.ceil(endB / windowSec) * windowSec;
+      const cues = 'exchange' in plan && plan.handoff && useDailyExchange(plan) ? plan.phraseCues : undefined;
+      const opening = cues?.opening.filter(cue => endB + cue.offset <= limit);
+      const extra = opening?.at(-1)?.offset ?? 0;
       const spanB = this.options.spans?.b ?? (await this.loadSpan(
         ctx,
         trackB,
         planStartB,
-        this.clampEnd(trackB, planStartB, planStartB + duration * tempoRate + tail),
+        this.clampEnd(trackB, planStartB, endB + extra),
         'b',
       ));
       if (!spanA || !spanB) return false;
       if (this.options.signal?.aborted || this.disposed) return false;
 
       if ('exchange' in plan && plan.exchange) {
+        let phraseResolved = false;
+        if (cues && opening && extra > 0 && plan.aVocalEndSec !== undefined) {
+          // LRC 只提供字头。先在真实人声分轨上找完整发声段，再交给声学序列规划器；
+          // 不使用尚未加载的音频，也不为了候选另行请求分离。
+          const detected = detectVocalPhrases(spanB);
+          const nominalFirstB = planStartB + duration * tempoRate;
+          const candidates: import('./vocalThread').VocalPhraseCandidate[] = [];
+          for (const cue of opening) {
+            const wanted = nominalFirstB + cue.offset;
+            let best: (typeof detected)[number] | undefined;
+            let distance = .42;
+            for (const run of detected) {
+              if (run.endSec > spanB.startSec + spanB.durationSec + .001) continue;
+              const d = Math.abs(run.startSec - wanted);
+              if (d <= distance) { distance = d; best = run; }
+            }
+            if (!best) continue;
+            // 同一段连续人声不能因多行 LRC 被当成多个可切句。
+            if (candidates.some(c => Math.abs(c.startSec - best!.startSec) < .06)) continue;
+            candidates.push({ startSec: best.startSec, endSec: best.endSec, text: cue.head,
+              confidence: Math.min(1, Math.max(.55, best.confidence)) });
+          }
+          const nominalCoversDefault = opening.length > 0 && candidates.length > 0
+            && Math.abs(candidates[0]!.startSec - nominalFirstB) <= .42;
+          if (nominalCoversDefault && V3_POLICY_CONFIG.vocalThread) {
+            const thread = planVocalThread({
+              spanA, spanB,
+              a: { planStartSec: planStartA, rate: 1, targetEndSec: plan.aVocalEndSec },
+              b: { planStartSec: planStartB, rate: tempoRate, phrases: candidates, defaultTargetIndex: 0 },
+              durationSec: duration,
+            });
+            if (thread) {
+              phraseResolved = true;
+              plan.vocalThread = thread;
+              plan.vocalMatch = {
+                line: thread.line, score: thread.score, offsetSec: thread.entryOffsetSec,
+                endSec: thread.aEndSec, firstSec: thread.targetStartSec,
+                passes: thread.passes.map(p => ({ start: p.start, end: p.end })),
+              };
+              plan.aVocalEndSec = thread.aEndSec;
+              // 计划的换手点指 A 收尾后 B 的目标句；更早的整句应答由 passes 单独开关麦克风。
+              plan.bVocalStartSec = thread.targetStartSec;
+              if (thread.moved && thread.entryOffsetSec > 0) {
+                planStartB += thread.entryOffsetSec;
+                const mix = plan.exchange;
+                const delta = thread.entryShiftSec;
+                if (mix.bOriginSec !== undefined) mix.bOriginSec -= delta;
+                if (mix.bDownbeatSec !== undefined) mix.bDownbeatSec -= delta;
+                if (!mix.bBeatSec || Math.abs(delta - Math.round(delta / mix.bBeatSec) * mix.bBeatSec) > .035) {
+                  mix.looseBeat = true;
+                }
+                plan.matchCapDb = Math.min(6, plan.matchCapDb ?? 6);
+                plan.introLiftDb = plan.stemIntroLiftDb = 0;
+              }
+            }
+          }
+        }
+        if (!phraseResolved && cues && opening && extra > 0 && plan.aVocalEndSec !== undefined) {
+          const match = matchVocalPhrases({ ...cues, opening }, spanA, spanB, planStartA, planStartB,
+            duration, tempoRate, plan.aVocalEndSec);
+          if (match && endB + match.offsetSec <= spanB.startSec + spanB.durationSec + 0.001) {
+            planStartB += match.offsetSec;
+            plan.vocalMatch = match;
+            plan.bVocalStartSec = match.firstSec;
+            plan.aVocalEndSec = match.endSec;
+            // 入口变化后重算相位，不能沿用原先的同拍结论。
+            const mix = plan.exchange;
+            const delta = match.offsetSec / tempoRate;
+            if (mix.bOriginSec !== undefined) mix.bOriginSec -= delta;
+            if (mix.bDownbeatSec !== undefined) mix.bDownbeatSec -= delta;
+            if (!mix.bBeatSec || Math.abs(delta - Math.round(delta / mix.bBeatSec) * mix.bBeatSec) > 0.035) mix.looseBeat = true;
+            plan.matchCapDb = Math.min(6, plan.matchCapDb ?? 6);
+            plan.introLiftDb = plan.stemIntroLiftDb = 0;
+          }
+        }
         const a = stemActivity(spanA, planStartA, duration);
         const b = stemActivity(spanB, planStartB, duration, tempoRate);
+        measuredA = a;
+        measuredB = b;
         if (!(a.peak > 0.00003 && b.peak > 0.00003)) {
-          report(this.options.onError, new Error('过渡窗口内六轨无有效音频，保留原声'));
+          report(this.options.onError, new Error('过渡窗口内没有可用音频，保留原声'));
           return false;
         }
         plan.stemActivity = Object.fromEntries(SIX_STEMS.map(stem =>
-          [stem, { a: a.activity[stem], b: b.activity[stem] }]));
+          [stem, { a: a.activity[stem], b: b.activity[stem], rmsA: a.levels[stem], rmsB: b.levels[stem] }]));
       }
 
       // 轨道级音色匹配：低匹配的轨加混响、延长重叠；高匹配才允许干净硬换。
       // 只对 recipe 计划生效；lab 传进来的 CompiledPlan 已经编译过，不再二次改。
       if ('automations' in plan) {
         try {
-          const profilesA = analyzeSixStemSpan(spanA);
-          const profilesB = analyzeSixStemSpan(spanB);
+          const profilesA = analyzeSixStemSpan(spanA, planStartA, duration);
+          const profilesB = analyzeSixStemSpan(spanB, planStartB, duration * tempoRate);
           const fits = stemFitMap(profilesA, profilesB);
           const meanFit = SIX_STEMS.reduce((sum, stem) => sum + (fits[stem] ?? 0), 0) / SIX_STEMS.length;
           const adaptive = (plan as V3RecipePlan).adaptive;
@@ -201,6 +299,16 @@ export class V3Engine {
           const matchDb = sixTrackMatchDb(profilesA, profilesB, 'introDb');
           (plan as import('./types').V3RecipePlan).stemTiming = timing;
           (plan as import('./types').V3RecipePlan).matchDb = matchDb;
+          if (measuredA && measuredB) {
+            const target = plan as V3RecipePlan;
+            const coherence = measureMixCoherence(spanA, spanB, planStartA, planStartB, duration, tempoRate);
+            target.mixFeatures = analyzeMixFeatures({
+              durationSec: duration, bRate: tempoRate,
+              a: measuredA, b: measuredB,
+              bassA: profilesA.bass, bassB: profilesB.bass, coherence,
+            });
+          }
+          if ('exchange' in plan && useDailyExchange(plan)) limitIntroBoost(plan);
           applyStemFitToPlan(plan, fits, duration);
           this.fits = fits;
           this.options.onFit?.(fits);
@@ -251,6 +359,19 @@ export class V3Engine {
       if (!this.ready || this.disposed) return false;
       const compiled = compilePlan(plan);
       this.compiled = compiled;
+      try {
+        this.audit = auditCompiledPlan(compiled);
+        if (!this.audit.validity.ok) {
+          report(this.options.onError, new Error('V3 计划包含不可执行数据: ' + this.audit.validity.issues[0]?.message));
+          this.restore();
+          return false;
+        }
+        if (!this.audit.ok) console.warn('[v3] plan audit', this.audit.vocalOverlap.overlapSec, this.audit.validity.issues);
+      } catch (error) {
+        // 诊断失败不能阻止已经准备好的正常过渡。
+        this.audit = null;
+        console.warn('[v3] plan audit unavailable', error);
+      }
       this.planId = plan.id;
       const { active, standby } = this.options;
       const ctx = deckAudioContext(active);

@@ -1,5 +1,6 @@
 uniform int flyingMask;
 uniform float bloomAmount,filmGrain,brightness,sceneTint;
+uniform float transparentBg;
 
 
 // chromatic aberration: red and blue smeared radially in opposite directions, 18 taps each
@@ -85,5 +86,15 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
     }
     vec3 color=toSrgb(gradeCurve(grain(aces(hdr*brightness))));
     vec4 words=lettering(screenPos(fragCoord,iResolution.xy),iTime);
-    fragColor=vec4(color*(1.-words.a)+words.rgb,1.);
+    if(transparentBg>.5){
+        // 透明背景模式：alpha 只由闪粉覆盖率（经景深/精修传递）与文字/飞散墨迹的覆盖叠加决定，
+        // 输出预乘 alpha；没有任何前景的像素 alpha=0，页面壁纸直接透出。
+        vec2 cuv=min(uv*view.x,view.yz);
+        float cover=clamp(textureLod(iCoverage,cuv,0.).r,0.,1.);
+        float alpha=clamp(cover*(1.-words.a)+words.a,0.,1.);
+        vec3 rgb=color*(1.-words.a)+words.rgb;
+        fragColor=vec4(min(rgb,vec3(alpha)),alpha);
+    } else {
+        fragColor=vec4(color*(1.-words.a)+words.rgb,1.);
+    }
 }

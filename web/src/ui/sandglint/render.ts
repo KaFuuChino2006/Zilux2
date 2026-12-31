@@ -15,6 +15,7 @@ import gather from './gather.glsl?raw';
 import motesVertex from './motes.vert.glsl?raw';
 import motes from './motes.glsl?raw';
 import type { Lettering } from './score';
+import { isLyricEffectTransparent } from '../lyricTransparency';
 
 const vertex = `#version 300 es
 void main(){gl_Position=vec4(float((gl_VertexID&1)<<2)-1.,float((gl_VertexID&2)<<1)-1.,0.,1.);}`;
@@ -23,17 +24,28 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 uniform sampler2D iChannel0,iChannel1,iChannel2;
+uniform highp sampler2D iCoverage;
 uniform vec3 iResolution;
 uniform float iTime,iTimeDelta;
 uniform int iFrame;
 `;
 const main = '\nvoid main(){mainImage(resultColor,gl_FragCoord.xy);}';
 
-function compileProgram(gl: WebGL2RenderingContext, body: string, vert = vertex) {
+function compileProgram(gl: WebGL2RenderingContext, body: string, vert = vertex, mrt = false) {
   const p = gl.createProgram()!;
   for (const [kind, src] of [
     [gl.VERTEX_SHADER, vert],
-    [gl.FRAGMENT_SHADER, header + 'layout(location=0) out vec4 resultColor;\n' + common + '\n' + body + main],
+    [
+      gl.FRAGMENT_SHADER,
+      header +
+        'layout(location=0) out vec4 resultColor;\n' +
+        // 仅 flakes / lens / refine 三个通道声明覆盖率输出（第二个颜色附件）。
+        (mrt ? 'layout(location=1) out vec4 coverColor;\n' : '') +
+        common +
+        '\n' +
+        body +
+        main,
+    ],
   ] as const) {
     const shader = gl.createShader(kind)!;
     gl.shaderSource(shader, src);
@@ -100,11 +112,14 @@ function finishProgram(gl: WebGL2RenderingContext, p: WebGLProgram) {
     'glyph3D',
     'glyphBasis',
     'glyphEye',
+    'transparentBg',
+    'iCoverage',
   ];
   const u = Object.fromEntries(uniforms.map((k) => [k, gl.getUniformLocation(p, k)]));
   gl.useProgram(p);
   for (let i = 0; i < 3; i++) gl.uniform1i(u['iChannel' + i], i);
   if (u.grainMap) gl.uniform1i(u.grainMap, 3);
+  if (u.iCoverage) gl.uniform1i(u.iCoverage, 4);
   return { p, u };
 }
 
@@ -126,6 +141,7 @@ async function linkPrograms(gl: WebGL2RenderingContext, grid: boolean) {
       gl,
       body,
       i === 6 ? header + common + gather + motesVertex : i === 5 ? arrivalVertex : vertex,
+      i >= 1 && i <= 3,
     ),
   );
   const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null;
@@ -149,7 +165,8 @@ function texture(gl: WebGL2RenderingContext, mips = false) {
 
 export async function createRenderer(canvas: HTMLCanvasElement) {
   const context = canvas.getContext('webgl2', {
-    alpha: false,
+    // alpha 创建时即开启：透明背景模式只切换输出 alpha，不重建上下文。
+    alpha: true,
     antialias: false,
     depth: false,
     stencil: false,
@@ -182,7 +199,13 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     lastTime = -1,
     w = 0,
     h = 0;
-  function target(maxLod = 0, width = w, height = h, kind: 'layer' | 'flow' | 'grain' = 'layer') {
+  function target(
+    maxLod = 0,
+    width = w,
+    height = h,
+    kind: 'layer' | 'flow' | 'grain' = 'layer',
+    coverage = false,
+  ) {
     const fbo = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     function attach(index: number) {
@@ -202,9 +225,17 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     }
     const tex = attach(0);
     const distant = kind === 'flow' ? attach(1) : null;
-    if (distant) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    // 覆盖率附件常驻在 b/c/d 上：关掉透明时 drawBuffers 只留附件 0，行为与原版一致；
+    // 打开透明时三个通道启用 MRT，把闪粉覆盖率沿景深模糊传到最终合成。
+    let cover: WebGLTexture | null = null;
+    if (coverage) {
+      cover = texture(gl);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, cover, 0);
+    }
+    if (distant || coverage) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('浮点帧缓冲不可用');
-    return { tex, fbo, maxLod, width, height, distant };
+    return { tex, fbo, maxLod, width, height, distant, cover };
   }
   type Target = ReturnType<typeof target>;
   let layers: Target[] = [];
@@ -214,6 +245,7 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     if (!layer) return;
     gl.deleteTexture(layer.tex);
     gl.deleteTexture(layer.distant);
+    gl.deleteTexture(layer.cover);
     gl.deleteFramebuffer(layer.fbo);
   }
   let previous: Camera | undefined;
@@ -229,6 +261,8 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     frameCost = dt,
   ) {
     const s = settings;
+    // 每帧直接读取透明背景开关：预览与主舞台共用这条渲染路径，切换立即生效。
+    const transparentMode = isLyricEffectTransparent('sandglint');
     const ratio = Math.min(
       1,
       Math.sqrt([520000, 1040000, 2070000][s.quality] / (canvas.width * canvas.height)),
@@ -240,7 +274,13 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
       w = width;
       h = height;
       // The lens reads up to LOD .9 and bloom up to LOD 5.
-      layers = [target(), target(), target(1), target(), target(5)];
+      layers = [
+        target(),
+        target(),
+        target(1, width, height, 'layer', true),
+        target(0, width, height, 'layer', true),
+        target(5, width, height, 'layer', true),
+      ];
       reset = true;
     }
     if (reset) frame = 0;
@@ -264,14 +304,23 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
       b = layers[2],
       c = layers[3],
       d = layers[4];
-    function pass(index: number, out: Target | null, channels: WebGLTexture[]) {
+    function pass(index: number, out: Target | null, channels: (WebGLTexture | null)[]) {
       const ctx = gl;
       const { p, u } = programs[index];
       ctx.bindFramebuffer(ctx.FRAMEBUFFER, out?.fbo ?? null);
+      if (out?.cover) {
+        // flakes(1)/lens(2)/refine(3) 在透明模式写覆盖率附件；其余情况只写颜色附件 0。
+        ctx.drawBuffers(
+          transparentMode && index >= 1 && index <= 3
+            ? [ctx.COLOR_ATTACHMENT0, ctx.COLOR_ATTACHMENT1]
+            : [ctx.COLOR_ATTACHMENT0],
+        );
+      }
       const x = out ? out.width : canvas.width,
         y = out ? out.height : canvas.height;
       ctx.viewport(0, 0, x, y);
       ctx.useProgram(p);
+      if (u.transparentBg) ctx.uniform1f(u.transparentBg, transparentMode ? 1 : 0);
       ctx.uniform3f(u.iResolution, x, y, 1);
       ctx.uniform1f(u.iTime, time);
       ctx.uniform1f(u.iTimeDelta, dt);
@@ -371,9 +420,9 @@ export async function createRenderer(canvas: HTMLCanvasElement) {
     pass(0, a, [prev.tex, atlas]);
     if (field) pass(FLOW_GRID, field, []);
     pass(1, b, field ? [a.tex, field.tex, field.distant!] : [a.tex]);
-    pass(2, c, [b.tex, a.tex]);
-    pass(3, d, [c.tex, b.tex, a.tex]);
-    pass(4, null, [d.tex, atlas, a.tex, grainLayer?.tex ?? d.tex]);
+    pass(2, c, [b.tex, a.tex, null, null, b.cover]);
+    pass(3, d, [c.tex, b.tex, a.tex, null, c.cover]);
+    pass(4, null, [d.tex, atlas, a.tex, grainLayer?.tex ?? d.tex, d.cover]);
     if (text.flights.count) pass(5, null, [d.tex, atlas]);
     if (text.flights.gathering && s.grains > 0) pass(6, null, [d.tex, atlas]);
     frame++;

@@ -7,7 +7,7 @@
  */
 import { host } from '../core/bridge';
 import { onWindowActivity } from './pageLifecycle';
-import { pageImmersiveEnabled, refreshPageWallpaperSwitches } from '../wallpaper/client';
+import { refreshPageWallpaperSwitches } from '../wallpaper/client';
 import { getSettings, loadSettings, onSettingsChange } from '../core/settings';
 import { initOnline, onlineEndpoint, onOnlineChange, type StreamInfo } from '../online/client';
 import type { OnlineTrack } from '../online/types';
@@ -27,6 +27,7 @@ import {
 } from './bgLyricsCover';
 import { currentLyricDoc, LyricsView, loadLyricDoc, onLyricMatch, reloadSharedLyricSettings, setExternalLyricMode, type LyricDoc } from './lyrics';
 import { lumiereMode } from './lyricStage';
+import { initializeLiveLyricEffectPlugins, initializeLyricEffectPlugins } from './lyricEffectRuntime';
 import { reloadLyricFont } from './lyricFont';
 import { applyExternalPlayback, getTransitionTarget, onPlayer, peekUpcoming, playerState, setExternalPlaybackCommandSink } from './player';
 import { readCrossfadeDebug } from './crossfadeDeck';
@@ -64,10 +65,16 @@ interface MediaPayload {
   transitionRemainingMs?: number;
 }
 
-/** 直播输出复用主程序的真实背景歌词舞台；唯一入口是 OBS 浏览器源的 /live/ 令牌路径。 */
+/**
+ * 直播输出复用主程序的真实背景歌词舞台：入口是 OBS 浏览器源的 /live/<token>/，
+ * 以及手机遥控局域网服务提供的 /r/live/（旧式令牌路径 /r/<token>/live/ 同样兼容）。
+ */
 export function isLiveLyricsOutputScene(): boolean {
   try {
-    return window.location.pathname.startsWith('/live/');
+    const pathname = window.location.pathname;
+    return pathname.startsWith('/live/')
+      || pathname.startsWith('/r/live/')
+      || /^\/r\/[^/]+\/live\//.test(pathname);
   } catch { return false; }
 }
 
@@ -341,7 +348,7 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
   // 否则会先按兜底字体画一帧再跳到正确位置（用户看到的就是「闪现位移」）。
   document.documentElement.classList.add('is-bg-booting');
   const liveOutput = isLiveLyricsOutputScene();
-  const liveBrowser = window.location.pathname.startsWith('/live/');
+  const liveBrowser = liveOutput;
   type LiveFrame = {
     version?: number; sentAt?: number; media?: MediaPayload; track?: OnlineTrack | null;
     doc?: LyricDoc | null; styles?: Record<string, string | null>;
@@ -453,6 +460,8 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
     }
   }
   setExternalLyricMode(true);
+  if (!liveOutput) initializeLyricEffectPlugins();
+  else if (liveBrowser) initializeLiveLyricEffectPlugins();
   // 背景页也要拿到宿主的在线源端点：封面是回环绝对地址，重启后端口会变，需要按当前端点重拼。
   initOnline();
   await loadSettings();
@@ -499,7 +508,6 @@ export async function bootBackgroundLyricsScene(): Promise<void> {
     const alpha = BG_WALL_DIM_ALPHA[bgLyricsWallDim()];
     const show = alpha > 0
       && bgLyricsCoverStyle() !== 'cover'
-      && !pageImmersiveEnabled()
       && !document.documentElement.classList.contains('is-bg-motion');
     wallDim.style.opacity = show ? String(alpha) : '0';
   };
@@ -841,10 +849,10 @@ window.addEventListener('storage', (event) => {
       return;
     }
     if (event.key === 'zilux2.lumiere') {
+      applyMotion();
       applyCoverStyle(false);
       applyCoverImage(false);
       applyCoverBlur();
-      syncWallpaperDim();
     }
     if (event.key === BG_COVER_KEY) {
       applyCoverStyle(true);

@@ -21,6 +21,7 @@ import type { RoomLyricTint } from './roomScene';
 import { createVinylScene } from './vinylScene';
 import type { VinylScene, VinylSceneSong } from './vinylScene';
 import { normalizeVinylSettings, vinylStyleSettings, type VinylStyleSettings } from './vinylSettings';
+import { currentLyricBackgroundTint } from './lyricBackgroundTint';
 
 /** 当前活着的唱片场景：设置面板改参数时直接推给它们（可能同时有歌词页舞台和面板预览）。 */
 const liveScenes = new Set<VinylScene>();
@@ -32,7 +33,13 @@ export function applyVinylStyleSettings(settings?: VinylStyleSettings): void {
 }
 
 /** 上方「歌词颜色」数据的提供者（由 ui/lyrics.ts 注册，避免本模块反向依赖歌词页）。 */
-let lyricTintProvider: (() => RoomLyricTint | null) | null = null;
+let lyricTintProvider: (() => RoomLyricTint | null) | null = () => {
+  const tint = currentLyricBackgroundTint();
+  if (tint.mode === 'solid') {
+    return { mode: 'solid', palette: ['#c9a068', '#e8d4ae', '#ffcf8a'] };
+  }
+  return { mode: tint.mode, palette: tint.palette };
+};
 
 /** 当前生效的「歌词颜色」（面板预览用）。 */
 export function currentVinylLyricTint(): RoomLyricTint | null {
@@ -52,6 +59,7 @@ export interface VinylStage {
   activate(): void;
   deactivate(): void;
   dispose(): void;
+  refreshAppearance(): void;
 }
 
 /**
@@ -184,6 +192,13 @@ export function createVinylStage(): VinylStage {
     root.classList.remove('is-ready', 'is-content', 'is-painted');
   };
 
+  /** 离场时撤销歌词页的透明覆盖类；若已有别的激活舞台接管，则保留它的状态。 */
+  const releasePageTransparency = (view: HTMLElement | null): void => {
+    if (view && !view.querySelector('.lyrics-stage.is-on.is-lyric-transparent')) {
+      view.classList.remove('is-lyric-transparent');
+    }
+  };
+
   /* ── 每帧 ─────────────────────────────────────────────────── */
 
   let frameFailure: unknown = null;
@@ -255,6 +270,7 @@ export function createVinylStage(): VinylStage {
       if (!active) return;
       active = false;
       root.classList.remove('is-on');
+      releasePageTransparency(root.closest<HTMLElement>('.lyrics-view'));
       if (raf) {
         window.cancelAnimationFrame(raf);
         raf = 0;
@@ -268,6 +284,7 @@ export function createVinylStage(): VinylStage {
     },
 
     dispose(): void {
+      const view = root.closest<HTMLElement>('.lyrics-view');
       disposed = true;
       unsubscribe();
       if (teardownTimer) window.clearTimeout(teardownTimer);
@@ -277,6 +294,11 @@ export function createVinylStage(): VinylStage {
       teardownScene();
       void mode;
       root.remove();
+      releasePageTransparency(view);
+    },
+
+    refreshAppearance(): void {
+      applyVinylStyleSettings();
     },
   };
 }

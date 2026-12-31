@@ -161,8 +161,12 @@ export function needsAutoAlign(doc: LyricDoc | null | undefined): boolean {
 
 /**
  * 把宿主返回的对齐结果合并成新的 LyricDoc；响应无效或没有任何可信行时返回 null（保持原歌词）。
- * 可信行写入对齐后的词时间；其余行保留原有逐词时间（平台自带的逐字歌词、跨平台匹配来的逐字
- * 或 splitEvenly 均分占位都不动）——只用模型替换可信行，不把本来有逐词显示的行打回整行。
+ *
+ * 关键约束：行级时间戳始终以歌词原文（平台 LRC / 逐字行头）为准，模型只负责补「行内逐词时间」。
+ * 宿主在偏移估计失败时会退回整曲无锚点 DP，模型给出的行起点可能偏离官方时间数百毫秒甚至数秒
+ * （标题行被硬塞进前奏、低置信度行整行漂移），所以绝不能拿 aligned.startMs 改写 line.timeMs；
+ * 逐词时间也只在落在本行时间窗内时才采纳，越界/不可信的整行保留原有逐词数据。
+ * 其余行保留原有逐词时间（平台自带的逐字歌词、跨平台匹配来的逐字或 splitEvenly 均分占位都不动）。
  */
 export function buildAlignedDoc(doc: LyricDoc, res: LyricAlignResponse | null | undefined): LyricDoc | null {
   if (!res || !res.ok || !Array.isArray(res.lines)) return null;
@@ -170,58 +174,20 @@ export function buildAlignedDoc(doc: LyricDoc, res: LyricAlignResponse | null | 
   for (const line of res.lines) byIndex.set(line.index, line);
   let trustedCount = 0;
   let changed = false;
-  const trustedLines = new Set<number>();
   const lines: LyricLine[] = doc.lines.map((line, index) => {
     const aligned = byIndex.get(index);
-    if (aligned && aligned.trusted && Array.isArray(aligned.words) && aligned.words.length > 0) {
-      const words: LyricWord[] = aligned.words.map((word) => {
-        const startMs = Math.max(0, Math.round(word.startMs));
-        const endMs = Math.max(startMs + 10, Math.round(word.endMs));
-        return { text: word.text, startMs, endMs };
-      });
-      if (words.map((word) => word.text).join('') === line.text) {
-        const startMs = aligned.startMs != null
-          ? Math.max(0, Math.round(aligned.startMs))
-          : (words[0] as LyricWord).startMs;
-        const endMs = aligned.endMs != null
-          ? Math.max(startMs + 10, Math.round(aligned.endMs))
-          : (words[words.length - 1] as LyricWord).endMs;
-        trustedCount += 1;
-        changed = true;
-        trustedLines.add(index);
-        const next: LyricLine = {
-          ...line,
-          timeMs: startMs,
-          durationMs: Math.max(200, endMs - startMs),
-          words,
-        };
-        // 副句（和声）的旧逐词时间不保留：主句已换成对齐结果，副句按整行均分扫过。
-        if (line.secondaryWords && line.secondaryWords.length > 0) next.secondaryWords = [];
-        return next;
-      }
+    if (!aligned || aligned.trusted !== true || !Array.isArray(aligned.words) || aligned.words.length === 0) {
+      return line;
     }
-    // 不可信 / 无结果的行保留原有逐词时间（平台自带逐字或均分占位）：
-    // 只用模型替换可信行，不把本来有逐词显示的行打回整行。
-    return line;
+    const words = alignedWordsWithinLine(line, aligned, doc.lines[index + 1]);
+    if (!words) return line;
+    trustedCount += 1;
+    changed = true;
+    const next: LyricLine = { ...line, words };
+    // 副句（和声）的旧逐词时间不保留：主句已换成对齐结果，副句按整行均分扫过。
+    if (line.secondaryWords && line.secondaryWords.length > 0) next.secondaryWords = [];
+    return next;
   });
-  // 词/行时长按歌词页与自定义歌词的统一约定（同 toDocLines）：词持续到下一个词开始，
-  // 行持续到下一行开始（末行留 4.2 秒窗）。宿主返回的词 endMs 只是音素状态跨度，
-  // 普遍明显短于实际演唱时长，直接用会让逐词高亮一闪而过。
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!trustedLines.has(index)) continue;
-    const line = lines[index] as LyricLine;
-    const nextLine = lines[index + 1];
-    const windowEnd = nextLine && nextLine.timeMs > line.timeMs ? nextLine.timeMs : line.timeMs + 4200;
-    let previousStart = line.timeMs;
-    const words = line.words.map((word, wordIndex) => {
-      const startMs = Math.max(word.startMs, previousStart);
-      previousStart = startMs;
-      const nextWord = line.words[wordIndex + 1];
-      const nextStart = nextWord ? Math.max(startMs, nextWord.startMs) : windowEnd;
-      return { ...word, startMs, endMs: Math.max(startMs + 10, nextStart) };
-    });
-    lines[index] = { ...line, durationMs: Math.max(200, windowEnd - line.timeMs), words };
-  }
   if (!changed) return null;
   return {
     ...doc,
@@ -235,6 +201,50 @@ export function buildAlignedDoc(doc: LyricDoc, res: LyricAlignResponse | null | 
       totalLines: res.stats?.totalLines ?? doc.lines.length,
     },
   };
+}
+
+/** 模型首词比官方行时间早多少毫秒仍可接受（超过视为对错行）。 */
+const ALIGN_LINE_LEAD_TOLERANCE_MS = 1500;
+
+/**
+ * 把模型给的词时间夹进本行时间窗并铺成连续区间；词文本拼接必须与行原文完全一致，
+ * 首词/整段明显越出本行窗口（说明模型对错位置）时返回 null，该行保留原样。
+ */
+function alignedWordsWithinLine(
+  line: LyricLine,
+  aligned: LyricAlignLine,
+  nextLine: LyricLine | undefined,
+): LyricWord[] | null {
+  const raw = aligned.words;
+  if (!raw.every((word) => typeof word?.text === 'string' && Number.isFinite(word.startMs))) return null;
+  if (raw.map((word) => word.text).join('') !== line.text) return null;
+
+  const start = Math.max(0, line.timeMs);
+  const nextStart = nextLine && nextLine.timeMs > start ? nextLine.timeMs : Number.POSITIVE_INFINITY;
+  const declared = Number.isFinite(line.durationMs) && line.durationMs > 0 ? line.durationMs : 0;
+  const windowSpan = declared > 0 ? declared : Number.isFinite(nextStart) ? nextStart - start : 4200;
+  const end = Math.max(start + 200, Math.min(start + Math.max(200, windowSpan), nextStart));
+  const firstStart = Math.min(...raw.map((word) => Number(word.startMs)));
+  // 首词晚于本行结束（模型把整行塞到了后面）或远早于官方行时间（说明对错行）→ 不采纳。
+  if (firstStart > end - 100) return null;
+  if (firstStart < start - ALIGN_LINE_LEAD_TOLERANCE_MS) return null;
+
+  const words: LyricWord[] = [];
+  let previous = start;
+  for (const word of raw) {
+    const startMs = Math.max(previous, Math.min(end - 20, Math.max(start, Math.round(word.startMs))));
+    previous = startMs;
+    words.push({ text: word.text, startMs, endMs: startMs });
+  }
+  // 词持续到下一个词开始、末词到行末（同 toDocLines 约定）：宿主返回的词 endMs 只是音素状态跨度，
+  // 普遍明显短于实际演唱时长，直接用会让逐词高亮一闪而过。
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index] as LyricWord;
+    const nextWord = words[index + 1];
+    const nextStartMs = nextWord ? nextWord.startMs : end;
+    word.endMs = Math.max(word.startMs + 10, nextStartMs);
+  }
+  return words;
 }
 
 /**

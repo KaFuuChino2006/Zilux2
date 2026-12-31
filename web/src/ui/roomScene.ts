@@ -7,17 +7,20 @@
  * 镜头水平正视前方（与歌词平面严格 90°，不做俯仰），随正在唱的那句平滑向前推进，
  * 所以词会从远处飘过来、亮起来、再从镜头两侧掠过去。底部是一条磨砂长条，写歌名与进度。
  *
- * 这个文件是纯场景引擎：不 import 应用里的任何模块，样式由自己注入，
+ * 场景引擎自己注入样式，
  * 由 ui/room.ts 包装层负责接到播放器时钟上；也能被独立预览页直接跑。
  */
 
+import { closingStart, songCredit } from './songCredits';
 import { extractLyricKeywords, keywordForWord, type LyricKeyword } from './keywords';
-import { lyricFontStack, lyricLangOf } from './lyricFont';
+import { applyLyricFontScope, lyricFontStack, lyricLangOf } from './lyricFont';
 import {
   DEFAULT_ROOM_SETTINGS,
   normalizeRoomSettings,
   type RoomStyleSettings,
 } from './roomSettings';
+import { isLyricEffectTransparent } from './lyricTransparency';
+import '../styles/lyricTransparencyB.css';
 
 export interface RoomSceneWord {
   text: string;
@@ -303,7 +306,7 @@ const STYLE_CSS = `
 .zl-room-scene{position:absolute;inset:0;overflow:hidden;background:var(--zlr-bg,#7fd6bd);isolation:isolate;font-family:var(--zlr-font,${FONT_STACK})}
 .zlr-canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
 .zlr-grain{position:absolute;inset:0;pointer-events:none;opacity:var(--zlr-grain,.055);mix-blend-mode:overlay;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");background-size:140px 140px}
-.zlr-words{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.zlr-words{transition:opacity .38s;position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .zlr-line{position:absolute;inset:0;pointer-events:none}
 .zlr-word{position:absolute;left:0;top:0;transform-origin:50% 50%;white-space:pre;will-change:transform,opacity;
   /* 字体/字重/字距/颜色全部来自设置面板（写在 root 的 CSS 变量上）。 */
@@ -318,7 +321,7 @@ const STYLE_CSS = `
 .zlr-word[data-state="2"]{color:var(--zlr-c2,#ffffff);
   text-shadow:var(--zlr-glow-shadow,0 0 22px rgba(255,255,255,.55),0 0 64px rgba(255,255,255,.26)),0 12px 32px rgba(19,83,66,.24)}
 .zlr-titlecard{position:absolute;left:50%;top:44%;z-index:2;transform:translate(-50%,-50%) translateY(14px) scale(.985);
-  opacity:0;pointer-events:none;text-align:center;max-width:76%;
+  opacity:0;pointer-events:none;text-align:center;width:76%;overflow-wrap:anywhere;
   transition:opacity .85s cubic-bezier(.22,1,.36,1),transform 1.05s cubic-bezier(.22,1.08,.36,1)}
 .zlr-titlecard.is-on{opacity:1;transform:translate(-50%,-50%) translateY(0) scale(1)}
 .zlr-titlecard.is-empty{display:none}
@@ -434,6 +437,7 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
   /** 设置面板里的字体/颜色/颗粒等直接写成 CSS 变量，逐词渲染就不用每帧改样式。 */
   const applyCssVars = (): void => {
     const style = root.style;
+    applyLyricFontScope(root, 'room');
     style.setProperty('--zlr-font', fontStackOf(cfg.fontFamily));
     style.setProperty('--zlr-weight', String(cfg.fontWeight));
     style.setProperty('--zlr-track', `${cfg.letterSpacing}em`);
@@ -488,8 +492,25 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
   root.append(canvas, grain, wordsLayer, titleCardEl, emptyEl);
   applyCssVars();
 
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', { alpha: true });
   if (!ctx) throw new Error('room scene: canvas 2d context unavailable');
+
+  /**
+   * 透明背景模式：每帧直接读内存状态，不重建画布上下文（alpha 从创建起就是 true）。
+   * 只给舞台根、设置面板预览宿主和当前激活的歌词页挂独立覆盖类，不改原有背景配置。
+   */
+  const syncTransparency = (): boolean => {
+    const on = isLyricEffectTransparent('room');
+    root.classList.toggle('is-lyric-transparent', on);
+    const host = root.closest<HTMLElement>('.ts-preview-stage');
+    if (host) host.classList.toggle('is-lyric-transparent', on);
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    const stage = root.closest<HTMLElement>('.lyrics-stage');
+    if (view?.classList.contains('is-room') && stage?.classList.contains('is-on')) {
+      view.classList.toggle('is-lyric-transparent', on);
+    }
+    return on;
+  };
 
   const measureCtx = document.createElement('canvas').getContext('2d');
   const measure = (text: string, sizePx: number): number => {
@@ -534,20 +555,21 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
   let energyNow = 0;
   let emptyTimer: number | null = null;
   let emptyShown = false;
+  let closingAt = Infinity;
   let introTitleShown = false;
   let titleSizeCached = -1;
 
-  /** 前奏歌名卡显隐（只在状态变化时改 class，避免每帧写样式）。 */
+  /** 前奏和尾奏歌名卡显隐（只在状态变化时改 class，避免每帧写样式）。 */
   const setIntroTitleShown = (next: boolean): void => {
     if (next === introTitleShown) return;
     introTitleShown = next;
+    wordsLayer.style.opacity = next ? '0' : '';
     titleCardEl.classList.toggle('is-on', next);
     titleCardEl.setAttribute('aria-hidden', next ? 'false' : 'true');
   };
 
   const syncTitleCard = (): void => {
-    const name = song?.title?.trim() ?? '';
-    const artist = song?.artist?.trim() ?? '';
+    const { title: name, byline: artist } = song ? songCredit(song) : { title: '', byline: '' };
     if (titleNameEl.textContent !== name) titleNameEl.textContent = name;
     if (titleArtistEl.textContent !== artist) titleArtistEl.textContent = artist;
     titleCardEl.classList.toggle('is-empty', name.length === 0);
@@ -790,6 +812,7 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
       inCreditBlock = false;
       return true;
     });
+    closingAt = closingStart(lyricLines, (input.durationMs || Infinity) + (input.lyricOffsetMs || 0));
     songKey = `${input.trackKey ?? ''}|${input.title}|${input.artist}|${lyricLines.length}`;
     // 镜头轨迹：默认往前推进一句，有 PULL_CHANCE 的概率改成往后拉 —— 这时新句的平面会先落在
     // 镜头身后（相对新相机 depth = FOCUS_DEPTH - PULL_DISTANCE < 0），相机退回来才把它拉进画面。
@@ -1389,6 +1412,7 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
   /* ── 对外接口 ─────────────────────────────────────────────── */
 
   const render = (positionMs: number, playing: boolean, energy: number): void => {
+    const transparent = syncTransparency();
     const now = performance.now();
     const dt = lastNow > 0 ? clamp((now - lastNow) / 1000, 0.001, 0.08) : 0.016;
     lastNow = now;
@@ -1452,14 +1476,23 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
     camCosPitch = Math.cos(shakePitch);
     camSinPitch = Math.sin(shakePitch);
 
-    drawBackground(clockNow);
+    if (transparent) {
+      // 透明背景：只清空上一帧画布（清零整幅像素），跳过房间的天空、流星、光晕、地毯、粒子与暗角。
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    } else {
+      drawBackground(clockNow);
+    }
     renderWords(timeMs, dt, playing);
 
-    // 前奏歌名卡：歌词尚未开口（第一句歌词第一个词之前）时显示，开口立刻淡出；
-    // 拖动进度条回到前奏也会重新出现。
-    if (cfg.introTitle && lines.length > 0) {
+    if (cfg.introTitle && lines.length > 0 && titleNameEl.textContent) {
       const firstStart = lines[0]!.words[0]?.startMs ?? lines[0]!.timeMs;
-      const showTitle = timeMs < firstStart - 200;
+      const closing = timeMs >= closingAt;
+      const showTitle = closing || (firstStart - safeOffset >= 1150 && timeMs < firstStart - 520);
+      const kicker = closing ? 'END CREDITS' : 'NOW PLAYING';
+      if (titleKickerEl.textContent !== kicker) titleKickerEl.textContent = kicker;
       setIntroTitleShown(showTitle);
       if (showTitle) {
         const scale = clamp(cfg.introTitleScale, 0.5, 2.2);
@@ -1527,7 +1560,7 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
       if (disposed) return;
       // 同一首歌被反复 setSong 时不要重排布局（逐词 measureText 很贵），只换数据引用。
       const nextKey = input
-        ? `${input.trackKey}|${input.title}|${input.artist}|${input.lines.length}|${input.lines[0]?.timeMs ?? 0}|${input.lines[input.lines.length - 1]?.timeMs ?? 0}|${input.lyricOffsetMs ?? 0}`
+        ? `${input.trackKey}|${input.title}|${input.artist}|${input.durationMs}|${input.lines.length}|${input.lines[0]?.timeMs ?? 0}|${input.lines[input.lines.length - 1]?.timeMs ?? 0}|${input.lyricOffsetMs ?? 0}`
         : '';
       if (nextKey === lastSongKey && input) {
         song = input;
@@ -1595,6 +1628,8 @@ export function createRoomScene(options: RoomSceneOptions = {}): RoomScene {
       lineAlpha.clear();
       lines = [];
       song = null;
+      const host = root.closest<HTMLElement>('.ts-preview-stage');
+      if (host) host.classList.remove('is-lyric-transparent');
       root.remove();
     },
   };

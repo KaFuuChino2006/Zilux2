@@ -97,6 +97,8 @@ public sealed partial class DesktopBackgroundWindow : Window
     /// <summary>背景页要主窗口做事（目前是打开快捷设置）。</summary>
     internal event Action<string>? UiCommandRequested;
 
+    internal event Action? LyricEffectsRequested;
+
     internal DesktopBackgroundWindow(
         CoreWebView2Environment environment,
         SettingsService settings,
@@ -522,6 +524,13 @@ public sealed partial class DesktopBackgroundWindow : Window
                     PostJson(_mediaJson);
                 }
 
+                return;
+            }
+
+            if (type == "pluginRuntime" && root.TryGetProperty("action", out var pluginAction)
+                && pluginAction.ValueKind == JsonValueKind.String && pluginAction.GetString() == "list")
+            {
+                LyricEffectsRequested?.Invoke();
                 return;
             }
 

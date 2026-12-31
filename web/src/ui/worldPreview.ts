@@ -1,5 +1,6 @@
 import { playbackPulse } from '../core/audioTap';
 import { h, fmtTime } from './dom';
+import { songWithCredits } from './songCredits';
 import { lyricPreviewSong } from './lyricStage';
 import { onPlayer, playerState } from './player';
 import { onLyricFont } from './lyricFont';
@@ -12,10 +13,18 @@ import type { SignalOptions } from './signalSettings';
 import type { GalaxySettings } from './zhaixingSettings';
 import type { Settings as SandglintSettings } from './sandglint/settings';
 import type { MoonfallSettings } from './moonfallSettings';
+import type { TossSettings } from './tossSettings';
+import type { KineticSettings } from './kineticSettings';
+import type { InkflightSettings } from './inkflight/settings';
+import { kineticClock } from './kineticFocus';
 
 type Effect =
+  | { id: 'classroom'; sample: LumiereSongInput; create: (canvas: HTMLCanvasElement) => Preview }
+  | { id: 'inkflight'; draft: InkflightSettings; sample: LumiereSongInput }
+  | { id: 'kinetic'; draft: KineticSettings; sample: LumiereSongInput }
   | { id: 'sandglint'; draft: SandglintSettings; sample: LumiereSongInput; cameraChanged: () => void }
   | { id: 'moonfall'; draft: MoonfallSettings; sample: LumiereSongInput }
+  | { id: 'toss'; draft: TossSettings; sample: LumiereSongInput }
   | { id: 'zhaixing'; draft: GalaxySettings; sample: LumiereSongInput }
   | { id: 'pixel'; draft: PixelOptions }
   | { id: 'signal'; draft: SignalOptions }
@@ -39,6 +48,25 @@ interface Preview {
 async function loadScene(
   effect: Effect, stage: HTMLDivElement, signal: AbortSignal,
 ): Promise<(canvas: HTMLCanvasElement) => Preview | Promise<Preview>> {
+  if (effect.id === 'classroom') return effect.create;
+  if (effect.id === 'inkflight') {
+    const { inkflightScene } = await import('./inkflight/scene');
+    return (canvas) => {
+      const scene = inkflightScene(canvas);
+      return { ...scene, draw(song, ms, _dt, _cover, quiet) {
+        scene.draw(song, ms, effect.draft, quiet);
+      }};
+    };
+  }
+  if (effect.id === 'kinetic') {
+    const { kineticScene } = await import('./kineticScene');
+    return (canvas) => {
+      const scene = kineticScene(canvas);
+      return { ...scene, draw(song, ms, _dt, cover, quiet) {
+        scene.draw(song, ms, effect.draft, quiet, cover);
+      }};
+    };
+  }
   if (effect.id === 'signal') {
     const [{ createSignalWorld }, { signalScore }] = await Promise.all([
       import('./signalWorld.js'), import('./signalScore'),
@@ -125,6 +153,26 @@ async function loadScene(
       };
     };
   }
+  if (effect.id === 'toss') {
+    const { TossStage } = await import('./tossStage');
+    return (canvas) => {
+      const toss = new TossStage(effect.draft);
+      canvas.replaceWith(toss.root);
+      toss.activate();
+      return {
+        needsFrame: () => true,
+        draw(song, ms, _dt, colors, _quiet, _pulse, freeze) {
+          let index = -1;
+          for (let i = 0; i < song.lines.length; i++) {
+            if (song.lines[i].timeMs <= ms) index = i;
+            else break;
+          }
+          toss.update(ms, !freeze, song.lines, index, 0, 0, colors?.dominant ?? '', song.coverUrl ?? '');
+        },
+        dispose: () => toss.dispose(),
+      };
+    };
+  }
   if (effect.id === 'pixel') {
     const { pixelWorld } = await import('./pixelWorld');
     return (canvas) => {
@@ -203,7 +251,7 @@ export function worldPreview(effect: Effect) {
   const sameTrack = () => live.track?.id === state.track?.id && live.track?.source === state.track?.source;
   const demo =
     'sample' in effect
-      ? { ...effect.sample, coverUrl: state.track?.cover || current?.coverUrl }
+      ? { ...effect.sample, coverUrl: state.track?.cover || current?.coverUrl || effect.sample.coverUrl }
       : sample(effect.id);
   let song = current ?? demo;
   const canvas = h('canvas', { 'aria-label': '歌词预览' });
@@ -232,7 +280,15 @@ export function worldPreview(effect: Effect) {
     effect.id === 'sandglint' ? cameraHint : h('div', {
       class: 'ts-preview-hint',
       text:
-        'sample' in effect
+        effect.id === 'classroom'
+          ? '在教室里拖动切换视角，滚轮推拉镜头，双击复位。拖动进度条不会改变歌曲进度。'
+          : effect.id === 'inkflight'
+          ? '拖动进度条预览运镜和文字落点，不会改变歌曲进度；运镜路线选「线条引导」可看镜头顺着红线跟拍。'
+          : effect.id === 'kinetic'
+          ? '拖动进度条检查文字落点和图形衔接，预览不会改变歌曲进度。'
+          : effect.id === 'toss'
+          ? '播放时按住任意一个字甩出去，会带着速度飞走并撞开旁边的字。拖动预览不会改变歌曲进度。'
+          : 'sample' in effect
           ? '左键环视，中键或右键平移，滚轮缩放，双击复位。'
           : effect.id === 'signal'
             ? '拖动画面环视：左键旋转，中键或右键平移，滚轮缩放，双击复位。拖动预览不会改变歌曲进度。'
@@ -264,11 +320,13 @@ export function worldPreview(effect: Effect) {
       if (cameraHint.textContent !== hint) cameraHint.textContent = hint;
     }
     const needsCover = (effect.id === 'candy' && usesCover(effect.draft)) ||
-      ((effect.id === 'signal' || effect.id === 'moonfall' || effect.id === 'sandglint') && effect.draft.followCover);
+      (effect.id === 'kinetic' && effect.draft.palette === 9) ||
+      ((effect.id === 'signal' || effect.id === 'moonfall' || effect.id === 'sandglint' || effect.id === 'toss') && effect.draft.followCover);
     if (!requested && needsCover) {
       requested = true;
-      const load = state.track?.cover || ((effect.id === 'moonfall' || effect.id === 'sandglint') && state.track)
-        ? coverColorsOf(state.track) : coverColorsOfUrl(current?.coverUrl);
+      const load = state.track?.cover || ((effect.id === 'moonfall' || effect.id === 'sandglint' || effect.id === 'toss') && state.track)
+        ? coverColorsOf(state.track)
+        : coverColorsOfUrl(current?.coverUrl || (effect.id === 'kinetic' ? song.coverUrl : undefined));
       void load
         .then((colors) => {
           if (!closed) {
@@ -280,9 +338,9 @@ export function worldPreview(effect: Effect) {
     }
   }
   function select(next: LumiereSongInput) {
-    song = next;
+    song = songWithCredits(next, effect.id);
     title.textContent = next === current ? next.title : '示例歌词';
-    const first = next.lines.find((line) => line.text.trim());
+    const first = song.lines.find((line) => line.text.trim());
     const final = next.lines.at(-1);
     // The original galaxy stage subtracts lyricOffsetMs itself. Leave
     // room for stars to travel toward the first cue on restart.
@@ -357,12 +415,16 @@ export function worldPreview(effect: Effect) {
       return;
     }
     const elapsed = last ? now - last : 0;
-    const minInterval = quiet.matches ? 40 : effect.id === 'moonfall' ? 0 : 15;
+    const continuous = effect.id === 'kinetic' || effect.id === 'inkflight';
+    const minInterval = quiet.matches ? 40 : effect.id === 'moonfall' || continuous ? 0 : 15;
     if (!dirty && !world.needsFrame?.() && ((!playing && now > settleUntil) || (last && elapsed < minInterval))) return;
     last = now;
     if (linked && (!live.playing || !sameTrack())) linked = false;
-    if (linked) position = live.positionMs + (live.loading ? 0 : live.rate * Math.max(0, Math.min(260, now - anchor)));
-    else if (playing) position += Math.min(100, elapsed);
+    if (linked) {
+      const rate = live.loading ? 0 : live.rate;
+      const measured = live.positionMs + rate * Math.max(0, Math.min(260, now - anchor));
+      position = continuous ? kineticClock(position, measured, elapsed, rate) : measured;
+    } else if (playing) position += Math.min(100, elapsed);
     if (position >= end && playing) position = start + ((position - end) % (end - start));
     dirty = false;
     const elapsedText = fmtTime(position) + ' / ' + fmtTime(end);
@@ -372,7 +434,7 @@ export function worldPreview(effect: Effect) {
       // Galaxy and Signal each apply their own lyric offset.
       const ms = effect.id === 'zhaixing' || effect.id === 'signal' ? position : position + song.lyricOffsetMs;
       // A repeatable beat lets the user compare settings even with audio paused.
-      const pulse =
+      const pulse = effect.id === 'kinetic' ? 0 :
         (linked && effect.id !== 'zhaixing' ? playbackPulse()?.level : undefined) ??
         0.12 + 0.73 * Math.exp(-((position % 480) / 95));
       world.draw(song, ms, Math.min(0.08, elapsed * 0.001), cover, quiet.matches, pulse, !playing);

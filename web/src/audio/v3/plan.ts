@@ -30,6 +30,7 @@ import {
   type V3Synth,
 } from './types';
 import type { AdaptiveParams } from './adaptive';
+import { applyDailyExchange, useDailyExchange } from './dailyExchange';
 
 export type V3Curve = 'linear' | 'exp' | 'hold';
 
@@ -106,6 +107,8 @@ export interface CompiledPlan {
   bVocalStartSec?: number;
   /** 日常过渡的音色归位时间，之后留给混响尾音自然衰减。 */
   dryAtSec?: number;
+  /** 分层调度的可读决策记录，仅供诊断与验收。 */
+  layerTrace?: V3RecipePlan['layerTrace'];
 }
 
 /** 计划时间 → AudioContext 时间。负值按 0 处理。 */
@@ -911,32 +914,8 @@ function writeVocalCurve(
   target.points = [...merged.values()].sort((x, y) => x.t - y.t);
 }
 
-// 在首选拍点附近找一次交接，避免随每一下鼓点来回抽动。左侧漏掉 B 独奏、
-// 右侧丢掉 A 独奏都计入代价；两侧都有声（或同时休止）时保留原手法。
-function audibleCenter(levels: {a: number[]; b: number[]}, target: number, width: number, duration: number): number {
-  const { a, b } = levels;
-  const n = a.length;
-  if (!n || n !== b.length) return target;
-  const step = duration / n;
-  const half = Math.round(width / (2 * step));
-  let loss = 0, best = Infinity, center = target;
-  for (let i = 0; i <= n; i++) {
-    const t = i * step;
-    const score = loss + 0.15 * Math.abs(t - target);
-    if (score < best) {
-      best = score;
-      center = t;
-    }
-    // 交换窗口应尽量完全覆盖在共同有声区，允许零星的分离噪声。
-    const left = i - half, right = i + half;
-    if (left >= 0 && left < n) loss -= step * a[left]! * (1 - b[left]!);
-    if (right < n) loss += step * b[right]! * (1 - a[right]!);
-  }
-  return Math.abs(center - target) < step ? target : center;
-}
-
-// 日常自动混音：保留手法选定的交接位置，成对处理增益，避免 A 已退净而 B 还在铺底。
-function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], duration: number): void {
+// 歌词锁定与呼吸空隙只管理人声，不移动器乐拍点。
+function balanceVocals(plan: V3RecipePlan, lanes: CompiledAutomation[], duration: number): void {
   const mix = plan.exchange;
   if (!mix || duration < 0.6 || plan.tailHandoffStartSec !== undefined) return;
   const { lab } = plan;
@@ -952,6 +931,16 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
   }
   const custom = lab && [lab.aHoldPct, lab.aGonePct, lab.bEntryLevel, lab.bFullPct, lab.curve].some(v => v !== undefined);
   const beat = clamp(mix.beatSec, 0.25, 1.5);
+  if (!custom && !plan.handoff && voices?.b.length && end !== undefined && end > 0 &&
+      !voices.b.some(v => v >= 0.5) && !vocalHandoffExempt(plan)) {
+    // B 没有唱句可接时，A 不必按固定比例提前一秒收麦。
+    const last = Math.min(end, duration - 0.08);
+    writeVocalCurve(lanes, 'a', [
+      { t: 0, v: 1, curve: 'linear' }, { t: last, v: 1, curve: 'linear' },
+      { t: Math.min(duration, last + 0.12), v: 0, curve: 'linear' },
+    ]);
+    return;
+  }
   // 保住末字，给首字辅音留出提前量。两句紧挨时把开关麦的时间压进最后一小段。
   if (plan.handoff && !custom && start !== undefined && Number.isFinite(start)) {
     const first = clamp(start, 0, duration);
@@ -962,13 +951,44 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
     const close = Math.min(open, last + release);
     const releaseFrom = Math.max(0, Math.min(last, close - 0.045));
     const level = last > 0 ? 1 : 0;
+    // 下一首先在旧歌的换气处完整唱一句，再把话筒交还 A 收尾。两侧开关错开 20ms。
+    const aPasses: CompiledPoint[] = [], bPasses: CompiledPoint[] = [];
+    const auditedPasses = plan.vocalThread?.passes;
+    if (auditedPasses?.length) {
+      // 多句规划器已用实际人声帧给出每个完整句及前后保护边缘，直接按验证过的时间开关麦。
+      for (const pass of auditedPasses) {
+        const lead = Math.max(0, pass.start - pass.protectStart);
+        const tail = Math.max(0, pass.protectEnd - pass.end);
+        const aMute = pass.start - Math.min(0.04, lead * 0.3);
+        const bMute = pass.end + Math.min(0.04, tail * 0.3);
+        aPasses.push(
+          { t: pass.protectStart, v: 1, curve: 'linear' }, { t: aMute, v: 0, curve: 'linear' },
+          { t: bMute, v: 0, curve: 'linear' }, { t: pass.protectEnd, v: 1, curve: 'linear' },
+        );
+        bPasses.push(
+          { t: pass.protectStart, v: 0, curve: 'linear' }, { t: aMute, v: 0, curve: 'linear' },
+          { t: pass.start, v: 1, curve: 'linear' }, { t: pass.end, v: 1, curve: 'linear' },
+          { t: bMute, v: 0, curve: 'linear' }, { t: pass.protectEnd, v: 0, curve: 'linear' },
+        );
+      }
+    } else for (const pass of plan.vocalMatch?.passes ?? []) {
+      const { start, end } = pass;
+      aPasses.push(
+        { t: start - 0.115, v: 1, curve: 'linear' }, { t: start - 0.07, v: 0, curve: 'linear' },
+        { t: end + 0.07, v: 0, curve: 'linear' }, { t: end + 0.115, v: 1, curve: 'linear' },
+      );
+      bPasses.push(
+        { t: start - 0.05, v: 0, curve: 'linear' }, { t: start, v: 1, curve: 'linear' },
+        { t: end, v: 1, curve: 'linear' }, { t: end + 0.05, v: 0, curve: 'linear' },
+      );
+    }
     writeVocalCurve(lanes, 'a', [
-      { t: 0, v: level, curve: 'linear' },
+      { t: 0, v: level, curve: 'linear' }, ...aPasses,
       { t: releaseFrom, v: level, curve: 'linear' },
       { t: close, v: 0, curve: 'linear' },
     ]);
     writeVocalCurve(lanes, 'b', [
-      { t: 0, v: 0, curve: 'linear' },
+      { t: 0, v: 0, curve: 'linear' }, ...bPasses,
       { t: open, v: 0, curve: 'linear' },
       { t: first - attack * 0.2, v: 1, curve: 'linear' },
     ]);
@@ -1010,72 +1030,6 @@ function balanceExchange(plan: V3RecipePlan, lanes: CompiledAutomation[], durati
       writeVocalCurve(lanes, deck, Array.from({length: 9}, (_, i) => ({
         t: from + width * i / 8, v: roundGain(Math.sin((deck === 'a' ? 8 - i : i) * Math.PI / 16)), curve: 'linear',
       })));
-    }
-  }
-  for (const stem of LONG_EXCHANGE_STEMS) {
-    const a = lanes.find(l => l.key === 'a:' + stem + ':gain');
-    const b = lanes.find(l => l.key === 'b:' + stem + ':gain');
-    if (!a || !b) continue;
-    const bass = stem === 'bass';
-    const drums = stem === 'drums';
-    const compact = bass || (drums ? mix.looseBeat : mix.clash);
-    const levels = plan.stemActivity?.[stem];
-    if (!compact && !levels) {
-      // 保留节拍、和声相容时原本的渐入比例和手法差异。补足中段的功率空洞。
-      const times = new Set([...a.points, ...b.points].map(p => p.t));
-      for (let i = 0; i <= 64; i++) times.add(roundTime(duration * i / 64));
-      const left: CompiledPoint[] = [], right: CompiledPoint[] = [];
-      for (const t of [...times].sort((x, y) => x - y)) {
-        const av = interpolatePoints(a.points, t), bv = interpolatePoints(b.points, t);
-        const angle = av + bv > 0 ? Math.atan2(bv, av) : Math.PI * t / (2 * duration);
-        left.push({ t, v: roundGain(Math.cos(angle)), curve: 'linear' });
-        right.push({ t, v: roundGain(Math.sin(angle)), curve: 'linear' });
-      }
-      a.points = left;
-      b.points = right;
-      continue;
-    }
-    let lo = 0, hi = duration;
-    for (let i = 0; i < 16; i++) {
-      const t = (lo + hi) / 2;
-      if (interpolatePoints(a.points, t) > interpolatePoints(b.points, t)) lo = t;
-      else hi = t;
-    }
-    // 错拍鼓在下一首鼓点前完成短换。低音收窄重叠，同时保持等功率。
-    let center = (lo + hi) / 2;
-    let width = Math.min(duration * 0.65, !compact ? clamp(beat * (drums ? 2 : 4), 0.65, 3)
-      : drums ? clamp(beat * 0.4, 0.12, 0.26)
-      : bass ? clamp(beat, 0.28, 0.65) : clamp(beat * 1.5, 0.4, 1.1));
-    if (compact && drums && mix.bBeatSec && mix.bOriginSec !== undefined) {
-      const step = mix.bBeatSec;
-      const origin = mix.bOriginSec - width / 2;
-      const snapped = origin + Math.round((center - origin) / step) * step;
-      if (snapped >= width / 2 && snapped <= duration - width / 2) center = snapped;
-    } else if (compact && !bass && !drums) {
-      center += (stem === 'guitar' ? -1 : stem === 'piano' ? 1 : 0) * Math.min(beat * 0.5, duration * 0.12);
-    }
-    if (levels) {
-      // 优先保证有声，不能让吸拍把交接点挪回休止段。只有一侧有此乐器时自然淡入或淡出。
-      const first = levels.b.findIndex(v => v > 0.25);
-      let last = levels.a.length - 1;
-      while (last >= 0 && levels.a[last]! <= 0.25) last--;
-      if (first >= 0 && last >= 0) {
-        const overlap = (last + 1 - first) * duration / levels.a.length;
-        width = Math.min(width, Math.max(0.12, overlap));
-        center = audibleCenter(levels, center, width, duration);
-      } else {
-        width = duration;
-        center = duration / 2;
-      }
-    }
-    const from = clamp(center - width / 2, 0, duration - width);
-    a.points = [];
-    b.points = [];
-    for (let i = 0; i <= 16; i++) {
-      const t = roundTime(from + width * i / 16);
-      const angle = Math.PI * i / 32;
-      a.points.push({ t, v: roundGain(Math.cos(angle)), curve: 'linear' });
-      b.points.push({ t, v: roundGain(Math.sin(angle)), curve: 'linear' });
     }
   }
 }
@@ -1685,21 +1639,24 @@ export function compilePlan(plan: V3RecipePlan): CompiledPlan {
   // 2026-12-11：逐轨错峰不能再被「是否长交换」的四小节门槛挡掉。
   // 7.5s 的四小节过渡同样要按每根轨自己的 aExit→aGone→bFull 串行接力；
   // 否则 recipe 的等功率曲线会让六轨一起抬头，B 在 A 退净前就混进来。
+  const daily = useDailyExchange(normalized);
   const serialExchange = longExchange || (durationSec >= 6 && Boolean(normalized.stemTiming));
-  if (serialExchange) applyLongExchangeBaseline(automations, durationSec, normalized.bars, normalized.lab, normalized.tailHandoffStartSec, normalized.stemFit, normalized.stemTiming, normalized.adaptive, normalized.id);
+  if (serialExchange && !daily) applyLongExchangeBaseline(automations, durationSec, normalized.bars, normalized.lab, normalized.tailHandoffStartSec, normalized.stemFit, normalized.stemTiming, normalized.adaptive, normalized.id);
   if (normalized.stemFit) applyStemFitGains(automations, normalized.stemFit, durationSec);
   // 歌词衔接的 7.5s 短过渡也走串行接力，A 的滤波保护必须同样生效：
   // 否则 recipe 的 A lp/hp 会在前段把正在播放的歌削薄，听感像整段低频被压平。
-  if (serialExchange) protectCurrentSongSpectral(automations, durationSec, normalized.stemTiming);
+  if (serialExchange && !daily) protectCurrentSongSpectral(automations, durationSec, normalized.stemTiming);
   applyHighFrequencyLift(automations, durationSec, normalized.lab?.highLiftStartPct);
-  applyTimbreCross(automations, durationSec, normalized.stemTiming, longExchange);
-  if (normalized.stemTiming) {
+  // 日常手法按实际可用的换手窗口同步 EQ 和混响，跳过固定时间的批量覆盖。
+  if (daily) applyDailyExchange(normalized, automations);
+  else applyTimbreCross(automations, durationSec, normalized.stemTiming, longExchange);
+  if (!daily && normalized.stemTiming) {
     applyExchangeReverb(automations, durationSec, normalized.stemTiming, normalized.stemFit);
   }
   applyAdaptiveWet(
     automations,
     durationSec,
-    normalized.adaptive?.wetAdd ?? 0,
+    daily ? 0 : normalized.adaptive?.wetAdd ?? 0,
     normalized.adaptive?.widthAdd ?? 0,
   );
   applyAdaptiveAir(automations, durationSec, normalized.adaptive?.airDb ?? 0);
@@ -1732,7 +1689,7 @@ export function compilePlan(plan: V3RecipePlan): CompiledPlan {
   // 人声串行只接管带逐轨 timing 的计划；没有 timing 的长计划保留原来的
   // A 唱满、B 首句接近的边界逻辑，避免为了等 A 把人声拖到整段末尾。
   protectCurrentVocal(normalized, automations, events, durationSec, serialExchange && Boolean(normalized.stemTiming));
-  balanceExchange(normalized, automations, durationSec);
+  balanceVocals(normalized, automations, durationSec);
   applyTailUnfade(automations, normalized.aUnfade, durationSec);
   applyLabLanes(automations, normalized.lab, durationSec, Boolean(normalized.vocalHandoffLocked));
   const dryAtSec = (normalized.exchange || normalized.id.startsWith('blend-')) && durationSec >= 0.6
@@ -1742,6 +1699,7 @@ export function compilePlan(plan: V3RecipePlan): CompiledPlan {
   return {
     id: normalized.id,
     ...(dryAtSec !== undefined ? { dryAtSec } : {}),
+    ...(normalized.layerTrace !== undefined ? { layerTrace: normalized.layerTrace } : {}),
     family: normalized.family,
     bars: normalized.bars,
     durationSec,

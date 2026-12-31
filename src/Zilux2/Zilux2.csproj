@@ -80,6 +80,8 @@
   <PropertyGroup>
     <!-- Repo-relative frontend output. tools\build.ps1 -WebDir can override it after the build. -->
     <ZiluxWebDistDir>$(MSBuildThisFileDirectory)..\..\web\dist</ZiluxWebDistDir>
+    <!-- 官方内置插件包（平台登录/API、首页磁贴内容、桌面胶囊等）的打包输出目录。 -->
+    <ZiluxPluginsDistDir>$(MSBuildThisFileDirectory)..\..\dist\plugins</ZiluxPluginsDistDir>
   </PropertyGroup>
 
   <!-- Keep a plain `dotnet build` producing a runnable exe when the frontend has been built.
@@ -120,6 +122,27 @@
       <_ZiluxLyricAlignPublish Include="$(MSBuildThisFileDirectory)Lyrics\Assets\lyric-align\**\*" />
     </ItemGroup>
     <Copy SourceFiles="@(_ZiluxLyricAlignPublish)" DestinationFiles="@(_ZiluxLyricAlignPublish->'$(PublishDir)lyric-align\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" Condition="'@(_ZiluxLyricAlignPublish)' != ''" />
+  </Target>
+
+  <!-- 官方内置 .zplug 随构建/发布输出到 exe 旁的 plugins\，宿主启动时 BundledPlugins 会把尚未安装的包装进用户插件目录。 -->
+  <!-- 官方插件全量重打后，先清掉输出目录里旧版本的官方包（只清官方预留命名空间 zilux2.*，含已并入 zilux2.wallpaper 的旧 zilux2.wallpaper.desktop 包，
+       第三方插件包不动），避免 1.0.0 的旧契约包和 1.1.0 一起被 BundledPlugins 安装。 -->
+  <Target Name="CopyBundledPluginsIntoOutput" AfterTargets="Build" Condition="Exists('$(ZiluxPluginsDistDir)')">
+    <ItemGroup>
+      <_ZiluxBundledPlugin Include="$(ZiluxPluginsDistDir)\*.zplug" />
+      <_ZiluxStaleBundledOutput Include="$(OutDir)plugins\zilux2.*.zplug" />
+    </ItemGroup>
+    <Delete Files="@(_ZiluxStaleBundledOutput)" />
+    <Copy SourceFiles="@(_ZiluxBundledPlugin)" DestinationFolder="$(OutDir)plugins" SkipUnchangedFiles="true" Condition="'@(_ZiluxBundledPlugin)' != ''" />
+  </Target>
+
+  <Target Name="CopyBundledPluginsIntoPublish" AfterTargets="Publish" Condition="Exists('$(ZiluxPluginsDistDir)')">
+    <ItemGroup>
+      <_ZiluxBundledPublish Include="$(ZiluxPluginsDistDir)\*.zplug" />
+      <_ZiluxStaleBundledPublish Include="$(PublishDir)plugins\zilux2.*.zplug" />
+    </ItemGroup>
+    <Delete Files="@(_ZiluxStaleBundledPublish)" />
+    <Copy SourceFiles="@(_ZiluxBundledPublish)" DestinationFolder="$(PublishDir)plugins" SkipUnchangedFiles="true" Condition="'@(_ZiluxBundledPublish)' != ''" />
   </Target>
 
 </Project>

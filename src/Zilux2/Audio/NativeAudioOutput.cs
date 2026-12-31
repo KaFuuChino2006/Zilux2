@@ -21,6 +21,32 @@ internal sealed class NativeAudioOutput : IDisposable
     /// <summary>渲染线程异常退出 / 设备失效时触发（任意线程）。页面据此自动降级回系统输出。</summary>
     public event Action<string>? Faulted;
 
+    /// <summary>已收到但还没真正出声的缓冲延迟（毫秒）。页面把这段时间从歌词/展示时钟里扣掉。</summary>
+    public double BufferedMilliseconds
+    {
+        get
+        {
+            LocalMonitorRenderer? renderer;
+            lock (_sync) renderer = _renderer;
+            return renderer?.BufferedMilliseconds ?? 0;
+        }
+    }
+
+    /// <summary>跳转 / 切歌 / 恢复播放时丢弃尚未播出的旧 PCM，输出从新位置重新预充。</summary>
+    public void Flush()
+    {
+        LocalMonitorRenderer? renderer;
+        lock (_sync) renderer = _renderer;
+        try
+        {
+            renderer?.FlushPlayout();
+        }
+        catch (Exception)
+        {
+            /* 缓冲状态复位失败不影响后续推送 */
+        }
+    }
+
     public bool IsRunning
     {
         get

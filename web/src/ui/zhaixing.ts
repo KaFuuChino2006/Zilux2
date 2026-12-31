@@ -4,6 +4,8 @@ import { stellarCues } from './zhaixingTiming';
 import { coverColorsOf, coverColorsOfUrl, type CoverColors } from './coverColors';
 import { onLyricFont, lyricFontStack } from './lyricFont';
 import { readGalaxySettings, settingsEvent, type GalaxySettings } from './zhaixingSettings';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyD.css';
 
 import type { createGalaxy } from './zhaixingGalaxy';
 
@@ -24,6 +26,26 @@ export function createZhaixingStage(preview?: Preview): LumiereStage {
   let song: LumiereSongInput | null = null;
   let scene: ReturnType<typeof createGalaxy> | null = null;
   let backdrop: HTMLCanvasElement | null = null;
+
+  // 透明背景模式：根节点 / 预览宿主 / 歌词视图上的状态类，供 WebGL 清屏与 CSS 背景规则共同使用。
+  function syncTransparency() {
+    const on = isLyricEffectTransparent('zhaixing');
+    if (root.classList.contains('is-lyric-transparent') !== on) root.classList.toggle('is-lyric-transparent', on);
+    const host = root.parentElement;
+    if (host?.classList.contains('ts-preview-stage') && host.classList.contains('is-lyric-transparent') !== on)
+      host.classList.toggle('is-lyric-transparent', on);
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view?.classList.contains('is-zhaixing')) {
+      const lit = on && root.classList.contains('is-on');
+      if (view.classList.contains('is-lyric-transparent') !== lit) view.classList.toggle('is-lyric-transparent', lit);
+    }
+  }
+  syncTransparency();
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'zhaixing' || !active || disposed) return;
+    syncTransparency();
+    invalidate();
+  });
 
   let active = false,
     disposed = false;
@@ -149,7 +171,7 @@ export function createZhaixingStage(preview?: Preview): LumiereStage {
       try {
         const { createGalaxy } = await import('./zhaixingGalaxy');
         if (!active || id !== generation) return;
-        if (canvas.getContext('webgl2', { alpha: false, depth: true })) {
+        if (canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, depth: true })) {
           scene = createGalaxy(canvas, !!preview);
         }
       } catch (err) {
@@ -181,6 +203,8 @@ export function createZhaixingStage(preview?: Preview): LumiereStage {
     unsubscribe();
     observer.disconnect();
     root.classList.remove('is-on');
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view?.classList.contains('is-zhaixing')) view.classList.remove('is-lyric-transparent');
     release = window.setTimeout(clear, 720);
   }
   return {
@@ -209,6 +233,7 @@ export function createZhaixingStage(preview?: Preview): LumiereStage {
         });
       }
       root.classList.add('is-on');
+      syncTransparency();
       observer.observe(root);
       void mount(++generation);
     },
@@ -218,6 +243,11 @@ export function createZhaixingStage(preview?: Preview): LumiereStage {
       deactivate();
       clearTimeout(release);
       clear();
+      offTransparency();
+      const host = root.parentElement;
+      if (host?.classList.contains('ts-preview-stage')) host.classList.remove('is-lyric-transparent');
+      const view = root.closest<HTMLElement>('.lyrics-view');
+      if (view?.classList.contains('is-zhaixing')) view.classList.remove('is-lyric-transparent');
       offFont();
       window.removeEventListener(settingsEvent, update);
       document.fonts.removeEventListener('loadingdone', invalidate);

@@ -16,7 +16,8 @@ import {effectPreview} from './effectPreview';
 import { h, icon, toast } from './dom';
 import { installSettingsSections } from './settingsSections';
 import { createLumiereStage, type LumiereStage } from './lumiere';
-import { LUMIERE_MODES, type LumiereSongInput } from './lyricStage';
+import { type LumiereSongInput } from './lyricStage';
+import { availableLumiereModes } from './lyricEffectRegistry';
 import { lyricFontFamily, modeFontFamily, setLyricFontFamily, setModeFontFamily } from './lyricFont';
 
 const TEXT_SECTIONS = [
@@ -360,7 +361,7 @@ export function openTextSettingsSheet(scope = 'default'): void {
     const buttons = h('div', { class: 'ts-seg' });
     const options: Array<{ id: string; label: string }> = [
       { id: 'default', label: '默认' },
-      ...LUMIERE_MODES
+      ...availableLumiereModes()
         .filter(mode => mode.id !== 'off' && mode.id !== 'text')
         .map(mode => ({ id: mode.id as string, label: mode.label })),
     ];

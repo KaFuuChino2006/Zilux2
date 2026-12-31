@@ -121,6 +121,18 @@ const clearSettle = (el: Element): void => {
 /** 每个元素身上只允许有一条「我们发的」动画，重复调用先撤旧的。 */
 const running = new WeakMap<Element, Animation>();
 
+/**
+ * 被 cancel（包括正常收尾时替调用方 cancel、或被下一段动画打断）会让 finished reject；
+ * 没人等它，吞掉避免 unhandledrejection 噪音。
+ */
+const ignoreFinished = (animation: Animation | null | undefined): void => {
+  try {
+    animation?.finished?.catch?.(() => {});
+  } catch {
+    /* 兼容桩/旧内核 */
+  }
+};
+
 const cancelOne = (el: Element): void => {
   const current = running.get(el);
   if (!current) return;
@@ -168,6 +180,7 @@ export function enter(el: Element, options: MotionOptions = {}): Promise<void> {
     easing: ease,
     fill: 'both',
   });
+  ignoreFinished(animation);
   running.set(el, animation);
   return new Promise((resolve) => {
     animation.addEventListener('finish', () => {
@@ -202,6 +215,7 @@ export function leave(el: Element, options: MotionOptions = {}): Promise<void> {
     easing: ease,
     fill: 'both',
   });
+  ignoreFinished(animation);
   running.set(el, animation);
   return new Promise((resolve) => {
     animation.addEventListener('finish', () => {
@@ -250,6 +264,7 @@ export function play(el: Element, frames: Keyframe[], options: MotionOptions = {
       resolve();
       return;
     }
+    ignoreFinished(animation);
     running.set(el, animation);
     const done = (): void => {
       if (running.get(el) === animation) running.delete(el);

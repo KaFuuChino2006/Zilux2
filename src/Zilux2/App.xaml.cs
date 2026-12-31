@@ -38,6 +38,9 @@ public partial class App : Application
     // 多个托盘图标 / 多套全局热键互相抢占。
     private const string SingleInstanceMutexName = @"Local\Zilux2.SingleInstance";
     private const string ActivateSignalName = @"Local\Zilux2.Activate";
+    private static string InstanceScope => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ZILUX2_INSTANCE_ID"))
+        ? ""
+        : "." + Environment.GetEnvironmentVariable("ZILUX2_INSTANCE_ID")!.Trim();
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _activateSignal;
     private Thread? _activateWatcher;
@@ -225,7 +228,9 @@ public partial class App : Application
         TryCreateTray(window);
 
         // 手机局域网遥控：默认关闭，只有设置里打开后才会监听端口（见 Remote/RemoteService.cs）。
-        Zilux2.Remote.RemoteService.Start(Settings);
+        // 开关的另一道门是功能插件（feature.remote）：插件没装或停用时服务不监听。
+        Zilux2.Remote.RemoteService.Start(Settings, plan.FolderPath, () => window.LyricEffectPluginsSnapshotJson());
+        Zilux2.Remote.RemoteService.Instance?.SetFeatureAvailable(window.IsFeaturePluginAvailable(PluginContributions.FeatureRemote));
 
         if (wallpaperOnly)
         {
@@ -260,7 +265,7 @@ public partial class App : Application
     {
         try
         {
-            _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
+            _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName + InstanceScope, out var createdNew);
             if (!createdNew)
             {
                 HostLog.Info($"host.instance.reuse pid={Environment.ProcessId}");
@@ -271,7 +276,7 @@ public partial class App : Application
             }
 
             _uiDispatcher = Dispatcher;
-            _activateSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateSignalName);
+            _activateSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateSignalName + InstanceScope);
             _activateWatcher = new Thread(WatchActivateSignals)
             {
                 IsBackground = true,
@@ -338,7 +343,7 @@ public partial class App : Application
     {
         try
         {
-            using var signal = EventWaitHandle.OpenExisting(ActivateSignalName);
+        using var signal = EventWaitHandle.OpenExisting(ActivateSignalName + InstanceScope);
             signal.Set();
         }
         catch (WaitHandleCannotBeOpenedException)

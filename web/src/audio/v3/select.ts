@@ -24,6 +24,9 @@ export interface V3TrackSignals {
   key: number;
   energy: number;
   vocalDensity: number;
+  /** 实际衔接片段的活动度。缺测和已测静音要分开。 */
+  drums?: number;
+  bass?: number;
   /** 曲风关键词（来自 title/genre 元数据），可为空 */
   genreHint?: string;
   /** 该 deck 可用于过渡的缓冲长度（秒） */
@@ -44,6 +47,8 @@ export interface V3SelectionInput {
   minDurationSec?: number;
   /** 唱词衔接：强制手法铺满这个时长（不再被 bars*barSec 截短）。 */
   forcedDurationSec?: number;
+  looseBeat?: boolean;
+  handoff?: boolean;
   /** 同一对曲目的最近选择，用于去重 */
   recentIds?: readonly string[];
   recentFamilies?: readonly string[];
@@ -177,6 +182,24 @@ function sectionFit(recipe: V3Recipe, energy: number): number {
   return fit(energy, lo, hi);
 }
 
+// 日常池的八条手法都能处理所有曲风。选型主要看这次要接的尾奏和前奏。
+function dailyScore(id: string, input: V3SelectionInput, aligned: boolean, compatible: boolean): number {
+  const { a, b } = input;
+  const drums = b.drums ?? 0.3;
+  const bass = b.bass ?? 0.3;
+  const vocal = Math.max(a.vocalDensity, b.vocalDensity);
+  switch (id) {
+    case 'blend-drum-first': return aligned ? 2.2 * drums - bass : -2;
+    case 'blend-bass-last': return 1.4 * (a.bass ?? 0.3) + 0.5 * drums - bass;
+    case 'blend-reverb-bridge': return 0.8 - drums + (aligned ? 0 : 0.45);
+    case 'blend-reverb-tail': return 0.55 + (compatible ? 0 : 0.55) + (a.energy - b.energy);
+    case 'blend-vocal-window': return input.handoff ? 1.9 : 1.55 * vocal;
+    case 'blend-gentle-lowpass': return 0.5 + (b.energy - a.energy) + (compatible ? 0 : 0.25);
+    case 'blend-stagger': return aligned && compatible ? 0.5 + Math.min(drums, bass) : -0.5;
+    default: return compatible ? 0.85 - 0.4 * drums : 0;
+  }
+}
+
 /**
  * 长窗口优先：同一手法支持多档小节数时，选窗口内放得下的**最大**档。
  *
@@ -194,11 +217,11 @@ export function barsFor(recipe: V3Recipe, maxDurationSec: number, barSec: number
 export function selectRecipe(recipes: readonly V3Recipe[], input: V3SelectionInput): V3SelectionResult {
   const aBpm = Number.isFinite(input.a.bpm) && input.a.bpm > 0 ? input.a.bpm : 120;
   const bBpm = Number.isFinite(input.b.bpm) && input.b.bpm > 0 ? input.b.bpm : 120;
-  const aEnergy = clamp(input.a.energy || 0.5, 0, 1);
-  const bEnergy = clamp(input.b.energy || 0.5, 0, 1);
+  const aEnergy = clamp(input.a.energy ?? 0.5, 0, 1);
+  const bEnergy = clamp(input.b.energy ?? 0.5, 0, 1);
   const energy = (aEnergy + bEnergy) / 2;
-  const aVocal = clamp(input.a.vocalDensity || 0.35, 0, 1);
-  const bVocal = clamp(input.b.vocalDensity || 0.35, 0, 1);
+  const aVocal = clamp(input.a.vocalDensity ?? 0.35, 0, 1);
+  const bVocal = clamp(input.b.vocalDensity ?? 0.35, 0, 1);
   const vocal = (aVocal + bVocal) / 2;
   const styleA = classifyStyle(input.a, aBpm, aEnergy, aVocal);
   const styleB = classifyStyle(input.b, bBpm, bEnergy, bVocal);
@@ -209,20 +232,28 @@ export function selectRecipe(recipes: readonly V3Recipe[], input: V3SelectionInp
   const seed = (input.seed ?? hashSeed(`${input.a.genreHint ?? ''}:${aBpm}:${input.b.genreHint ?? ''}:${bBpm}`)) >>> 0;
   const aStartSec = Math.max(0, input.aStartSec);
   const bStartSec = Math.max(0, input.bStartSec);
-  const aAvailable = Math.max(0, input.a.durationSec - aStartSec - 1);
+  const aRemaining = Math.max(0, input.a.durationSec - aStartSec);
+  const aAvailable = Math.max(0, aRemaining - 1);
   const bAvailable = Math.max(0, input.b.durationSec - bStartSec - 1);
   const duration = Math.min(maxDurationSec, aAvailable, bAvailable);
+  // 日常池没有切片或循环，能直接按实际窗口伸缩。A 的终点由播放器提前裁好，
+  // 再扣一秒会把正好 8 小节的尾奏误判为只够 4 小节，短前奏甚至一律选首项。
+  const dailyDuration = Math.min(maxDurationSec, aRemaining, bAvailable);
   const recent = new Set(input.recentIds ?? []);
   const recentFamilies = new Set(input.recentFamilies ?? []);
   const keyShift = keyShiftOf(input.a.key, input.b.key);
+  const compatible = input.a.key >= 0 && input.b.key >= 0 && [0, 5].includes(Math.abs(keyShift));
+  const aligned = input.looseBeat === undefined ? relation === 'same' : !input.looseBeat;
   const minDuration = Math.max(0, input.minDurationSec ?? 0);
 
   let best: { recipe: V3Recipe; score: number; bars: number; reasons: string[] } | null = null;
   for (const recipe of recipes) {
-    const bars = barsFor(recipe, duration, barSec);
+    const bars = recipe.daily
+      ? clamp(Math.round((input.forcedDurationSec ?? dailyDuration) / barSec), 1, Math.max(...recipe.bars))
+      : barsFor(recipe, duration, barSec);
     if (bars <= 0) continue;
     // 长交换要求手法本身能铺满窗口；短切型不靠基线硬拖。
-    if (minDuration > 0 && bars * barSec < minDuration * 0.9) continue;
+    if (!recipe.daily && minDuration > 0 && bars * barSec < minDuration * 0.9) continue;
     if (input.pinnedId && recipe.id !== input.pinnedId) continue;
     const reasons: string[] = [];
     let score = 0;
@@ -257,8 +288,11 @@ export function selectRecipe(recipes: readonly V3Recipe[], input: V3SelectionInp
       score -= 0.5;
       reasons.push('调性冲突');
     }
-    score += STYLE_FAMILY_AFFINITY[style][recipe.family] ?? 0;
-    score += BPM_FAMILY_AFFINITY[relation][recipe.family] ?? 0;
+    const affinity = (STYLE_FAMILY_AFFINITY[style][recipe.family] ?? 0)
+      + (BPM_FAMILY_AFFINITY[relation][recipe.family] ?? 0);
+    if (recipe.daily) {
+      score += 0.2 * affinity + dailyScore(recipe.id, input, aligned, compatible);
+    } else score += affinity;
     if (recent.has(recipe.id)) score -= 2.5;
     if (recentFamilies.has(recipe.family)) score -= 0.8;
     score += 0.5 * deterministicJitter(seed, recipe.id);
@@ -273,7 +307,7 @@ export function selectRecipe(recipes: readonly V3Recipe[], input: V3SelectionInp
   }
 
   const bars = best.bars;
-  const durationSec = Math.max(0.5, input.forcedDurationSec ?? Math.min(duration, bars * barSec));
+  const durationSec = Math.max(0.5, input.forcedDurationSec ?? (best.recipe.daily ? dailyDuration : Math.min(duration, bars * barSec)));
   // 手法时钟必须落在真实窗口内：窗口被压缩时 context.barSec 不能仍是 A 的整小节。
   const ctxBarSec = durationSec / Math.max(1, bars);
   const ctxBeatSec = ctxBarSec / 4;
@@ -323,14 +357,24 @@ export function selectRecipe(recipes: readonly V3Recipe[], input: V3SelectionInp
 /** 从 BeatAnalysis 提取选型信号；缺失字段按中性值。 */
 export function signalsFromAnalysis(
   analysis: BeatAnalysis | null | undefined,
-  opts: { durationSec: number; genreHint?: string; style?: StyleProfile | null },
+  opts: { durationSec: number; genreHint?: string; style?: StyleProfile | null; window?: { start: number; seconds: number } },
 ): V3TrackSignals {
   const bpm = analysis && Number.isFinite(analysis.bpm) && analysis.bpm > 0 ? analysis.bpm : 120;
+  const mean = (values?: number[]) => {
+    if (!opts.window || !values?.length) return undefined;
+    const hop = (analysis?.activity?.hopMs || 250) / 1000;
+    const lo = Math.max(0, Math.floor(opts.window.start / hop));
+    const hi = Math.ceil((opts.window.start + opts.window.seconds) / hop);
+    const frames = values.slice(lo, hi).filter(Number.isFinite);
+    return frames.length ? clamp(frames.reduce((sum, v) => sum + v, 0) / frames.length, 0, 1) : undefined;
+  };
   return {
     bpm,
     key: analysis && Number.isFinite(analysis.key ?? NaN) ? (analysis.key ?? -1) : -1,
     energy: analysis && Number.isFinite(analysis.energy ?? NaN) ? clamp(analysis.energy ?? 0.5, 0, 1) : 0.5,
-    vocalDensity: analysis ? vocalDensity(analysis) : 0.35,
+    vocalDensity: mean(analysis?.activity?.vocal) ?? (analysis ? vocalDensity(analysis) : 0.35),
+    drums: mean(analysis?.activity?.drum),
+    bass: mean(analysis?.activity?.bass),
     genreHint: opts.genreHint,
     durationSec: Math.max(1, opts.durationSec),
     style: opts.style ?? null,

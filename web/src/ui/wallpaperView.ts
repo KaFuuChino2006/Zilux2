@@ -193,7 +193,11 @@ export class WallpaperView {
   private loading = false;
   private mounted = false;
 
-  constructor(private readonly onOpenSettings: () => void) {
+  constructor(
+    private readonly onOpenSettings: () => void,
+    /** 页面可见性名字：插件整页舞台由壳传入 slot:<pluginId>:<id>，单独使用时默认 'wallpaper'。 */
+    private readonly pageName: string = 'wallpaper',
+  ) {
     this.toolbar = h('div', { class: 'wp-toolbar' });
     this.currentRow = h('div', { class: 'wp-current' });
     this.grid = h('div', { class: 'wp-grid' });
@@ -213,7 +217,7 @@ export class WallpaperView {
     });
     // 页不在台上时，卡片 hover 预览与抽屉里的预览视频都停掉解码与合成；
     // 回来时只续播「离开前本来在播」的那几个，观感完全一致。
-    registerPage('wallpaper', {
+    registerPage(this.pageName, {
       onHide: () => {
         for (const video of Array.from(this.root.querySelectorAll('video'))) {
           if (video.paused) continue;
@@ -242,7 +246,7 @@ export class WallpaperView {
   }
 
   dispose(): void {
-    unregisterPage('wallpaper');
+    unregisterPage(this.pageName);
     this.entrance.dispose();
   }
 

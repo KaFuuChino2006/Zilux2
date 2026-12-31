@@ -1,0 +1,26 @@
+{
+  "manifestVersion": 1,
+  "id": "com.example.hello",
+  "name": "你好，Zilux2",
+  "version": "1.0.0",
+  "author": "Your Name",
+  "description": "最小可运行第三方插件模板：一个磁贴、便捷设置开关与按钮、插件私有存储。复制本目录改 id 后即可开始开发。",
+  "license": "MIT",
+  "apiVersion": 1,
+  "runtime": "web",
+  "entry": "entry.js",
+  "permissions": [
+    "home.tile",
+    "plugin.quick",
+    "plugin.settings",
+    "plugin.storage",
+    "ui.actions"
+  ],
+  "contributions": [
+    "home.tile.hello"
+  ],
+  "tags": [
+    "starter",
+    "example"
+  ]
+}

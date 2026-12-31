@@ -2,12 +2,12 @@ import { createFlowCountdown } from './flowCountdown';
 import { flowSongSignature } from './flowHandoff';
 import { FLOW_SETTINGS_EVENT, FLOW_SETTINGS_KEY, flowSettings, normalizeFlowSettings, type FlowSettings } from './flowSettings';
 import { readFlowHistory, recordFlowCompositions } from './flowRotation';
-import { modeFont } from './lyricFont';
 import type { LumiereSongInput, StageTheme } from './lyricStage';
 import { fxSnapshotSettings, type OverlapSettings } from './overlapSettings';
 import { buildSpreads } from './collage/timeline';
 import { coverInks, type Pixi } from './collage/artwork';
 import { createPress } from './collage/press';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
 import type { Application } from 'pixi.js';
 
 export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>void,
@@ -26,6 +26,16 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
   let renderedAt=Number.NaN;
   let lastPrint:ReturnType<ReturnType<typeof createPress>['render']>|undefined;
   let disposed=false, painted=false, dirty=true, frame=0, position=0;
+  /** 透明背景模式：根底色/纸底/纸片层全部跳过，只留歌词与前景；独立于用户背景设置。 */
+  function syncTransparency():boolean{
+    const on=isLyricEffectTransparent('flow');
+    root.classList.toggle('is-lyric-transparent',on);
+    root.style.background=on?'transparent':'#100f13';
+    const host=root.parentElement;
+    if(host?.classList.contains('ts-preview-stage'))host.classList.toggle('is-lyric-transparent',on);
+    return on;
+  }
+  let transparentNow=syncTransparency();
   const fail=(error:unknown)=>{
     if(disposed)return;
     if(onError)onError(error);
@@ -38,8 +48,12 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
   function draw(playback=false){
     cancelAnimationFrame(frame);
     frame=0;
-    if(disposed || !app || !pixi || !root.clientWidth || !root.clientHeight)return;
+    if(disposed)return;
+    const transparent=syncTransparency();
+    if(!app || !pixi || !root.clientWidth || !root.clientHeight)return;
     try {
+      const transparencyChanged=transparent!==transparentNow;
+      transparentNow=transparent;
       if(dirty){
         renderedAt=Number.NaN;
         dirty=false;
@@ -49,7 +63,7 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
         app.renderer.resize(root.clientWidth,root.clientHeight,resolution);
         if(song){
           const plan=buildSpreads(song,style,seed,history);
-          press=createPress(pixi,app,plan,song,style,fx,coverInks(colors),font||modeFont('flow').main||'Microsoft YaHei');
+          press=createPress(pixi,app,plan,song,style,fx,coverInks(colors),font||'Microsoft YaHei');
         }
       }
       if(!press || !song){
@@ -58,7 +72,7 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
         return;
       }
       const ms=position+song.lyricOffsetMs;
-      if(renderedAt!==ms || !lastPrint){
+      if(renderedAt!==ms || !lastPrint || transparencyChanged){
         lastPrint=press.render(ms/1000);
         renderedAt=ms;
         countdown.update(song,ms,lastPrint.color);
@@ -112,6 +126,10 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
     window.addEventListener(FLOW_SETTINGS_EVENT,local);
     window.addEventListener('storage',storage);
   }
+  // 拨动「透明背景」开关时即使暂停预览也立刻重画一帧，让纸底/纸片层马上出现或消失。
+  const offTransparency=onLyricEffectTransparency(id=>{
+    if(id==='flow' && !disposed)draw(false);
+  });
   return {
     root,ready,setStyle,refresh:invalidate,
     setFx(next:OverlapSettings){fx=next;invalidate();},
@@ -126,7 +144,7 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
       if(font!==next){font=next;invalidate();}
     },
     setSong(next:LumiereSongInput|null){
-      const key=JSON.stringify([flowSongSignature(next),next?.title,next?.artist,next?.album,next?.durationMs]);
+      const key=JSON.stringify([flowSongSignature(next),next?.durationMs]);
       if(signature===key)return;
       if(song?.trackKey!==next?.trackKey){
         history=readFlowHistory();
@@ -150,9 +168,12 @@ export function createFlowScene(onPainted?:()=>void, onError?:(error:unknown)=>v
       cancelAnimationFrame(frame);
       window.removeEventListener(FLOW_SETTINGS_EVENT,local);
       window.removeEventListener('storage',storage);
+      offTransparency();
       resize.disconnect();
       press?.dispose();
       app?.destroy({removeView:true,releaseGlobalResources:false},{children:true});
+      const host=root.parentElement;
+      if(host?.classList.contains('ts-preview-stage'))host.classList.remove('is-lyric-transparent');
       root.remove();
     },
   };

@@ -37,7 +37,7 @@ export function score(song: LumiereSongInput) {
     }
     const lastWord = prev?.words.at(-1);
     const end = prev && (lastWord && lastWord.endMs > prev.timeMs ? lastWord.endMs : prev.timeMs + prev.durationMs);
-    if (prev && end && prev.durationMs > 0 && line.timeMs - end > 5500)
+    if (prev && !prev.songCard && end && prev.durationMs > 0 && line.timeMs - end > 5500)
       lines.push(cover(end + 400, line.timeMs - end - 400));
     lines.push(line);
   }

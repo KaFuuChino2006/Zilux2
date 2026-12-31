@@ -8,6 +8,9 @@
  * 值约定：gain 0..1，hp/lp Hz，pan -1..1，echo/reverb 0..1，width 0..1，rate 0.05..2。
  */
 
+import type { MixFeatures } from './mixFeatures';
+import type { VocalThreadResult } from './vocalThread';
+
 export const SIX_STEMS = ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano'] as const;
 
 export type SixStem = (typeof SIX_STEMS)[number];
@@ -103,10 +106,17 @@ export interface V3RecipePlan {
   durationSec: number;
   /** V3 过渡期间 B 的播放速率（= A/B BPM 比）；1 = 不变速。 */
   tempoRate?: number;
-  /** 唱词衔接：过渡终点 = B 首句，A/B 人声在终点前 1.2s 等功率交叉。 */
+  /** 速度与节拍层级的可解释决策。 */
+  tempoPolicy?: { relation: string; rate: number; locked: boolean; reasonCodes: string[]; policyVersion: string };
+  /** 唱词衔接：默认以 B 首句为终点，前句也能完整保留时可选第二、三句。 */
   handoff?: boolean;
   /** 用户开启歌词衔接时，B 人声 gain 由 handoff 曲线独占，开发者台 lane 不得覆盖。 */
   vocalHandoffLocked?: boolean;
+  /** 仅歌词衔接模式，候选与实际选中的换句均由预取阶段生成。 */
+  phraseCues?: import('./vocalMatch').PhraseCues;
+  vocalMatch?: import('./vocalMatch').VocalMatch;
+  /** 多句声学匹配的完整可解释结果。vocalMatch 是给旧人声曲线执行器的兼容投影。 */
+  vocalThread?: VocalThreadResult;
   /** B 的弱前奏整体抬升（dB）：只在前 1–2s 生效，随后回到 1。 */
   introLiftDb?: number;
   /** A/B 母带响度差补偿（dB）：B 轻则前段抬 B，65% 前回到 1。 */
@@ -128,14 +138,18 @@ export interface V3RecipePlan {
   /** 运行时六轨音色匹配度（0..1）：低 = 必须靠混响/重叠掩盖，不能硬换。 */
   stemFit?: Partial<Record<SixStem, number>>;
   stemTiming?: Partial<Record<SixStem, V3StemTiming>>;
-  /** 等分过渡窗口的逐轨活动度，A/B 使用同一计划时间。 */
-  stemActivity?: Partial<Record<SixStem, { a: number[]; b: number[] }>>;
+  /** A/B 共用计划时间。活动度用于找字头，线性 RMS 用于跨曲、跨乐器比较伴奏。 */
+  stemActivity?: Partial<Record<SixStem, { a: number[]; b: number[]; rmsA?: number[]; rmsB?: number[] }>>;
+  /** 实际播放窗口的运动、低频形态和相干特征。缺省时保留旧计划行为。 */
+  mixFeatures?: MixFeatures;
+  /** 自动决定的每层动作，只用于诊断与验收。 */
+  layerTrace?: Array<{ stem: SixStem; mode: string; reason: string; from: number; to: number }>;
   /** V2 同款的尾段渐隐补偿点（文件毫秒 liftDb）；V3 强渐隐用 trim，中弱渐隐用它补回。 */
   aUnfade?: Array<{ ms: number; liftDb: number }>;
   /** 母带强渐隐段起点（相对过渡起点秒）。有值时 A 保持满到窗口末，再快速让位，避免提前削歌。 */
   tailHandoffStartSec?: number;
   /** 日常混音的逐轨交接条件。调性差只限制重叠，不改变音高。 */
-  exchange?: { looseBeat: boolean; clash: boolean; beatSec: number; bBeatSec?: number; bOriginSec?: number; earlyLyric?: boolean };
+  exchange?: { looseBeat: boolean; clash: boolean; beatSec: number; bBeatSec?: number; bOriginSec?: number; bDownbeatSec?: number; earlyLyric?: boolean };
   /** 显式效果的移调值，自动混音始终为 0。 */
   pitchShift?: number;
   /** 自适应原型分类结果：只修正逐轨时间/湿度，不改变 recipe 身份。 */

@@ -44,7 +44,7 @@ const toSongMetadata = (metadata: LumiereCreditsMetadata): SongMetadata => ({
 export class LumiereCreditsLayer {
     readonly holder: Container;
     private credits: LumiereCredits | null = null;
-    private lyricEndTime = 0;
+    private elapsed = 0;
 
     constructor(private readonly pixi: PixiModule, private readonly sprites: LightSprites) {
         this.holder = new pixi.Container();
@@ -59,11 +59,23 @@ export class LumiereCreditsLayer {
         return hasLumiereCredits(toSongMetadata(metadata));
     }
 
-    /** 片尾时间线帧；没有片尾卡时恒为 inactive（歌词不淡出）。 */
+    /** 片头和片尾复用同一组文字与灯光，跳播时根据歌曲时间重新定位。 */
     resolveFrame(time: number, program: LumiereProgram, metadata: LumiereCreditsMetadata): CreditsFrame {
         if (program.lyricEndTime === null || !this.hasMetadata(metadata)) return INACTIVE;
-        this.lyricEndTime = program.lyricEndTime;
-        return resolveLumiereCreditsFrame(time, program.lyricEndTime);
+        const first = program.lyricStartTime ?? 0;
+        if (first >= 1.3 && time < first) {
+            // Fit the beam, title and two detail lines before the vocal pickup.
+            this.elapsed = time * Math.max(1, 6.5 / first);
+            const frame = resolveLumiereCreditsFrame(this.elapsed, 0);
+            const fade = Math.min(1, Math.max(0, (first - time - .18) / .65));
+            frame.posterAlpha *= fade;
+            frame.lyricAlpha = 1 - fade * (1 - frame.lyricAlpha);
+            frame.lyricBlur *= fade;
+            return frame;
+        }
+        const tail = program.duration - program.lyricEndTime;
+        this.elapsed = (time - program.lyricEndTime) * (tail >= 1.3 ? Math.max(1, 6 / tail) : 1);
+        return resolveLumiereCreditsFrame(this.elapsed, 0);
     }
 
     needsBuild(time: number, program: LumiereProgram, metadata: LumiereCreditsMetadata) {
@@ -94,14 +106,14 @@ export class LumiereCreditsLayer {
     }
 
     /** 片尾卡以画面中心缩放、上下偏移；没激活时整层不画。 */
-    update(time: number, frame: CreditsFrame, width: number, height: number) {
+    update(_time: number, frame: CreditsFrame, width: number, height: number) {
         const credits = this.credits;
         this.holder.visible = Boolean(credits) && frame.active && frame.posterAlpha > 0.002;
         if (!credits || !this.holder.visible) return;
         this.holder.alpha = frame.posterAlpha;
         this.holder.position.set(width / 2, height / 2 + frame.posterOffsetY * height);
         this.holder.scale.set(frame.posterScale);
-        credits.update(time - this.lyricEndTime);
+        credits.update(this.elapsed);
     }
 
     /** 作废当前片尾卡（下次需要时重建）。 */

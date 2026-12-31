@@ -4,6 +4,7 @@ import type { CoverColors } from './coverColors';
 import { createStellarLyrics } from './zhaixingVerse';
 import type { LumiereSongInput } from './lyricStage';
 import { spectra, type GalaxySettings } from './zhaixingSettings';
+import { isLyricEffectTransparent } from './lyricTransparency';
 
 // 取色服务给出 sRGB 色板。保留封面的色相，限制发光面的亮度，避免暗封面压黑或亮封面过曝。
 function coverSpectrum(colors: CoverColors, fallback: GalaxySettings['spectrum']) {
@@ -188,8 +189,19 @@ void main() {
   gl_FragColor = vec4(tint*star,1.);
 }`;
 
-const additive = {
-  blending: THREE.AdditiveBlending,
+// 发光层（星野 / 星云 / 银盘星点 / 星流 / 字轨星尘）的 RGB 保持 SrcAlpha + One 的加法混合；
+// alpha 通道改为 Zero + One（目标 alpha 不变），避免 THREE.AdditiveBlending 默认把 alpha 也按
+// SrcAlpha + One 累加，导致点精灵整块 alpha=1、星云不透明而盖住透明模式下的页面背景。
+// WebGLRenderer 默认 premultipliedAlpha:true：透明画布上 RGB 以预乘形式直接叠加到页面；
+// 非透明模式下画布先被天空铺满 alpha=1，RGB 结果与原来的加法混合完全一致。
+const additiveKeepAlpha = {
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.SrcAlphaFactor,
+  blendDst: THREE.OneFactor,
+  blendEquationAlpha: THREE.AddEquation,
+  blendSrcAlpha: THREE.ZeroFactor,
+  blendDstAlpha: THREE.OneFactor,
   transparent: true,
   depthTest: false,
   depthWrite: false,
@@ -237,14 +249,17 @@ function starField(count: number, sky: boolean, uniforms: Record<string, THREE.I
       uniforms: { ...uniforms, field: { value: sky ? 0 : 1 } },
       vertexShader: starVertex,
       fragmentShader: starFragment,
-      ...additive,
+      ...additiveKeepAlpha,
       depthTest: true,
     }),
   );
 }
 
 export function createGalaxy(canvas: HTMLCanvasElement, compact: boolean) {
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: false, antialias: false, depth: true });
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, premultipliedAlpha: true, antialias: false, depth: true });
+  // 从创建起就是透明画布：每帧是否绘制背景由透明开关决定，不重建上下文。
+  renderer.setClearColor(0x000000, 0);
+  renderer.setClearAlpha(0);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(48, 1, 0.025, 60);
   const controls = galaxyCamera(canvas, camera);
@@ -322,7 +337,7 @@ export function createGalaxy(canvas: HTMLCanvasElement, compact: boolean) {
       vertexShader: surfaceVertex,
       fragmentShader: surfaceFragment,
       uniforms: u,
-      ...additive,
+      ...additiveKeepAlpha,
     }),
   );
   const stars = starField(compact ? 39000 : 124000, false, u);
@@ -410,6 +425,12 @@ export function createGalaxy(canvas: HTMLCanvasElement, compact: boolean) {
       colors: CoverColors | null = null,
       paused = false,
     ) {
+      const transparent = isLyricEffectTransparent('zhaixing');
+      // 天空（skyScene）在透明模式下整通道跳过；远景星野、星云是纯背景层，同样隐藏。
+      // 银盘星点、银心光子环、前景星流与歌词/字轨星尘属于前景，保持绘制。
+      sky.visible = !transparent;
+      distant.visible = !transparent;
+      gas.visible = !transparent;
       const source = s.followCover && colors ? colors : spectra[s.spectrum];
       if (palette !== source) {
         const next = 'dominant' in source ? coverSpectrum(source, s.spectrum) : source;
@@ -442,7 +463,7 @@ export function createGalaxy(canvas: HTMLCanvasElement, compact: boolean) {
       distant.position.copy(view.position).multiplyScalar(0.88);
       lyrics.update(song, ms, rotation, s, view, quiet);
       renderer.clear();
-      renderer.render(skyScene, skyCamera);
+      if (!transparent) renderer.render(skyScene, skyCamera);
       renderer.render(scene, view);
     },
     dispose() {
@@ -495,7 +516,7 @@ function makeStream(count: number, u: Record<string, THREE.IUniform>) {
   geo.setAttribute('seed', new THREE.BufferAttribute(seed, 3));
   const material = new THREE.ShaderMaterial({
     uniforms: u,
-    ...additive,
+    ...additiveKeepAlpha,
     depthTest: true,
     vertexShader: `
       uniform float time,pixel,light;

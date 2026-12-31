@@ -2,6 +2,7 @@
  *  桌面端由宿主注入 window.ziluxNativeSplash 走原生页；这里只在没有原生宿主时显示。 */
 
 import { h } from './dom';
+import { greetingFor } from './timeGreeting';
 
 export interface WebSplashHandle {
   el: HTMLDivElement;
@@ -38,21 +39,7 @@ function cleanInline(text: string | null | undefined): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
-// 按时段给一组家常问候，每次启动随机挑一句，与 WelcomeView.cs 保持一致。
-const GREETING_POOLS: string[][] = [
-  ['夜深了', '夜深了呀', '夜深人静', '夜色正浓', '晚安之前'],
-  ['早上好', '早安', '早上好呀', '新的一天', '晨光正好', '元气满满'],
-  ['上午好', '上午好呀', '阳光正好', '状态在线', '顺顺利利'],
-  ['中午好', '中午好呀', '午安', '小憩片刻', '暖暖阳光'],
-  ['下午好', '下午好呀', '午后时光', '下午茶时间', '来杯咖啡'],
-  ['晚上好', '晚上好呀', '辛苦一天了', '放松一下', '华灯初上'],
-];
-
-function greetingFor(hour: number): string {
-  const period = hour < 5 ? 0 : hour < 9 ? 1 : hour < 11 ? 2 : hour < 14 ? 3 : hour < 18 ? 4 : 5;
-  const pool = GREETING_POOLS[period];
-  return pool[Math.floor(Math.random() * pool.length)];
-}
+// 按时段给一组家常问候，每次启动随机挑一句（与 WelcomeView.cs 保持一致；问候池见 timeGreeting.ts）。
 
 function textElements(text: string): string[] {
   type SegmenterCtor = new (locale?: string, options?: { granularity: 'grapheme' }) => {

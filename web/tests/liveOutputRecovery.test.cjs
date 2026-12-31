@@ -36,7 +36,7 @@ function element(tag = 'div') {
   };
   const node = {
     tagName: tag.toUpperCase(), style, dataset: {}, children: [], parentElement: null, hidden: false,
-    clientWidth: 960, clientHeight: 300, classList,
+    clientWidth: 960, clientHeight: 300, classList, closest() { return null; }, querySelector() { return null; },
     append(...children) { for (const child of children) { child.parentElement = node; node.children.push(child); } },
     replaceChildren(...children) {
       for (const old of node.children) old.parentElement = null;
@@ -154,6 +154,7 @@ test('live flow output never joins page suspension and its pump survives hidden�
     './crossfadeDeck': { readCrossfadeDebug: () => ({ phase: 'idle', nextTitle: '', bStartFileMs: 0 }) },
     './coverColors': { coverColorsOf: async () => ({ palette: ['#123456'] }), fallbackColors: () => ({ palette: ['#123456'] }) },
     './overlapScene': { createOverlapScene: makeSurface, createWenflashScene: makeSurface },
+    './lyricTransparency': { isLyricEffectTransparent: () => false, onLyricEffectTransparency: () => () => {} },
     './perfProbe': { perfEvent() {}, perfMark() {}, perfMarkSlow() {}, perfOn: () => false, perfTime: (_n, run) => run(), perfTimeAsync: (_n, run) => run(), startPerfMonitor() {} },
     './lyricStage': { lumiereThemeForCover: () => ({ backgroundColor: '#000', primaryColor: '#fff', accentColor: '#fff', secondaryColor: '#fff', fontStyle: 'sans', animationIntensity: 1 }) },
   };
@@ -209,6 +210,7 @@ function flowHarness() {
     './crossfadeDeck': { readCrossfadeDebug: () => ({ phase: 'idle', nextTitle: '', bStartFileMs: 0 }) },
     './coverColors': { coverColorsOf: async () => ({ palette: ['#123456'] }), fallbackColors: () => ({ palette: ['#123456'] }) },
     './overlapScene': { createOverlapScene: makeSurface, createWenflashScene: makeSurface },
+    './lyricTransparency': { isLyricEffectTransparent: () => false, onLyricEffectTransparency: () => () => {} },
     './perfProbe': { perfEvent() {}, perfMark() {}, perfMarkSlow() {}, perfOn: () => false, perfTime: (_n, run) => run(), perfTimeAsync: (_n, run) => run(), startPerfMonitor() {} },
     './lyricStage': { lumiereThemeForCover: () => ({ backgroundColor: '#000', primaryColor: '#fff', accentColor: '#fff', secondaryColor: '#fff', fontStyle: 'sans', animationIntensity: 1 }) },
   };
@@ -313,6 +315,7 @@ function effectMocks(playback, factory) {
     './lyricFont': { onLyricFont: () => () => {} },
     '../core/audioTap': { playbackPulse: () => ({ level: 0 }) },
     './coverColors': { coverColorsOf: async () => ({ palette: ['#112233'] }), coverColorsOfUrl: async () => ({ palette: ['#112233'] }) },
+    './lyricTransparency': { isLyricEffectTransparent: () => false, onLyricEffectTransparency: () => () => {} },
   };
   return { ...mocks, ...factory.module() };
 }
@@ -486,6 +489,8 @@ function capturePublishedLiveFrame() {
     '../ui/player': { onPlayer(fn) { playerListener = fn; return () => {}; }, playerState: () => state },
     '../ui/lyrics': { currentLyricDoc: () => doc, loadLyricDoc: async () => doc, onLyricMatch: () => () => {} },
     './audioTap': { audioSpectrum: () => ({ bands: [0.1, 0.2], level: 0.3 }) },
+    './bridge': { host: { onMessage() {} } },
+    '../ui/lyricEffectRegistry': { availableLumiereModes: () => ['pixel', 'candy', 'signal', 'flow', 'wenflash', 'overlap', 'text', 'room', 'sakura', 'vinyl', 'huayu', 'am', 'zhiye', 'zhaixing', 'toss', 'kinetic', 'pmv', 'inkflight'].map((id) => ({ id, label: id, hint: '' })) },
   };
   sandbox.require = (name) => mocks[name];
   vm.runInNewContext(source, sandbox, { filename: sourceFile });
@@ -498,7 +503,7 @@ function capturePublishedLiveFrame() {
   return { envelope: posted, frame: JSON.parse(JSON.stringify(posted.state)) };
 }
 
-function browserSourceHarness(frame, withInitialFrame) {
+function browserSourceHarness(frame, withInitialFrame, overrides = {}) {
   const e = environment();
   const clockApi = e.load('liveOutputClock.ts', () => ({}));
   const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -543,6 +548,8 @@ function browserSourceHarness(frame, withInitialFrame) {
   }
   const mocks = {
     './liveOutputClock': clockApi,
+    // 直播舞台页（OBS / 手机遥控）从同源只读端点装载歌词效果插件；单测里只要确认调用入口存在。
+    './lyricEffectRuntime': { initializeLyricEffectPlugins() {}, initializeLiveLyricEffectPlugins() {} },
     './lyricFont': { reloadLyricFont() {}, onLyricFont: () => () => {} },
     '../core/bridge': { host: { ready() {}, onMessage(fn) { hostListeners.push(fn); }, postMessage() {} } },
     './pageLifecycle': { onWindowActivity: () => () => {} },
@@ -577,6 +584,7 @@ function browserSourceHarness(frame, withInitialFrame) {
       playerState: () => ({ track: frame.track }), setExternalPlaybackCommandSink() {},
     },
     './crossfadeDeck': { readCrossfadeDebug: () => ({ phase: 'idle', nextTitle: '', bStartFileMs: 0 }) },
+    ...overrides,
   };
   const bg = e.load('backgroundLyrics.ts', (name) => mocks[name]);
   return { e, bg, clockApi, clockWrites, appliedTracks, appliedStreams, hostListeners, plain, get fetches() { return fetches; } };
@@ -608,6 +616,32 @@ test('publisher→browser consumer shares top-level sentAt and compensates a rea
   });
   const paused = { ...frame.media, playing: false, sentAt: undefined };
   assert.equal(clock.liveMediaAtArrival(paused, frame.sentAt, receivedAt).positionMs, 10000, 'paused frames keep their sampled position');
+});
+
+test('desktop lyrics initialize effects and move the wallpaper immediately on mode changes', async () => {
+  let initialized = 0;
+  let mode = 'text';
+  const { e, bg } = browserSourceHarness({ sentAt: 0 }, false, {
+    './lyricEffectRuntime': { initializeLyricEffectPlugins() { initialized++; } },
+    './lyricStage': { lumiereMode: () => mode },
+  });
+  const listeners = [];
+  const win = e.sandbox.window;
+  win.location = new URL('https://zilux2.local/index.html?scene=backgroundLyrics');
+  win.addEventListener = (type, fn) => { if (type === 'storage') listeners.push(fn); };
+  const wallpaper = element();
+  e.doc.body.append(wallpaper);
+  e.doc.getElementById = (id) => id === 'wallpaper-root' ? wallpaper : null;
+  await bg.bootBackgroundLyricsScene();
+  assert.equal(initialized, 1);
+  const view = wallpaper.parentElement;
+  assert.ok(view.classList.contains('is-background-lyrics'));
+  for (const next of ['off', 'am', 'text', 'off']) {
+    mode = next;
+    for (const listener of listeners) listener({ key: 'zilux2.lumiere' });
+    assert.equal(e.doc.documentElement.classList.contains('is-bg-motion'), mode !== 'off');
+    assert.equal(wallpaper.parentElement, mode === 'off' ? e.doc.body : view);
+  }
 });
 
 test('browser source first frame anchors the shared clock before its first clock publication', async () => {

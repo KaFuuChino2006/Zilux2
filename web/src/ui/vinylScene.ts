@@ -12,7 +12,7 @@
  */
 
 import { extractLyricKeywords, keywordForWord, type LyricKeyword } from './keywords';
-import { lyricFontStack, lyricLangOf } from './lyricFont';
+import { applyLyricFontScope, lyricFontStack, lyricLangOf } from './lyricFont';
 import {
   lyricStyle,
   lyricStyleNeedsCharTiming,
@@ -21,6 +21,8 @@ import {
 } from './lyricStyle';
 import type { RoomLyricTint } from './roomScene';
 import { DEFAULT_VINYL_SETTINGS, normalizeVinylSettings, type VinylStyleSettings } from './vinylSettings';
+import { isLyricEffectTransparent } from './lyricTransparency';
+import '../styles/lyricTransparencyB.css';
 
 /* ── 对外类型 ─────────────────────────────────────────────────────── */
 
@@ -291,7 +293,24 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
 
   const canvas = document.createElement('canvas');
   canvas.className = 'zvs-canvas';
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: true });
+
+  /**
+   * 透明背景模式：每帧读内存状态，只给本场景根、设置面板预览宿主与当前激活的歌词页挂覆盖类。
+   * 画布上下文从创建起就支持透明，运行期只切换绘制内容，不重建上下文。
+   */
+  const syncTransparency = (): boolean => {
+    const on = isLyricEffectTransparent('vinyl');
+    root.classList.toggle('is-lyric-transparent', on);
+    const host = root.closest<HTMLElement>('.ts-preview-stage');
+    if (host) host.classList.toggle('is-lyric-transparent', on);
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    const stage = root.closest<HTMLElement>('.lyrics-stage');
+    if (view?.classList.contains('is-vinyl') && stage?.classList.contains('is-on')) {
+      view.classList.toggle('is-lyric-transparent', on);
+    }
+    return on;
+  };
 
   const wordsLayer = document.createElement('div');
   wordsLayer.className = 'zvs-words';
@@ -465,6 +484,7 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
 
   const applyCssVars = (): void => {
     const style = root.style;
+    applyLyricFontScope(root, 'vinyl');
     style.setProperty('--vs-font', fontStackOf(cfg.fontFamily));
     style.setProperty('--vs-weight', String(cfg.fontWeight));
     style.setProperty('--vs-track', `${cfg.letterSpacing}em`);
@@ -1483,7 +1503,9 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
   };
 
   const draw = (effectivePositionMs: number, dt: number): void => {
-    if (!ctx || width <= 0 || height <= 0) return;
+    if (!ctx) return;
+    const transparent = syncTransparency();
+    if (width <= 0 || height <= 0) return;
     ensureCaches();
     ensureGrain();
 
@@ -1493,13 +1515,17 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
     const radius = minSide * cfg.discSize * (1 + energyNow * 0.004 * cfg.energy);
 
     ctx.clearRect(0, 0, width, height);
-    if (bgGradient) {
-      ctx.fillStyle = bgGradient;
-      ctx.fillRect(0, 0, width, height);
-    }
-    if (spotGradient) {
-      ctx.fillStyle = spotGradient;
-      ctx.fillRect(0, 0, width, height);
+    if (!transparent) {
+      // 透明背景：跳过整幅背景渐变与中央聚光渐变。全幅暗角、颗粒也在下面跳过；
+      // 唱片自身的局部投影、唱片、唱臂、尘埃等前景照常绘制。
+      if (bgGradient) {
+        ctx.fillStyle = bgGradient;
+        ctx.fillRect(0, 0, width, height);
+      }
+      if (spotGradient) {
+        ctx.fillStyle = spotGradient;
+        ctx.fillRect(0, 0, width, height);
+      }
     }
 
     // 唱片在台面上的投影
@@ -1522,18 +1548,20 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
     if (cfg.showArm) drawArm(cx, cy, radius);
     drawMotes(dt);
 
-    if (vignetteGradient) {
-      ctx.fillStyle = vignetteGradient;
-      ctx.fillRect(0, 0, width, height);
-    }
+    if (!transparent) {
+      if (vignetteGradient) {
+        ctx.fillStyle = vignetteGradient;
+        ctx.fillRect(0, 0, width, height);
+      }
 
-    if (cfg.grain > 0.001 && grainPattern) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'overlay';
-      ctx.globalAlpha = clamp(cfg.grain * 2.4, 0, 1);
-      ctx.fillStyle = grainPattern;
-      ctx.fillRect(0, 0, width, height);
-      ctx.restore();
+      if (cfg.grain > 0.001 && grainPattern) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'overlay';
+        ctx.globalAlpha = clamp(cfg.grain * 2.4, 0, 1);
+        ctx.fillStyle = grainPattern;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
     }
   };
 
@@ -1603,6 +1631,7 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
     if (next === currentLyricStyle) return;
     currentLyricStyle = next;
     root.className = `zl-vinyl-scene zvs-style-${currentLyricStyle}`;
+    syncTransparency();
     refreshCharStates();
   });
 
@@ -1688,6 +1717,8 @@ export function createVinylScene(options: VinylSceneOptions = {}): VinylScene {
       coverImg = null;
       coverReady = false;
       motes = [];
+      const host = root.closest<HTMLElement>('.ts-preview-stage');
+      if (host) host.classList.remove('is-lyric-transparent');
       root.remove();
     },
   };

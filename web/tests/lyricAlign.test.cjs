@@ -185,12 +185,13 @@ test('对齐结果：可信行写入词时间，不可信行保留原有逐词�
   assert.equal(out.align.model, 'zilux2-lyric-align-v2');
   assert.equal(out.align.trustedLines, 1);
   assert.ok(out.revision > doc.revision, '修订号要递增以触发歌词重绘');
-  assert.equal(out.lines[0].timeMs, 1100);
-  // 行持续到下一行开始（4000），词持续到下一个词开始，末词延续到行尾（同自定义歌词约定）
-  assert.equal(out.lines[0].durationMs, 2900);
+  // 行级时间戳始终以原歌词为准：模型只补行内逐词时间，不能把行起点改到 1100
+  assert.equal(out.lines[0].timeMs, 1000);
+  assert.equal(out.lines[0].durationMs, 2000);
+  // 词持续到下一个词开始，末词延续到本行窗口结束（原行 durationMs：1000+2000=3000）
   assert.deepEqual(
     out.lines[0].words.map((w) => [w.text, w.startMs, w.endMs]),
-    [['我们', 1100, 1700], ['一起', 1700, 2300], ['唱', 2300, 4000]],
+    [['我们', 1100, 1700], ['一起', 1700, 2300], ['唱', 2300, 3000]],
   );
   assert.equal(out.lines[0].words.some((w) => w.synthetic), false);
   // 不可信行：保留原有逐词时间（平台逐字原样保留，空词保持为空），不把整行打回整行显示
@@ -202,6 +203,66 @@ test('对齐结果：可信行写入词时间，不可信行保留原有逐词�
   assert.equal(out.lines[1].text, 'hello world');
   // 原文档不被修改
   assert.equal(doc.lines[1].words.length, 2);
+});
+
+test('模型把行起点算偏（标题行被塞进前奏）时只夹取行内词时间，不改行时间、不破坏单调', () => {
+  const mod = load(null);
+  const doc = makeDoc();
+  doc.lines.unshift({
+    timeMs: 0,
+    durationMs: 1,
+    text: '歌名 - 歌手',
+    translation: '',
+    words: [],
+  });
+  // 模拟整曲无锚点 DP 的结果：标题行（原 timeMs=1）被对齐到 6760ms，词也落在后面；
+  // 后续可信行整体比官方时间晚 600ms。
+  const res = {
+    ok: true,
+    trackKey: 'netease:1',
+    model: 'm',
+    offsetMs: null,
+    lines: [
+      trusted(0, '歌名 - 歌手', [['歌名 - 歌手', 6760, 7400]], 6760, 7400),
+      trusted(1, '我们一起唱', [['我们', 1600, 2200], ['一起', 2200, 2800], ['唱', 2800, 3600]], 1600, 3600),
+      { index: 2, trusted: false, confidence: 0, startMs: null, endMs: null, words: [] },
+      { index: 3, trusted: false, confidence: 0, startMs: null, endMs: null, words: [] },
+    ],
+    stats: { trustedLines: 2, totalLines: 4, elapsedMs: 10, cached: false },
+  };
+  const out = mod.buildAlignedDoc(doc, res);
+  assert.ok(out);
+  // 标题行的模型时间 6760 远在本行窗口（0..1ms）之外 → 该行保留原样，时间仍是 0
+  assert.equal(out.lines[0].timeMs, 0);
+  assert.deepEqual(out.lines[0].words, []);
+  // 行时间保持单调递增，原 LRC 时间戳不被改写
+  const times = out.lines.map((line) => line.timeMs);
+  for (let i = 1; i < times.length; i += 1) assert.ok(times[i] > times[i - 1], `line ${i} time regressed: ${times}`);
+  assert.equal(out.lines[1].timeMs, 1000);
+  // 词被夹进本行窗口 [1000, 3000]，且首词不会早于行起点、末词不越过行尾
+  for (const word of out.lines[1].words) {
+    assert.ok(word.startMs >= 1000 && word.startMs < 3000, `word start out of window: ${word.text}@${word.startMs}`);
+    assert.ok(word.endMs <= 3000 && word.endMs > word.startMs);
+  }
+  // 不可信行保持原逐词时间
+  assert.deepEqual(out.lines[2].words, [
+    { text: 'hello', startMs: 4000, endMs: 4700 },
+    { text: 'world', startMs: 4700, endMs: 5400 },
+  ]);
+});
+
+test('模型把首词放到行尾之后（对错行）时整行不采纳', () => {
+  const mod = load(null);
+  const doc = makeDoc();
+  const res = {
+    ok: true,
+    trackKey: 'netease:1',
+    model: 'm',
+    offsetMs: null,
+    lines: [trusted(0, '我们一起唱', [['我们', 3500, 4000], ['一起', 4000, 4500], ['唱', 4500, 5000]], 3500, 5000)],
+    stats: { trustedLines: 1, totalLines: 3, elapsedMs: 1, cached: false },
+  };
+  assert.equal(mod.buildAlignedDoc(doc, res), null);
 });
 
 test('0 行可信时返回 null，保持原歌词不变', () => {

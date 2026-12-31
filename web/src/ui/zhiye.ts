@@ -27,6 +27,8 @@ import { onPlayer, playerState } from './player';
 import type { LumiereSongInput, LumiereStage } from './lyricStage';
 import { lyricFontStack, onLyricFont } from './lyricFont';
 import { extractLyricKeywords, type LyricKeyword } from './keywords';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyB.css';
 
 /** 关掉时先让 CSS 淡出，再清画布（与其它舞台同节奏）。 */
 const TEARDOWN_MS = 700;
@@ -247,7 +249,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   const canvas = document.createElement('canvas');
   canvas.className = 'zhiye-canvas';
   root.append(canvas);
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: true });
 
   let disposed = false;
   let active = false;
@@ -534,7 +536,10 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
      * 现在只有这一处乘远近，投影只负责透视和滚轮推拉，方向不会有第二种解释。
      */
     let size = Math.min(280, Math.max(20, (96 * settings.cameraZoom * settings.sizeScale) / depthFactor));
-    // 不再按屏幕宽度反收：长句在近处会伸到画面外，这是「把镜头推到字上」本来该有的样子。
+    // 正文可以走近逐字跟拍，曲目信息要让整行散字同时落进镜头。
+    if (song?.lines[glyphs[0].line]?.songCard) {
+      size = Math.min(size, Math.min(width * .78, height * 1.4) / Math.max(unit, 1));
+    }
     const gap = size * gapRatio;
     const toRad = Math.PI / 180;
     // 整句倾角：绕着锚点把整行转过去，再叠每颗字自己的小角度。
@@ -777,7 +782,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     const sungEnd = entries.reduce((max, entry) => (entry.ch ? Math.max(max, entry.endMs || 0) : max), 0);
     const idleAt = (sungEnd > 0 ? sungEnd : lines[index].timeMs + 1200) + settings.idleDisperseMs;
     const nextAt = next && next.timeMs > lines[index].timeMs ? next.timeMs : Infinity;
-    const releaseAt = Math.min(nextAt, idleAt);
+    const releaseAt = lines[index].songCard ? nextAt : Math.min(nextAt, idleAt);
     const idleDissolve = releaseAt === idleAt && idleAt < nextAt;
     const timing = timingOf(lines[index], spanOf(lines[index], next));
     let order = 0;
@@ -1001,6 +1006,38 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   /** 云层的底：整张图的不透明底板，也是 root 的背景色。 */
   let cloudBase = '#0f0d11';
   let lookKey = '';
+  /**
+   * 透明背景模式：每帧读内存状态，只跳过纸纹/云/封面/压暗和全屏底色，散字歌词与页眉页码照画。
+   * 不改写用户的背景设置；关掉透明时清空 lookKey，让 applyLook 按原设置完整复算并恢复。
+   */
+  let transparentNow = false;
+  const syncTransparency = (): boolean => {
+    const on = isLyricEffectTransparent('zhiye');
+    if (on !== transparentNow) {
+      transparentNow = on;
+      lookKey = '';
+      if (on) {
+        root.style.removeProperty('--zhiye-wash-a');
+        root.style.removeProperty('--zhiye-wash-b');
+        root.style.background = '';
+      }
+    }
+    root.classList.toggle('is-lyric-transparent', on);
+    const host = root.closest<HTMLElement>('.ts-preview-stage');
+    if (host) host.classList.toggle('is-lyric-transparent', on);
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view?.classList.contains('is-zhiye') && root.classList.contains('is-on')) {
+      view.classList.toggle('is-lyric-transparent', on);
+    }
+    return on;
+  };
+  /** 离场时撤销歌词页的透明覆盖类；若已有别的激活舞台接管，则保留它的状态。 */
+  const releasePageTransparency = (): void => {
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view && !view.querySelector('.lyrics-stage.is-on.is-lyric-transparent')) {
+      view.classList.remove('is-lyric-transparent');
+    }
+  };
   /** 「跟随封面」现在的做法：把封面本身模糊掉铺成整张底，而不是只取它的色板调水色。 */
   let coverLayer: HTMLCanvasElement | null = null;
   let coverSrc = '';
@@ -1017,6 +1054,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   let themeSecondary = '#8f939b';
   /** 封面拿来铺底的两块色，写到 CSS 变量里，由样式表叠成纸上的水色。 */
   const setCoverWash = (palette: string[] | null | undefined): void => {
+    if (transparentNow) return;
     const hex = (palette ?? []).filter((item): item is string => typeof item === 'string');
     const parse = (value: string): [number, number, number] | null => {
       const raw = value.trim().replace('#', '');
@@ -1396,14 +1434,19 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
 
   /** 底色需要变的时候才重算：面板里换选项、换歌、换主题都会走到这里。 */
   const applyLook = (): void => {
+    const transparent = syncTransparency();
     const mode = settings.bgMode;
-    const key = `${mode}|${settings.bgColor}|${settings.textMode}|${settings.textColor}|${paletteNow.join(',')}`;
+    const key = `${mode}|${settings.bgColor}|${settings.textMode}|${settings.textColor}|${paletteNow.join(',')}|${transparent ? 'transparent' : 'opaque'}`;
     if (key === lookKey) return;
     lookKey = key;
     clouds = [];
     root.style.removeProperty('--zhiye-wash-a');
     root.style.removeProperty('--zhiye-wash-b');
     root.style.background = '';
+    /** 透明时只清空舞台底色；关闭透明后照常写回当前设置算出的背景。 */
+    const setRootBackground = (value: string): void => {
+      root.style.background = transparent ? '' : value;
+    };
     const applyInk = (ink: string): void => {
       setInk(ink);
       setCoverWash(paletteNow.length ? paletteNow : null);
@@ -1415,7 +1458,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       applyInk(coverStats ? coverInk(base) : base);
       root.style.removeProperty('--zhiye-wash-a');
       root.style.removeProperty('--zhiye-wash-b');
-      root.style.background = coverReady ? '#141210' : '';
+      setRootBackground(coverReady ? '#141210' : '');
       return;
     }
     if (mode === 'auto') {
@@ -1433,25 +1476,25 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
         // applyInk 会重新写回封面水色；云层已经是不透明的一整张，边缝用云底兜住。
         root.style.removeProperty('--zhiye-wash-a');
         root.style.removeProperty('--zhiye-wash-b');
-        root.style.background = cloudBase;
+        setRootBackground(cloudBase);
         return;
       }
       // 没封面就退回纸白。
-      root.style.background = '#f6f0e4';
+      setRootBackground('#f6f0e4');
       applyInk(INK);
       return;
     }
     if (mode === 'white') {
-      root.style.background = '#ffffff';
+      setRootBackground('#ffffff');
       applyInk(resolveInk([255, 255, 255]));
       return;
     }
     if (mode === 'black') {
-      root.style.background = '#0b0b0d';
+      setRootBackground('#0b0b0d');
       applyInk(resolveInk([11, 11, 13]));
       return;
     }
-    root.style.background = settings.bgColor;
+    setRootBackground(settings.bgColor);
     const rgb = parseHex(settings.bgColor);
     applyInk(resolveInk(rgb));
   };
@@ -2053,12 +2096,19 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
   });
   // 播放器任何状态变化（暂停/继续/跳播/换歌）都叫醒循环：冻结后没人排帧，只能靠事件回来。
   const offPlayer = onPlayer(() => resume());
+  // 透明背景开关变化时立即同步一次覆盖类；冻结暂停（没有排帧）时也唤醒一帧重绘。
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'zhiye' || disposed || !active) return;
+    syncTransparency();
+    resume();
+  });
 
   const draw = (now: number): void => {
     if (!ctx) {
       root.classList.add('is-failed');
       return;
     }
+    const transparent = syncTransparency();
     const ms = options?.preview ? options.preview.clock(now) : clockAt(now);
     const input = song;
     const lines = input?.lines ?? [];
@@ -2131,7 +2181,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
           ? { x: anchors[0].x, y: anchors[0].y, z: anchors[0].z, yaw: anchors[0].yaw, roll: anchors[0].roll }
           : { x: camX, y: camY, z: camZ, yaw: camYaw, roll: camRollRaw };
         camSegState = camSeg;
-        camStartLyric = lyricMs;
+        camStartLyric = lines[camSeg]?.songCard ? Math.max(0, startOf(camSeg)) : lyricMs;
       }
       const to = anchors[camSeg];
       const durCam = durOf(camSeg);
@@ -2155,7 +2205,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
      * 再把上一句的偏移用同一个错帧权重叠回来，追字一路是斜的，没有台阶。
      */
     const followAt = (i: number, time: number): [number, number] => {
-      if (i < 0 || i >= anchors.length) return [0, 0];
+      if (i < 0 || i >= anchors.length || lines[i]?.songCard) return [0, 0];
       const entries = lineEntries[i];
       const anchor = anchors[i];
       if (!entries || !entries.length) return [0, 0];
@@ -2395,35 +2445,38 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // 只清不填：纸色与四角压暗交给 canvas 的 CSS 背景，省掉两次满屏绘制。
     ctx.clearRect(0, 0, width, height);
-    if (settings.bgMode === 'cover' && coverReady && coverLayer) {
-      // 封面底不参与镜头：它跟云层一样是「纸」，镜头在纸上走。
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(coverLayer, 0, 0, width, height);
-    }
-    if (clouds.length > 0 && cloudBuf) {
-      // 云层不参与镜头旋转：它是「纸」本身，镜头在纸上走。
-      // 云层最贵（每帧重画 4–6 团径向渐变）：降档后隔帧、再隔 4 帧更新。
-      const cloudEvery = quality >= 2 ? 4 : quality === 1 ? 2 : 1;
-      if (cloudEvery === 1 || frameSeq % cloudEvery === 0) drawClouds(now);
-      ctx.globalAlpha = 1;
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(cloudBuf, 0, 0, width, height);
-    }
-    // 纸纹是「纸」本身：不跟镜头转、不跟字动，永远铺满整块舞台。
-    if (paperLayer) ctx.drawImage(paperLayer, 0, 0, width, height);
+    if (!transparent) {
+      // 透明背景：跳过整张「纸」——封面底、云层、纸纹与全屏翻页光带；只保留透明画布上的散字歌词。
+      if (settings.bgMode === 'cover' && coverReady && coverLayer) {
+        // 封面底不参与镜头：它跟云层一样是「纸」，镜头在纸上走。
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(coverLayer, 0, 0, width, height);
+      }
+      if (clouds.length > 0 && cloudBuf) {
+        // 云层不参与镜头旋转：它是「纸」本身，镜头在纸上走。
+        // 云层最贵（每帧重画 4–6 团径向渐变）：降档后隔帧、再隔 4 帧更新。
+        const cloudEvery = quality >= 2 ? 4 : quality === 1 ? 2 : 1;
+        if (cloudEvery === 1 || frameSeq % cloudEvery === 0) drawClouds(now);
+        ctx.globalAlpha = 1;
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(cloudBuf, 0, 0, width, height);
+      }
+      // 纸纹是「纸」本身：不跟镜头转、不跟字动，永远铺满整块舞台。
+      if (paperLayer) ctx.drawImage(paperLayer, 0, 0, width, height);
 
-    // 翻页阴影：换句的那段镜头运动里，一道极淡的光带从左扫到右。
-    // 只在 camW 途中出现（两头都是 0），力度按 sin 起落，永远不会「啪」地亮起。
-    if (camW > 0.002 && camW < 0.998 && quality < 2) {
-      const band = width * 0.42;
-      const bx = -band * 0.6 + (width + band * 1.2) * camW;
-      const a = 0.05 * Math.sin(Math.PI * camW) * (0.4 + 0.6 * paperMix());
-      const g = ctx.createLinearGradient(bx - band * 0.5, 0, bx + band * 0.5, 0);
-      g.addColorStop(0, 'rgba(255,255,255,0)');
-      g.addColorStop(0.5, `rgba(255,252,244,${a.toFixed(3)})`);
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, width, height);
+      // 翻页阴影：换句的那段镜头运动里，一道极淡的光带从左扫到右。
+      // 只在 camW 途中出现（两头都是 0），力度按 sin 起落，永远不会「啪」地亮起。
+      if (camW > 0.002 && camW < 0.998 && quality < 2) {
+        const band = width * 0.42;
+        const bx = -band * 0.6 + (width + band * 1.2) * camW;
+        const a = 0.05 * Math.sin(Math.PI * camW) * (0.4 + 0.6 * paperMix());
+        const g = ctx.createLinearGradient(bx - band * 0.5, 0, bx + band * 0.5, 0);
+        g.addColorStop(0, 'rgba(255,255,255,0)');
+        g.addColorStop(0.5, `rgba(255,252,244,${a.toFixed(3)})`);
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, width, height);
+      }
     }
 
     // 分段横线：两句之间如果歇了 6 秒以上，就在上一段的座位下方压一道极淡的横线，
@@ -2575,7 +2628,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
           if (end > tail) tail = end;
         }
         const coda = Math.max(0, Math.min(1, (lyricMs - tail - 2500) / 4200));
-        if (coda > 0.01) {
+        if (!transparent && coda > 0.01) {
           const a = coda * 0.12 * (0.4 + 0.6 * paperMix());
           ctx.fillStyle = `rgba(24,19,14,${a.toFixed(3)})`;
           ctx.fillRect(0, 0, width, height);
@@ -2592,7 +2645,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       const artist = (song?.artist ?? '').trim();
       const first = song?.lines?.[0]?.timeMs ?? 0;
       const headFade = Math.min(1, Math.max(0, (lyricMs - first - 3000) / 1200));
-      if (title && headFade > 0.01) {
+      if (title && !lines[index]?.songCard && headFade > 0.01) {
         const hs = Math.max(10, Math.min(14, width * 0.0095));
         const a2 = 0.18 * headFade * (0.5 + 0.5 * paperMix());
         ctx.save();
@@ -2822,6 +2875,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       if (disposed) return;
       active = true;
       root.classList.add('is-on');
+      syncTransparency();
       bindDrag();
       if (teardownTimer) {
         window.clearTimeout(teardownTimer);
@@ -2841,6 +2895,7 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       zoomBiasT = 1;
       unbindDrag();
       root.classList.remove('is-on');
+      releasePageTransparency();
       if (!teardownTimer) teardownTimer = window.setTimeout(teardown, TEARDOWN_MS);
     },
     pulse() {},
@@ -2872,8 +2927,13 @@ export function createZhiyeStage(options?: ZhiyeStageOptions): LumiereStage {
       teardownTimer = 0;
       offFont();
       offPlayer();
+      offTransparency();
       unbindDrag();
       sizeObserver.disconnect();
+      const host = root.closest<HTMLElement>('.ts-preview-stage');
+      root.classList.remove('is-on', 'is-lyric-transparent');
+      releasePageTransparency();
+      if (host) host.classList.remove('is-lyric-transparent');
       root.remove();
     },
   };

@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "zilux2.desktop.capsule",
+  "name": "桌面胶囊",
+  "version": "2.0.0",
+  "author": "Zilux2",
+  "description": "桌面灵动胶囊（OSD）：切歌、歌词、频谱、应用/系统音量与输出切换反馈。「设置 → 桌面胶囊」页由本插件提供，停用或卸载后胶囊立即收起并恢复系统原生音量键。",
+  "apiVersion": 1,
+  "runtime": "web",
+  "entry": "entry.js",
+  "permissions": ["desktop.capsule", "plugin.settings"],
+  "contributions": ["desktop.capsule"],
+  "tags": ["desktop", "capsule", "osd", "official"]
+}

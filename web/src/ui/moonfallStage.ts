@@ -15,7 +15,19 @@ import type { CoverColors } from './coverColors';
 import { blendMoonfall, moonfallPalette } from './moonfallPalette';
 import { lyricFontStack, onLyricFont } from './lyricFont';
 import { type MoonfallSettings, moonfallEvent, moonfallKey, readMoonfallSettings } from './moonfallSettings';
+import { isLyricEffectTransparent, onLyricEffectTransparency } from './lyricTransparency';
+import '../styles/lyricTransparencyC.css';
 type LyricLine = LumiereSongInput['lines'][number];
+type UpdateArgs = [
+  position: number,
+  playing: boolean,
+  lines: readonly LyricLine[] | undefined,
+  first: number,
+  title: string,
+  cover: CoverColors | null | undefined,
+  pulse: number | undefined,
+  interpolateHostTime: boolean | undefined,
+];
 
 // 暂停多场景路线，保留星门、星弦和星海的绘制代码，方便后续继续打磨。
 // const cameraPath = createFlight;
@@ -64,7 +76,25 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
   const screenElement = document.createElement('canvas');
   const controls = moonfallControls(screenElement);
   root.append(screenElement);
-  const surface = screenElement.getContext('2d', { alpha: false })!;
+  const surface = screenElement.getContext('2d', { alpha: true })!;
+  // 透明背景模式：每帧读取内存缓存，决定是否绘制自带的天空 / 暗场等背景层。
+  // 画布的 alpha 属性创建时就是 true，运行期只切换绘制内容，不重建上下文。
+  let transparent = false;
+  function syncTransparency() {
+    const on = isLyricEffectTransparent('moonfall');
+    const changed = transparent !== on;
+    transparent = on;
+    root.classList.toggle('is-lyric-transparent', on);
+    const host = root.parentElement;
+    if (host?.classList.contains('ts-preview-stage')) host.classList.toggle('is-lyric-transparent', on);
+    // 只有当前激活的 live 舞台才能撤掉 .lyrics-view 底色；已切走但尚未销毁的旧舞台不碰页面。
+    const view = root.closest<HTMLElement>('.lyrics-view');
+    if (view?.classList.contains('is-moonfall')) {
+      view.classList.toggle('is-lyric-transparent', on && root.classList.contains('is-on'));
+    }
+    return changed;
+  }
+  syncTransparency();
   const { PI, sin, cos, abs, atan2, exp, hypot, pow, min, max, floor, round } = Math;
   const tau = PI * 2;
   const wrap = (x: number, n = 1) => ((x % n) + n) % n;
@@ -909,7 +939,8 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
   const stencil = canvas(144, 144);
   const samplesByGlyph = new Map<string, number[][]>();
   function strokePoints(ch: string) {
-    let points = samplesByGlyph.get(ch);
+    const cacheKey = font + '\0' + ch;
+    let points = samplesByGlyph.get(cacheKey);
     if (points) return points;
     points = [];
     stencil.clearRect(0, 0, 144, 144);
@@ -923,7 +954,7 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
         if (pixels[4 * (j * 144 + i) + 3] > 64) points.push([i - 72, j - 72, noise(j * 144 + i)]);
       }
     if (samplesByGlyph.size >= 192) samplesByGlyph.clear();
-    samplesByGlyph.set(ch, points);
+    samplesByGlyph.set(cacheKey, points);
     return points;
   }
   type Material = 'step' | 'eclipse' | 'harp' | 'water';
@@ -1039,16 +1070,21 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     '"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif',
     '"KaiTi","STKaiti",serif',
   ];
-  let font = fonts[settings.font];
+  let baseFont = fonts[settings.font];
+  let font = baseFont;
   const measurements = new Map<
     string,
     { glyphs: string[]; advances: number[]; width: number; family: string }
   >();
   function metrics() {
     const cached = measurements.get(caption);
-    if (cached) return cached;
+    if (cached) {
+      font = cached.family;
+      return cached;
+    }
     const glyphs = Array.from(caption);
-    const family = lyricFontStack(font, caption, 'moonfall');
+    const family = lyricFontStack(baseFont, caption, 'moonfall');
+    font = family;
     c.font = '400 100px ' + family;
     const advances = glyphs.map(
       (ch) =>
@@ -2229,7 +2265,7 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       const item = tread(i);
       if (item.alpha > 0.002) layers.push({ depth: item.mid[3], draw: () => drawTread(item) });
     }
-    if (settings.mainMoon && focus[3] > 0.55)
+    if (!transparent && settings.mainMoon && focus[3] > 0.55)
       layers.push({
         depth: focus[3],
         draw: () => {
@@ -2264,33 +2300,38 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     }
     c = surface;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.drawImage(sky.canvas, 0, 0, W, H);
-    if (fade) {
-      c.globalAlpha = 1 - mix;
-      c.drawImage(fade.sky, 0, 0, W, H);
-      c.globalAlpha = 1;
+    if (transparent) {
+      // 只清掉上一帧，让画布保持透明；天空、暗场、星层和边角星盘全部跳过。
+      c.clearRect(0, 0, W, H);
+    } else {
+      c.drawImage(sky.canvas, 0, 0, W, H);
+      if (fade) {
+        c.globalAlpha = 1 - mix;
+        c.drawImage(fade.sky, 0, 0, W, H);
+        c.globalAlpha = 1;
+      }
+      halo(cam.cx, cam.cy, unit * 0.75, theme.shaft, 0.38);
+      if (settings.sky < 100) {
+        c.fillStyle = color('0,0,0', 1 - settings.sky * 0.01);
+        c.fillRect(0, 0, W, H);
+      }
+      if (settings.sky > 100) halo(cam.cx, cam.cy, unit * 1.1, theme.nebula, (settings.sky - 100) * 0.015);
+      if (stairsOnly && settings.ocean) polarLights();
+      starField();
+      if (settings.decor) softLayer(foreground, unit * 0.0047, 0.63);
     }
-    halo(cam.cx, cam.cy, unit * 0.75, theme.shaft, 0.38);
-    if (settings.sky < 100) {
-      c.fillStyle = color('0,0,0', 1 - settings.sky * 0.01);
-      c.fillRect(0, 0, W, H);
-    }
-    if (settings.sky > 100) halo(cam.cx, cam.cy, unit * 1.1, theme.nebula, (settings.sky - 100) * 0.015);
-    if (stairsOnly && settings.ocean) polarLights();
-    starField();
-    if (settings.decor) softLayer(foreground, unit * 0.0047, 0.63);
     c = light;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
     c.lineCap = 'round';
     if (stairsOnly) {
-      if (settings.ocean) deepSky();
+      if (!transparent && settings.ocean) deepSky();
       drawStairs();
       flightDust();
     } else {
       // 暂时停用，切回 createFlight 可恢复整段巡游。
       if (cam.z > 34) drawStairs();
-      tide();
+      if (!transparent) tide();
       harp();
       gate();
       if (secondsInFlight < 11) drawStairs();
@@ -2356,6 +2397,9 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     interpolateHostTime = false,
   ) {
     if (!active || !root.clientWidth || !root.clientHeight) return;
+    lastArgs = [position, playing, lines, first, title, cover, pulse, interpolateHostTime];
+    const repaint = syncTransparency() || forceRedraw;
+    forceRedraw = false;
     const now = performance.now();
     const resized = W !== root.clientWidth || H !== root.clientHeight || settings.quality !== renderQuality;
     if (draft) {
@@ -2366,10 +2410,12 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       }
     }
     if (dirty) {
-      font = fonts[settings.font];
+      baseFont = fonts[settings.font];
+      font = baseFont;
       measurements.clear();
       mounts.clear();
       dropGlyphSprites();
+      samplesByGlyph.clear();
     }
     const colors = settings.followCover ? cover : null;
     const coverChanged = colors !== lastCover;
@@ -2410,7 +2456,8 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       !changed &&
       !coverChanged &&
       !controls.needsFrame() &&
-      lastPosition === position
+      lastPosition === position &&
+      !repaint
     )
       return;
     mix = fade && playing ? smooth(0, 760, now - fade.start) : 1;
@@ -2459,6 +2506,16 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
     lastFrame = now;
     if (!root.classList.contains('is-painted')) root.classList.add('is-ready', 'is-content', 'is-painted');
   }
+  let lastArgs: UpdateArgs | null = null,
+    forceRedraw = false;
+  // 透明开关变化时同步根节点状态，并在暂停状态下也立即用上一帧参数重绘一次。
+  const offTransparency = onLyricEffectTransparency((id) => {
+    if (id !== 'moonfall') return;
+    syncTransparency();
+    if (!active || !lastArgs) return;
+    forceRedraw = true;
+    update(...lastArgs);
+  });
   return {
     root,
     update,
@@ -2473,11 +2530,18 @@ export function createMoonfallStage(draft?: MoonfallSettings) {
       active = false;
       controls.cancelDrag();
       root.classList.remove('is-on');
+      const view = root.closest<HTMLElement>('.lyrics-view');
+      if (view?.classList.contains('is-moonfall')) view.classList.remove('is-lyric-transparent');
     },
     dispose() {
       active = false;
+      offTransparency();
       controls.dispose();
       fade = undefined;
+      const host = root.parentElement;
+      if (host?.classList.contains('ts-preview-stage')) host.classList.remove('is-lyric-transparent');
+      const view = root.closest<HTMLElement>('.lyrics-view');
+      if (view?.classList.contains('is-moonfall')) view.classList.remove('is-lyric-transparent');
       root.remove();
       offFont();
       document.fonts.removeEventListener('loadingdone', fontsChanged);

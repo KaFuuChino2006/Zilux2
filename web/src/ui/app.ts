@@ -1,4 +1,3 @@
-import { amSettings } from './amSettings';
 /// <reference types="vite/client" />
 /**
  * 应用外壳：顶栏 / 左 rail / 墙面 / 播放条 / 弹层（搜索、设置、账号、登录）。
@@ -62,22 +61,22 @@ function observePosterCover(img: HTMLImageElement, track: OnlineTrack): void {
 }
 import {
   accountOf,
+  accountSnapshotLoaded,
   getAccounts,
   importCookie,
   logout,
-  quickAccount,
-  quickWebLogin,
   onAccountChange,
   onAccountIssue,
-  pollLogin,
   recentAccountIssues,
   refreshAccounts,
-  requestQr,
   verifyAccounts,
-  webLogin,
   type AccountSource,
-  type LoginSession,
 } from '../core/account';
+import {
+  platformLoginProviders,
+  type PlatformLoginHandle,
+  type PlatformLoginHost,
+} from '../core/pluginPlatform';
 import { fetchLibraryOverview, fetchPlaylist, refreshLibrary } from '../core/library';
 import type { LibraryPlaylist } from '../core/library';
 import {
@@ -138,6 +137,16 @@ import type { FeedKind } from '../online/client';
 import { lyricAlignEnabled, lyricAlignMode, lyricAlignTrustEnabled, setLyricAlignEnabled, setLyricAlignTrustEnabled } from '../online/lyricAlign';
 import type { OnlineSource, OnlineTrack, StreamQuality } from '../online/types';
 import { SOURCE_LABEL } from '../online/types';
+import {
+  appendPluginQuickTabContributions,
+  buildPluginFullSettingsPage,
+  onPluginQuickSettingsChanged,
+  pluginFullPages,
+  pluginQuickPageByTabKey,
+  pluginQuickPages,
+  pluginQuickTabNote,
+  renderPluginQuickTabPage,
+} from './pluginSettingsRegistry';
 
 /** 单首分析的等待上限：宿主取流+解码+STFT 再慢也不该超过这个数，超时按失败处理。 */
 const ANALYSIS_TIMEOUT_MS = 25_000;
@@ -210,12 +219,11 @@ import { createFxDailyStage, type FxDailyStage } from './fxDailyStage';
 import { createAppOutputControl, createSystemAudioPanel } from './audioOutputControls';
 import { createMicMixPanel } from './micMixPanel';
 import { buildLiveLyricsSettingsSection } from './liveLyricsOutputSettings';
+import { buildPluginSettingsSection } from './pluginSettingsSection';
 import { createShortcutRows } from './shortcutRow';
-import { airplay, disposeAirplaySubscription } from '../airplay';
-import { audioTapState, disposeAudioTap, nativeOutputHealth, setTapCastSilence, startAudioTap, stopAudioTap } from '../core/audioTap';
+import { audioTapState, disposeAudioTap, nativeOutputHealth } from '../core/audioTap';
 import { exportPlaylistJson, exportPlaylistM3u, mergePlaylist, parsePlaylist, playlistQuery, type ParsedPlaylist } from './playlistIO';
 import { disposeMetronome } from '../core/metronome';
-import { createAirplayPanel, type AirplayPanelHandle } from './airplayPanel';
 import {
   addLocalFolder,
   deleteLocalTracks,
@@ -277,7 +285,11 @@ import {
 import { buildSleepTimerPanel, completeSleepTimer, getSleepTimerState, subscribeSleepTimer } from './sleepTimer';
 import { bgLyricsCoverStyle, lumiereEffectOn, setBgLyricsCoverStyle, type BgLyricsCoverStyle } from './bgLyricsCover';
 import { fetchOptions, pageImmersiveEnabled, pageWallpaperSwitch, patchOptions, setPageWallpaper } from '../wallpaper/client';
-import { syncPageWallpaperClass } from './wallpaperLayer';
+import { hasPluginContribution } from '../core/pluginRuntime';
+import {
+  onPluginSlotsChanged, pluginQuickTabSlot, pluginQuickTabSlots, pluginRailSlot, pluginRailSlots,
+  type PluginQuickTabHandle, type PluginRailHandle, type PluginRailHost, type RegisteredPluginQuickTab, type RegisteredPluginRail,
+} from '../core/pluginSlots';
 import {
   BG_BRIGHTNESS_MAX,
   BG_BRIGHTNESS_MIN,
@@ -294,7 +306,7 @@ import {
 } from './bgLyricsCover';
 import { currentLyricDisplay, currentLyricSource, lyricGrowMode, lyricMatchMinScore, lyricOffsetOf, LYRIC_UNSUNG_PRESETS, lyricsBackgroundMode, lyricSolidColor, lyricTranslationEnabled, setLyricSolidColor, setLyricTranslationEnabled, lyricsLumiereMode, lyricUnsungColor, LyricsView, primeLyrics, setLyricGrowMode, setLyricsBackgroundMode, setLyricsLumiereMode, setLyricMatchMinScore, setLyricOffset, setLyricUnsungColor, updateCurrentLyricLine, lyricMatchText, applyLyricAlignToggle, applyLyricAlignMode, refreshLyricAlign } from './lyrics';
 import { sakuraOptions, sakuraOption, setSakuraOption, type SakuraOption } from './sakura';
-import { LUMIERE_MODES } from './lyricStage';
+import { availableLumiereModes, isLyricEffectInstalled, lyricEffectInfo, onLyricEffectsChanged } from './lyricEffectRegistry';
 import { onLyricMatch } from './lyrics';
 import { OnlineError, onOnlineChange } from '../online/client';
 import {
@@ -480,7 +492,8 @@ function createScreenPicker(scope: Disposers | null): { el: HTMLElement; setVisi
   };
 }
 import { navDockGuidePending, showNavDockGuide } from './navDockGuide';
-import { HomeView } from './home';
+import { ClassicHomeEditor } from './classicHomeEditor';
+import { setPluginActionHandlers } from '../core/pluginActivation';
 import { DiscoverView } from './discover';
 import type { DiscoverNavState } from './discover';
 import { fetchRadio, fetchRecommendedPlaylists } from '../online/discover';
@@ -519,8 +532,9 @@ import {
   type DownloadQueueView,
 } from './downloadQueue';
 import { closeQualityPicker, openDownloadMenu, openQualityPicker } from './downloadPicker';
-import type { PlayScope } from './home';
-import type { HomeCollection, HomeData, HomeSpecial, HomeSpecialKind } from './home';
+import { HomeView, type PlayScope } from './home';
+import type { HomeCallbacks, HomeCollection, HomeData, HomeSpecial, HomeSpecialKind } from './home';
+import { AccountGate, OverlayAutoClose, gainedLoginSources, type AccountGateMode } from './accountGate';
 import { openLyricPicker } from './lyricPicker';
 import { readPosterLayout, writePosterLayout, type PosterLayout } from './posterLayout';
 import { buildCommentsPanel } from './comments';
@@ -543,8 +557,7 @@ import {
   updateSnapshot,
 } from './updates';
 import { clearUpdateReminders, updateReminderState } from './updateReminders';
-import { WallpaperView } from './wallpaperView';
-import { WALLPAPER_SETTING_GROUPS, WallpaperSettingsPanel } from './wallpaperSettings';
+import { installEffectTransparencyToggle } from './lyricTransparencySheet';
 
 type WallKind = 'liked' | 'local' | 'search' | 'feed' | 'playlist' | 'recent' | 'playlists' | 'recommend' | 'moods' | 'mood' | 'smart' | 'stats';
 
@@ -599,7 +612,8 @@ interface NavSnapshot {
   /** 今日推荐整页（独立于 home/wall 的第三种舞台内容）。 */
   dailyVisible: boolean;
   wallVisible: boolean;
-  wallpaperVisible: boolean;
+  /** 当前所在的插件整页舞台层（ctx.ui.rail({ kind: 'page' }) 的 slot key），没有为 null。 */
+  pluginStage: string | null;
   wall: WallData;
   wallPager: WallPager | null;
   railActive: string | null;
@@ -724,8 +738,6 @@ interface SettingsSubnav {
 const SETTINGS_PANE_NOTES: Record<string, string> = {
   general: '全局偏好：启动画面与窗口行为、关闭/托盘方式、开机自启、语言与桌面歌词。这里的选择会影响到软件启动和退出时的表现。',
   guide: '操作说明与提示：重看任意一段导览、开关“进入新页面时显示提示”、重置全部进度。',
-  wallpaper: '动态壁纸：素材库、当前壁纸的画布/性能设置、桌面接管与暂停策略。壁纸层会盖住页面底图。',
-  osd: '桌面胶囊（灵动岛）：歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示的悬浮胶囊；可单独开关，并设置截图/录屏可见、悬停控制、歌词、频谱与系统音量键接管。',
   appearance: '外观与个性化：主题、配色、字体、界面密度、圆角与动效强度；改动会即时套到所有页面。',
   playback: '播放：播放模式、音量与输出设备、淡入淡出、无缝衔接、音质与睡眠定时。这里只影响播放链路。',
   systemAudio: '系统音频：切换 Windows 的默认播放设备，并可把 Zilux2 自己的输出立即送往指定设备；两个快捷键用途不同，这里不录制或调节系统声音。',
@@ -738,6 +750,7 @@ const SETTINGS_PANE_NOTES: Record<string, string> = {
   eq: '均衡器：10 段增益、预设与曲线拖动；改动即时作用于当前输出，可另存预设。',
   downloads: '下载：保存目录、并发数、音质、文件命名与队列行为；队列本身在快捷设置的「下载」页。',
   liveOutput: 'OBS录制/直播设置：把主界面真实的歌词效果输出到直播。通过本机固定地址的浏览器源接入 OBS，可调背景与播放效果，画面自动跟随来源尺寸。',
+  plugins: '从 GitHub 插件市场下载、安装和更新，或导入本地 .zplug / .zip 包。查看权限、依赖与启用状态。',
   updates: '更新：自动检查、更新通道、当前版本与更新日志；安装前会保留回滚备份。',
   account: '账号：网易云/QQ 登录状态、同步范围、退出登录与账号切换。',
   data: '存储：缓存占用、备份/恢复、导入导出与迁移；清理前会提示会影响哪些数据。',
@@ -746,13 +759,6 @@ const SETTINGS_PANE_NOTES: Record<string, string> = {
 
 /** 每个主分类的子选项分组。字段标签必须与构建代码里的字符串完全一致。 */
 const SETTINGS_SUBNAV: Record<string, SettingsSubGroupSpec[]> = {
-  // 壁纸设置嵌进全局设置时，用它自己这条现有机制分 9 组（滑块、键盘、溢出滚动都在这里）。
-  wallpaper: WALLPAPER_SETTING_GROUPS.map((group) => ({
-    key: group.id,
-    label: group.label,
-    contains: [`[data-group="${group.id}"]`],
-    fallback: group.id === 'basic',
-  })),
   general: [
     { key: 'startup', label: '启动', labels: ['启动欢迎页', '欢迎称呼', '欢迎副标题', '启动时最大化', '开机自启', '自启动时不显示窗口', '关闭按钮'] },
     {
@@ -1042,66 +1048,45 @@ function isPointOnText(element: HTMLElement, x: number, y: number): boolean {
   return hit;
 }
 
-/**
- * 歌词效果设置面板按需加载：这些面板只在用户点「打开调节…」时才用到，
- * 各自还带着预览/配置模块；作为独立异步块加载，首屏主包更小、解析更快。
- */
-async function openEffectSettingsPanel(mode: string): Promise<void> {
-  switch (mode) {
-    case 'am':
-      (await import('./amSettingsPanel')).openAmSettingsSheet();
-      break;
-    case 'zhiye':
-      (await import('./zhiyeSettingsPanel')).openZhiyeSettingsSheet();
-      break;
-    case 'pixel':
-      (await import('./worldSettingsPanel')).openPixelSettings();
-      break;
-    case 'candy':
-      (await import('./worldSettingsPanel')).openCandySettings();
-      break;
-    case 'signal':
-      (await import('./worldSettingsPanel')).openSignalSettings();
-      break;
-    case 'sandglint':
-      (await import('./sandglintSettingsPanel')).openSandglintSettingsSheet();
-      break;
-    case 'moonfall':
-      (await import('./moonfallSettingsPanel')).openMoonfallSettingsSheet();
-      break;
-    case 'zhaixing':
-      (await import('./zhaixingSettingsPanel')).openZhaixingSettingsSheet();
-      break;
-    case 'shijian':
-      (await import('./shijianSettingsPanel')).openShijianSettingsSheet();
-      break;
-    case 'huayu':
-      (await import('./huayuSettingsPanel')).openHuayuSettingsSheet();
-      break;
-    case 'wenflash':
-      (await import('./wenflashSettingsPanel')).openWenflashSettingsSheet();
-      break;
-    case 'overlap':
-      (await import('./overlapSettingsPanel')).openOverlapSettingsSheet();
-      break;
-    case 'flow':
-      (await import('./flowSettingsPanel')).openFlowSettingsSheet();
-      break;
-    case 'text':
-      (await import('./textSettingsPanel')).openTextSettingsSheet();
-      break;
-    case 'room':
-      (await import('./roomSettingsPanel')).openRoomSettingsSheet();
-      break;
-    case 'sakura':
-      (await import('./sakuraSettingsPanel')).openSakuraSettingsSheet();
-      break;
-    case 'vinyl':
-      (await import('./vinylSettingsPanel')).openVinylSettingsSheet();
-      break;
-    default:
-      break;
-  }
+/** 插件 rail 浮层运行时：壳负责浮层外壳、定位、外部点击与 Esc，插件只渲染内容。 */
+interface PluginPopoverRuntime {
+  slot: RegisteredPluginRail;
+  button: HTMLButtonElement;
+  pop: HTMLDivElement;
+  handle: PluginRailHandle | null;
+  open: boolean;
+}
+
+/** 插件整页舞台层运行时（ctx.ui.rail({ kind: 'page' })）：整页接管 stage。 */
+interface PluginStageRuntime {
+  slot: RegisteredPluginRail;
+  host: HTMLDivElement;
+  handle: PluginRailHandle;
+  pageName: string;
+  mountPromise: Promise<void> | null;
+}
+
+/** 手机遥控点歌：宿主转发的 playTrack 指令里只有曲目字段，这里按 OnlineTrack 严格收窄后再交给播放器。 */
+function normalizeHostTrack(raw: unknown): OnlineTrack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const source = typeof item.source === 'string' ? item.source.trim().toLowerCase() : '';
+  const id = typeof item.id === 'string' ? item.id.trim() : '';
+  const title = typeof item.title === 'string' ? item.title.trim() : '';
+  if (!source || !id || !title) return null;
+  const track: OnlineTrack = {
+    source: source as OnlineTrack['source'],
+    id,
+    title,
+    artist: typeof item.artist === 'string' ? item.artist : '',
+    album: typeof item.album === 'string' ? item.album : '',
+    durationMs: typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) ? Math.max(0, Math.round(item.durationMs)) : 0,
+    cover: typeof item.cover === 'string' ? item.cover : '',
+    playable: item.playable !== false,
+  };
+  if (item.vip === true || item.vip === false) track.vip = item.vip;
+  if (typeof item.artistId === 'string' && item.artistId) track.artistId = item.artistId;
+  return track;
 }
 
 export class App {
@@ -1109,8 +1094,13 @@ export class App {
 
   private stage: HTMLDivElement;
   private homeHost!: HTMLDivElement;
-  /** 经典首页（默认模式）。 */
+  /** GitHub 原版经典首页（整页流式布局，始终是唯一的首页页面）。 */
   private classicHome: HomeView | null = null;
+  /** 原版首页就地排版 / 主题编辑器：只叠加工具栏与主题层，不重建原版页面。 */
+  private homeEditor: ClassicHomeEditor | null = null;
+  /** 原版首页右上角的「排版」入口。 */
+  private homeLayoutFab: HTMLElement | null = null;
+  private syncHomeLayerFlags?: () => void;
   /** 档案终端（3D 玻璃场景，首次切换时才创建）。 */
   /** 当前首页模式：经典 / 档案终端。 */
   private homeData: HomeData | null = null;
@@ -1118,6 +1108,25 @@ export class App {
   private homeDataAt = 0;
   /** 首页内容指纹：算出来一样就说明没变化，不重建 DOM、不重放动画。 */
   private homeSignature = '';
+  /** 首页登录门卫：未登录引导页 / 登录后加载账号的等待页。 */
+  private accountGate: AccountGate | null = null;
+  /** 门卫当前状态（null = 不显示，首页内容可见）。 */
+  private gateMode: AccountGateMode | null = null;
+  /** 最近一次看到的「有没有平台已登录」：登录 / 退出切换时复位门卫。 */
+  private loggedInLast = false;
+  /** 已登录平台集合（逗号拼接）：识别「刚登录成功 / 又登录了一个平台」，用于自动收起登录浮层。 */
+  private loggedInSig = '';
+  /** 当前首页数据是否已按最新登录态渲染完成（门卫据此把「正在加载…」收起来）。 */
+  private homeAccountReady = false;
+  /** 在线服务超时仍未就绪 / 账号快照取不到：门卫按未登录引导展示，不再一直转圈。 */
+  private accountSnapshotTimedOut = false;
+  /** 首页数据加载的代次：被更新的一轮取代的旧结果直接丢弃。 */
+  private homeLoadToken = 0;
+  /** 同一账号组合在飞的首页加载（多条刷新路径并发时合并成一轮）。 */
+  private homeLoadTask: Promise<void> | null = null;
+  private homeLoadTaskKey: string | null = null;
+  /** 登录成功后自动收起登录浮层的计时器（用户一碰浮层就取消）。 */
+  private readonly loginAutoClose = new OverlayAutoClose(1150);
   private feedRailKey: string | null = null;
   private wallHost: HTMLDivElement;
   /** 歌曲墙 / 发现页的逐块入场（同一宿主，整页换内容时共用一套运动）。 */
@@ -1127,10 +1136,16 @@ export class App {
   /** 标准界面的「今日推荐」整页：复用原来 FX 那套（大封面 + 竖条 + 卡片网格 + 横条列表）。 */
   private dailyView!: HTMLDivElement;
   private dailyFx!: FxDailyStage;
-  /** 动态壁零散宿主与视图（不占歌曲墙，直接覆盖在 stage 上）。 */
-  private wallpaperHost: HTMLDivElement | null = null;
-  private wallpaperView: WallpaperView | null = null;
-  private wallpaperOpening = false;
+  /** 插件 rail 入口（ctx.ui.rail）：按钮、浮层、整页舞台层都由壳按注册表动态增删。 */
+  private railEl: HTMLElement | null = null;
+  private pluginRailButtons = new Map<string, { slot: RegisteredPluginRail; button: HTMLButtonElement }>();
+  private pluginPopovers = new Map<string, PluginPopoverRuntime>();
+  private pluginStages = new Map<string, PluginStageRuntime>();
+  private pluginStageOpening = false;
+  private pluginPopoverListenersBound = false;
+  /** 舞台层可见性镜像（has-home-visible / has-wall-visible / has-wallpaper-visible）：由 MutationObserver 驱动。 */
+  private syncStageVisibleFlags: () => void = () => {};
+  private stageFlagsObserver: MutationObserver | null = null;
   /** 歌曲墙右下角悬浮操作：返回顶部 / 定位当前播放。 */
   private wallShortcuts!: HTMLDivElement;
   private wallToTopBtn!: HTMLButtonElement;
@@ -1173,14 +1188,10 @@ export class App {
   private dockSuppressUntil = 0;
   /** 指针离开导航条后的收起延时：留一点缓冲，扫过边缘不会立刻闪掉。 */
   private dockHideTimer = 0;
-  /** AirPlay 投送浮层：rail「投送」按钮弹出，DOM 挂 body 上做固定定位。 */
-  private airplayPopEl: HTMLDivElement | null = null;
-  private airplayPanel: AirplayPanelHandle | null = null;
-  private airplayPopOpen = false;
-  private airplayStreaming = false;
-  /** 快捷设置「投送」页里的内嵌面板（懒创建，切页时挂载/停扫）。 */
-  private airplayQuickPanel: AirplayPanelHandle | null = null;
-  private airplayQuickActive = false;
+  /** 插件快捷页签（ctx.ui.quickTab）：句柄在首次切到该页签时创建，切走 deactivate，注销时释放。 */
+  private pluginQuickTabHandles = new Map<string, PluginQuickTabHandle>();
+  private pluginQuickTabKeys = new Set<string>();
+  private pluginQuickTabActiveKey: string | null = null;
   /** 统一切换控件内核：分段 / 开关 / 页签的滑块、键盘、ARIA 都由它接管。 */
   private switchHub: SwitchHub | null = null;
   private playerbar!: HTMLDivElement;
@@ -1349,7 +1360,6 @@ export class App {
   private windowStateDispose: (() => void) | null = null;
   private fontDispose: (() => void) | null = null;
   private readonly quickScope = new Disposers();
-  private readonly airplayUnsubscribers: Array<() => void> = [];
   /** 桌面背景歌词开启时被自动关掉的软件内歌词页；关闭开关后恢复。 */
   private backgroundLyricsSuppressedLyrics = false;
   /** 睡眠定时渐弱：当前渐弱到的音量（null 表示没有进行中的渐弱）。 */
@@ -1453,7 +1463,8 @@ export class App {
   private quickPanelOpen = false;
   private quickModeBtn!: HTMLButtonElement;
   private quickTabBtns: Record<string, HTMLButtonElement> = {};
-  private quickTab: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download' = 'cover';
+  private quickTab: string = 'cover';
+  private quickTabsBar: HTMLElement | null = null;
   private quickBody!: HTMLDivElement;
   private quickBodyInner!: HTMLDivElement;
   private quickRenderKey = '';
@@ -1508,10 +1519,13 @@ export class App {
   private readonly disposers = new Disposers();
 
   constructor() {
+    // 歌词效果由插件提供：即装即用、即卸即走，已打开的快捷设置也要同步增删选项。
+    this.disposers.add(onLyricEffectsChanged(() => {
+      if (!isLyricEffectInstalled(lyricsLumiereMode())) setLyricsLumiereMode('off');
+      if (this.quickPanelOpen) this.renderQuickBody();
+    }));
     // V3 六轨模型下载时左下角也要显示进度：这里把宿主的下载状态接到同一张卡上。
     this.disposers.add(onStemModelStatus((status) => this.updateModelDownload(status)));
-    // 启动时读一次 AM 设置，顺带把旧默认值（6s）迁成 2s 并落盘。
-    amSettings();
     // 控制色是整站主题的一部分：先按本机保存的颜色覆盖语义令牌，再建界面。
     applyAccentColor(readAccentColor());
     // 背景模糊度/取景位置也走 CSS 变量，先写入再挂载，避免首帧跳变。
@@ -1617,6 +1631,11 @@ export class App {
     (window as unknown as { __ziluxV3Lab?: typeof crossfadeV3LabSnapshot }).__ziluxV3Lab = crossfadeV3LabSnapshot;
     (window as unknown as { __ziluxV3Open?: typeof openV3MixLab }).__ziluxV3Open = openV3MixLab;
     (window as unknown as { __ziluxPlayAt?: typeof playAt }).__ziluxPlayAt = playAt;
+    // 手机遥控：播放效果清单与当前档位（只在页面内读取，宿主经 __zxr.effects 采样）。
+    (window as unknown as { __ziluxRemote?: { effects: () => Array<{ id: string; label: string; hint: string }>; currentEffect: () => string } }).__ziluxRemote = {
+      effects: () => availableLumiereModes().map((mode) => ({ id: mode.id, label: mode.label, hint: mode.hint })),
+      currentEffect: () => lyricsLumiereMode(),
+    };
     initDownloadQueue();
     this.bindHostCommands();
     // 提前绑定快捷键回执：宿主可能在用户打开设置页之前就推送注册结果。
@@ -1649,7 +1668,19 @@ export class App {
         this.pushDesktopLyrics();
         // 在线源刚就绪时补拉一次今日推荐（页面起来早于宿主推 online 的常见时序）。
         this.dailyFx?.reload();
-        if (onlineReady()) this.refreshCurrentTrackMedia();
+        if (onlineReady()) {
+          this.refreshCurrentTrackMedia();
+          // 在线服务晚到（启动等待超时、门卫已按未登录引导展示之后才就绪）：补一次账号刷新，
+          // 再按当前页面刷新（在首页就重取首页数据让门卫落定，在别的页面不把人拽回首页）。
+          if (this.accountSnapshotTimedOut) {
+            this.accountSnapshotTimedOut = false;
+            void (async () => {
+              await refreshAccounts();
+              this.syncAccount();
+              this.refreshAccountDependentViews();
+            })();
+          }
+        }
       }),
     );
     this.disposers.add(
@@ -1737,7 +1768,7 @@ export class App {
 
       toast(result.message, result.ok ? 'info' : 'error');
     });
-    this.accountDispose = onAccountChange(() => this.syncAccount());
+    this.accountDispose = onAccountChange(() => this.handleAccountChange());
     // 回到窗口时补一次登录检测（宿主每 5 分钟一次，切回来时不想等）。
     const onFocusVerify = (): void => {
       if (document.visibilityState !== 'visible') return;
@@ -1856,6 +1887,29 @@ export class App {
         if (Number.isFinite(index)) {
           this.muteTransitionCard();
           playAtHard(index);
+        }
+      }
+      else if (action === 'playTrack') {
+        // 手机遥控点歌：带着来源与歌单队列的完整曲目，直接走播放器自己的 playQueue（不再借道搜索框）。
+        const track = normalizeHostTrack(message.track);
+        if (track) {
+          const queue = (Array.isArray(message.queue) ? message.queue : [])
+            .map(normalizeHostTrack)
+            .filter((item): item is OnlineTrack => item !== null);
+          const wanted = typeof message.index === 'number' && Number.isFinite(message.index) ? Math.trunc(message.index) : 0;
+          const safe = Math.max(0, Math.min(wanted, queue.length - 1));
+          const queued = queue[safe];
+          this.muteTransitionCard();
+          if (queued && queued.source === track.source && queued.id === track.id) playQueue(queue, safe, true);
+          else playQueue([track], 0, true);
+        }
+      }
+      else if (action === 'lyricEffect') {
+        // 手机遥控切换歌词效果：与快捷设置里点选同一入口，直播帧下一拍就会带上新的效果档位。
+        const mode = typeof message.mode === 'string' ? message.mode : '';
+        if (mode === 'off' || availableLumiereModes().some((item) => item.id === mode)) {
+          setLyricsLumiereMode(mode);
+          this.syncPlayerbarAutoHide();
         }
       }
       else if (action === 'seek') {
@@ -2263,21 +2317,8 @@ export class App {
       this.root.append(zone);
     }
 
-    // 投送：只把本软件音频送去 AirPlay（页面侧取流 + 本地静音），系统其他应用不受影响。
-    this.airplayUnsubscribers.push(
-      airplay.subscribe((snapshot) => {
-        // 整台电脑投送时页面声音要留在系统混音里（宿主负责静音扬声器端点），
-        // 只投送本软件/单个 App 时才把本地输出压掉。
-        setTapCastSilence(snapshot.captureMode === 'app' || snapshot.captureMode === 'mirror');
-        if (snapshot.state === 'connecting' || snapshot.state === 'streaming') {
-          void startAudioTap();
-        } else {
-          stopAudioTap();
-        }
-      }),
-    );
-    // 页面记住的接收端延迟（可自定义，见投送面板）启动时同步给宿主，宿主默认 300ms。
-    airplay.syncLatency();
+    // 投送（AirPlay）不再是壳的内置功能：由「投送」功能插件在 ctx.ui.rail / ctx.ui.quickTab 里
+    // 注册入口与面板，并通过 ctx.host 的 airplay 端口驱动宿主；插件停用/卸载后入口与浮层随之消失。
   }
 
   /* ------------------------------------------------------------------ */
@@ -2301,18 +2342,17 @@ export class App {
     rail.addEventListener('pointerleave', closeRail);
     rail.addEventListener('focusin', openRail);
     rail.addEventListener('focusout', closeRail);
-    const items: Array<{ key: string; label: string; iconName: string; onClick: () => void }> = [
-      { key: 'home', label: '首页', iconName: 'home', onClick: () => void this.showHome() },
-      { key: 'liked', label: '我喜欢的音乐', iconName: 'heart', onClick: () => void this.showLiked() },
-      { key: 'recent', label: '最近播放', iconName: 'clock', onClick: () => void this.showRecentWall() },
-      { key: 'recommend', label: '推荐', iconName: 'sparkle', onClick: () => void this.openRecommendPage() },
-      { key: 'moods', label: '场景', iconName: 'mood', onClick: () => void this.openMoodsPage() },
-      { key: 'discover', label: '发现', iconName: 'compass', onClick: () => void this.showDiscover() },
-      { key: 'playlists', label: '我的歌单', iconName: 'list', onClick: () => this.openPlaylistsPage() },
-      { key: 'local', label: '本地曲库', iconName: 'folder', onClick: () => this.showLocal() },
-      { key: 'wallpapers', label: '动态壁纸', iconName: 'picture', onClick: () => void this.openWallpaperPage() },
-      { key: 'airplay', label: '投送', iconName: 'airplay', onClick: () => this.toggleAirplayPop() },
+    const items: Array<{ key: string; label: string; iconName: string; weight: number; onClick: () => void }> = [
+      { key: 'home', label: '首页', iconName: 'home', weight: 10, onClick: () => void this.showHome() },
+      { key: 'liked', label: '我喜欢的音乐', iconName: 'heart', weight: 15, onClick: () => void this.showLiked() },
+      { key: 'recent', label: '最近播放', iconName: 'clock', weight: 20, onClick: () => void this.showRecentWall() },
+      { key: 'recommend', label: '推荐', iconName: 'sparkle', weight: 25, onClick: () => void this.openRecommendPage() },
+      { key: 'moods', label: '场景', iconName: 'mood', weight: 30, onClick: () => void this.openMoodsPage() },
+      { key: 'discover', label: '发现', iconName: 'compass', weight: 35, onClick: () => void this.showDiscover() },
+      { key: 'playlists', label: '我的歌单', iconName: 'list', weight: 40, onClick: () => this.openPlaylistsPage() },
+      { key: 'local', label: '本地曲库', iconName: 'folder', weight: 45, onClick: () => this.showLocal() },
     ];
+    this.railEl = rail;
     this.railThumb = h('span', { class: 'rail-thumb', 'aria-hidden': 'true' });
     rail.prepend(this.railThumb);
     for (const item of items) {
@@ -2323,11 +2363,12 @@ export class App {
         h('span', { class: 'rail-label', text: item.label }),
       );
       btn.dataset.guide = `nav-${item.key}`;
+      btn.dataset.railWeight = String(item.weight);
       btn.addEventListener('click', () => {
         // 快捷设置是播放条旁的一次性浮层；一旦去别的页面，就把它收掉，
         // 避免新页面上还压着一块“上一页的设置”。
         if (this.quickPanelOpen) this.closeQuick();
-        if (item.key !== 'airplay') closeArtistPage();
+        closeArtistPage();
         item.onClick();
       });
       // 「我喜欢的音乐」与「最近播放」支持双击直接开播：单击仍然只是进入页面。
@@ -2371,14 +2412,13 @@ export class App {
     rail.append(settingsBtn);
 
     this.homeHost = h('div', { class: 'home-host' });
-    // 经典首页始终创建：它是默认模式，也是切回时的兜底。
-    this.classicHome = new HomeView({
+    const homeCallbacks: HomeCallbacks = {
       onLogin: () => this.openLogin(),
       onLiked: (source) => void this.showLiked(source),
       onPlayLiked: (source) => void this.playLikedAll(source),
       onHeartbeat: (source) => void this.playHeartbeat(source),
       onRecent: () => void this.showRecentWall(),
-      onRecommend: () => void this.openRecommendPage(),
+      onRecommend: () => this.openRecommendPage(),
       onDaily: () => void this.showDailyWall(),
       onChart: (source, id) => void this.showDiscover({ kind: 'chart', source, id }),
       onArtistSearch: (name) => void this.runDiscoverSearch(name),
@@ -2389,30 +2429,78 @@ export class App {
       onSearch: () => this.focusSearch(),
       onPlay: (tracks, index, scope, specialKind) => this.playFromHome(tracks, index, scope, specialKind),
       onPlaylist: (item) => void this.showPlaylist(item),
-    });
+    };
+    // 首页始终是 GitHub 原版经典首页（整页流式布局、原始尺寸与间距）。
+    this.classicHome = new HomeView(homeCallbacks);
     this.homeHost.append(this.classicHome.root);
-    const homePage = this.classicHome.root;
-    let lastHomeTop = homePage.scrollTop;
+    // 排版 / 主题编辑器：只叠加悬浮工具栏、选中框与主题层，原版页面 DOM 不重建、不位移。
+    this.homeEditor = new ClassicHomeEditor({
+      page: this.classicHome.root,
+      host: this.homeHost,
+      onToast: (text, kind) => toast(text, kind === 'error' ? 'error' : 'info'),
+      onOpenSettings: (key) => this.openSettingsSheet(key ?? 'general'),
+      onEditChange: (editing) => {
+        this.root.classList.toggle('is-home-tiles', editing);
+        this.homeLayoutFab?.classList.toggle('is-hidden', editing);
+        this.syncHomeLayerFlags?.();
+      },
+    });
+    // 原版首页右上角的「排版」入口。
+    const layoutFab = h('div', { class: 'home-layout-fab tile-board-actions' },
+      h('button', {
+        class: 'tile-board-btn tile-edit-toggle',
+        type: 'button',
+        text: '排版',
+        title: '进入排版模式：在原版首页上自由拖动、缩放卡片并切换插件主题',
+      }),
+    );
+    layoutFab.querySelector('button')?.addEventListener('click', () => this.homeEditor?.enter());
+    this.homeLayoutFab = layoutFab;
+    this.homeHost.append(layoutFab);
+    // 首页账号门卫：未登录时盖住首页内容、展示登录引导页；登录后加载账号数据时显示「正在加载…」。
+    this.accountGate = new AccountGate({
+      onLogin: (source) => this.openLogin(source as AccountSource | undefined),
+      onLocal: () => this.showLocal(),
+    });
+    this.homeHost.append(this.accountGate.root);
+    // 插件通过 ctx.actions.* 调用的宿主能力：播放队列、登录、设置、便捷设置、搜索、提示。
+    setPluginActionHandlers({
+      playTracks: (tracks, index = 0) => this.playFromHome(tracks as unknown as OnlineTrack[], index, 'special'),
+      openLogin: (source) => this.openLogin(source as AccountSource | undefined),
+      openSettings: (key) => this.openSettingsSheet(key ?? 'general'),
+      openQuick: (tab) => this.openQuickFromPlugin(tab),
+      focusSearch: (query) => this.focusSearchFromPlugin(query),
+      toast: (text, kind) => toast(text, kind === 'error' ? 'error' : 'info'),
+    });
     // `.app:has(.home-host…)` 这类祖先级 :has() 会让 .app 成为任意子树变动时的
     // 整树失效边界：喜欢墙 5 万节点在场时，光是把歌词页 append 到 .app 就要重算
     // 200~300ms。这里把首页状态镜像成 .app 上的普通 class，CSS 只做低成本选择。
     const syncHomeLayerFlags = (): void => {
-      const show = !isArtistPageOpen() && !this.homeHost.classList.contains('is-hidden');
+      // 门卫盖着首页时不算「首页层」：首页之前滚到一半的 home-scrolled / home-search-away
+      // 不能继续把顶栏的品牌与搜索框藏起来（门卫页的顶栏要完整露着）。
+      const show = !isArtistPageOpen()
+        && !this.homeHost.classList.contains('is-hidden')
+        && !this.homeHost.classList.contains('is-account-gate');
+      const page = this.classicHome!.root;
       this.root.classList.toggle('is-home-layer', show);
-      this.root.classList.toggle('is-home-scrolled', show && homePage.classList.contains('home-scrolled'));
-      this.root.classList.toggle('is-home-search-away', show && homePage.classList.contains('home-search-away'));
+      this.root.classList.toggle('is-home-scrolled', show && page.classList.contains('home-scrolled'));
+      this.root.classList.toggle('is-home-search-away', show && page.classList.contains('home-search-away'));
     };
+    this.syncHomeLayerFlags = syncHomeLayerFlags;
     const homeFlagsObserver = new MutationObserver(syncHomeLayerFlags);
     homeFlagsObserver.observe(this.stage, { childList: true });
     homeFlagsObserver.observe(this.homeHost, { attributes: true, attributeFilter: ['class'] });
-    homeFlagsObserver.observe(homePage, { attributes: true, attributeFilter: ['class'] });
     syncHomeLayerFlags();
+    const homePage = this.classicHome.root;
+    let lastHomeTop = homePage.scrollTop;
+    homeFlagsObserver.observe(homePage, { attributes: true, attributeFilter: ['class'] });
     homePage.addEventListener('scroll', () => {
       const top = Math.max(0, homePage.scrollTop);
       if (top === lastHomeTop) return;
       homePage.classList.toggle('home-scrolled', top > 0);
       homePage.classList.toggle('home-search-away', top > 0 && top > lastHomeTop);
       lastHomeTop = top;
+      syncHomeLayerFlags();
     }, { passive: true });
     homePage.addEventListener('wheel', event => {
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
@@ -2420,7 +2508,6 @@ export class App {
       else if (homePage.scrollTop > 0) homePage.classList.add('home-search-away');
     }, { passive: true, capture: true });
     const main = h('div', { class: 'main' }, this.stage);
-    this.wallpaperHost = h('div', { class: 'wallpaper-host is-hidden' });
     this.dailyView = h('div', { class: 'daily-view is-hidden' });
     this.dailyFx = createFxDailyStage({
       // 私人雷达只在右侧网格内部滚动，今日推荐保留封面带收起动效。
@@ -2429,16 +2516,80 @@ export class App {
       play: (list, index) => this.playWithPreviewHandoff(list, index),
     });
     this.dailyView.append(this.dailyFx.root);
-    this.stage.append(this.homeHost, this.wallHost, this.dailyView, this.wallpaperHost);
+    this.stage.append(this.homeHost, this.wallHost, this.dailyView);
+    // 舞台层的可见性镜像到 .stage 上的类（取代 `.stage:has(> .wall:not(.is-hidden))` 这类选择器）：
+    // :has() 会在舞台子树每次增删节点（例如展开列虚拟滚动复用行节点）时把锚点的后代整批标脏，
+    // 每滚一帧就整页重算一遍样式。改观察内置层与插件整页舞台层的 class 变化同步 has-*-visible。
+    const syncStageVisibleFlags = (): void => {
+      this.stage.classList.toggle('has-home-visible', !this.homeHost.classList.contains('is-hidden'));
+      this.stage.classList.toggle('has-wall-visible', !this.wallHost.classList.contains('is-hidden'));
+      this.stage.classList.toggle('has-wallpaper-visible', this.pluginStageVisible());
+    };
+    this.syncStageVisibleFlags = syncStageVisibleFlags;
+    const stageFlagsObserver = new MutationObserver(syncStageVisibleFlags);
+    stageFlagsObserver.observe(this.homeHost, { attributes: true, attributeFilter: ['class'] });
+    stageFlagsObserver.observe(this.wallHost, { attributes: true, attributeFilter: ['class'] });
+    this.stageFlagsObserver = stageFlagsObserver;
+    this.disposers.add(() => {
+      stageFlagsObserver.disconnect();
+      this.stageFlagsObserver = null;
+      this.syncStageVisibleFlags = () => {};
+    });
+    syncStageVisibleFlags();
     this.root.append(main);
     // 左侧栏退役：这套导航改成一块可拖动的悬浮 dock，位置由用户自己摆。
     rail.classList.add('nav-dock');
     this.root.append(rail);
     this.installNavDockDrag(rail);
+    // 插件槽位（ctx.ui.rail / ctx.ui.quickTab）：随注册表增删实时同步导航入口与快捷页签。
+    this.syncPluginRailSlots();
+    this.disposers.add(onPluginSlotsChanged(() => {
+      this.syncPluginRailSlots();
+      this.syncPluginQuickTabs();
+    }));
     // 窗口级动画（最大/还原/最小/关闭）走系统原生补间：宿主补回 WS_CAPTION，页面这边不参与。
     window.requestAnimationFrame(() => this.moveRailThumb(false));
     window.setTimeout(() => this.moveRailThumb(false), 160);
     this.scheduleNavDockGuide(rail);
+  }
+
+  /** 插件 ctx.actions.openQuick(tab)：内置页签、插件独立页签（plugin:<id>）或设置页签。 */
+  private openQuickFromPlugin(tab?: string): void {
+    if (!tab) {
+      this.openQuick();
+      return;
+    }
+    const builtin = ['cover', 'lyrics', 'visualizer', 'bgLyrics', 'play', 'sound', 'preview', 'transition', 'download'];
+    let target: string | null = null;
+    if (tab.startsWith('plugin:')) {
+      const page = pluginQuickPageByTabKey(tab);
+      if (page) target = `plugin:${page.pluginId}::${page.spec.key}`;
+    } else if (builtin.includes(tab) || pluginQuickTabSlot(tab)) {
+      target = tab;
+    } else {
+      const page = pluginQuickPageByTabKey(`plugin:${tab}`);
+      if (page) target = `plugin:${page.pluginId}::${page.spec.key}`;
+    }
+    if (!target) {
+      this.openSettingsSheet(tab);
+      return;
+    }
+    if (this.quickPanelOpen) {
+      this.setQuickTab(target);
+    } else {
+      this.quickTab = target;
+      this.openQuick();
+    }
+  }
+
+  private focusSearchFromPlugin(query?: string): void {
+    this.focusSearch();
+    if (!query) return;
+    window.setTimeout(() => {
+      if (!this.searchDockOpen) return;
+      this.searchInput.value = query;
+      this.searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }, 120);
   }
 
   /**
@@ -2502,7 +2653,8 @@ export class App {
     let source: HTMLElement | null = null;
     let lastTop = 0;
     let restTimer = 0;
-    const onHome = (el: HTMLElement): boolean => el.closest('.ui-page.home') !== null;
+    // 首页内容与首页门卫（登录引导 / 正在加载）各有自己的显隐规则，不走内容页的顶栏隐退逻辑。
+    const onHome = (el: HTMLElement): boolean => el.closest('.ui-page.home, .account-gate') !== null;
     const releaseSearch = (): void => {
       window.clearTimeout(restTimer);
       restTimer = 0;
@@ -3084,10 +3236,257 @@ export class App {
     });
   }
 
-  /** rail「动态壁纸」：懒创建 WallpaperView，接管 stage。 */
-  private async openWallpaperPage(): Promise<void> {
-    if (this.wallpaperOpening) return;
-    this.wallpaperOpening = true;
+  /* ------------------------------------------------------------------ */
+  /* 插件界面槽位：rail 入口 / 浮层 / 整页舞台层 / 快捷页签                  */
+  /* ------------------------------------------------------------------ */
+
+  /** 同步插件 rail 入口（ctx.ui.rail）：按注册表增删按钮；插件下线时收起它的浮层与整页。 */
+  private syncPluginRailSlots(): void {
+    const rail = this.railEl;
+    if (!rail) return;
+    const slots = pluginRailSlots();
+    const wanted = new Set(slots.map((slot) => slot.key));
+    for (const [key, entry] of [...this.pluginRailButtons]) {
+      if (wanted.has(key)) continue;
+      this.disposePluginPopover(key);
+      this.disposePluginStage(key);
+      entry.button.remove();
+      this.pluginRailButtons.delete(key);
+      this.railButtons.delete(key);
+      if (this.railActiveKey === key) this.railActiveKey = null;
+    }
+    for (const slot of slots) {
+      if (this.pluginRailButtons.has(slot.key)) continue;
+      const button = h(
+        'button',
+        { class: 'rail-btn', title: slot.spec.label, 'aria-label': slot.spec.label },
+        h('span', { class: 'rail-icon' }, icon(slot.spec.icon || 'layers', 20)),
+        h('span', { class: 'rail-label', text: slot.spec.label }),
+      );
+      button.dataset.guide = slot.spec.guide || `nav-${slot.spec.id}`;
+      button.dataset.railWeight = String(slot.spec.order ?? 60);
+      button.dataset.pluginId = slot.pluginId;
+      button.addEventListener('click', () => this.onPluginRailClick(slot.key));
+      this.insertRailButton(button, slot.spec.order ?? 60);
+      this.pluginRailButtons.set(slot.key, { slot, button });
+      this.railButtons.set(slot.key, button);
+    }
+    this.moveRailThumb(false);
+  }
+
+  /** 按权重把插件入口插进导航条（内置入口占 10–45；spacer 之后是说明 / 设置）。 */
+  private insertRailButton(button: HTMLButtonElement, weight: number): void {
+    const rail = this.railEl;
+    if (!rail) return;
+    const spacer = rail.querySelector('.rail-spacer');
+    for (const child of Array.from(rail.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const w = Number(child.dataset.railWeight ?? NaN);
+      if (Number.isFinite(w) && w > weight) {
+        rail.insertBefore(button, child);
+        return;
+      }
+    }
+    if (spacer) rail.insertBefore(button, spacer);
+    else rail.append(button);
+  }
+
+  private onPluginRailClick(key: string): void {
+    const slot = pluginRailSlot(key);
+    if (!slot) return;
+    if (this.quickPanelOpen) this.closeQuick();
+    closeArtistPage();
+    const kind = slot.spec.kind ?? 'popover';
+    if (kind === 'page') {
+      void this.openPluginStage(key);
+      return;
+    }
+    if (kind === 'action') {
+      slot.spec.onClick?.();
+      return;
+    }
+    this.togglePluginPopover(key);
+  }
+
+  private pluginStagePageName(slot: RegisteredPluginRail): string {
+    return slot.spec.pageName || `slot:${slot.pluginId.toLowerCase()}:${slot.spec.id}`;
+  }
+
+  /** 交给插件 render() 的宿主句柄：壳控制浮层/舞台层的开关与按钮状态类。 */
+  private pluginRailHost(slot: RegisteredPluginRail, button: HTMLButtonElement): PluginRailHost {
+    const kind = slot.spec.kind ?? 'popover';
+    return {
+      kind,
+      key: slot.key,
+      pageName: this.pluginStagePageName(slot),
+      isOpen: () => (kind === 'popover' ? this.pluginPopovers.get(slot.key)?.open === true : true),
+      open: () => this.openPluginPopover(slot.key),
+      close: () => this.closePluginPopover(slot.key),
+      setStreaming: (on: boolean) => { button.classList.toggle('is-streaming', !!on); },
+      setBadge: (text: string | null) => {
+        let badge = button.querySelector<HTMLElement>('.rail-badge');
+        if (!text) {
+          badge?.remove();
+          return;
+        }
+        if (!badge) {
+          badge = h('span', { class: 'rail-badge', 'aria-hidden': 'true' });
+          button.append(badge);
+        }
+        badge.textContent = text.slice(0, 6);
+      },
+    };
+  }
+
+  private togglePluginPopover(key: string): void {
+    const runtime = this.pluginPopovers.get(key);
+    if (runtime?.open) this.closePluginPopover(key);
+    else this.openPluginPopover(key);
+  }
+
+  private ensurePluginPopoverRuntime(slot: RegisteredPluginRail): PluginPopoverRuntime | null {
+    const existing = this.pluginPopovers.get(slot.key);
+    if (existing) return existing;
+    const entry = this.pluginRailButtons.get(slot.key);
+    if (!entry) return null;
+    const pop = h('div', { class: `plugin-pop${slot.spec.popoverClass ? ` ${slot.spec.popoverClass}` : ''}` }) as HTMLDivElement;
+    pop.hidden = true;
+    pop.dataset.pluginId = slot.pluginId;
+    const runtime: PluginPopoverRuntime = { slot, button: entry.button, pop, handle: null, open: false };
+    this.pluginPopovers.set(slot.key, runtime);
+    this.bindPluginPopoverListeners();
+    return runtime;
+  }
+
+  private bindPluginPopoverListeners(): void {
+    if (this.pluginPopoverListenersBound) return;
+    this.pluginPopoverListenersBound = true;
+    const onOutside = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      for (const runtime of [...this.pluginPopovers.values()]) {
+        if (!runtime.open) continue;
+        if (runtime.pop.contains(target) || runtime.button.contains(target)) continue;
+        this.closePluginPopover(runtime.slot.key);
+      }
+    };
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      for (const runtime of [...this.pluginPopovers.values()]) {
+        if (runtime.open) this.closePluginPopover(runtime.slot.key);
+      }
+    };
+    const onResize = (): void => {
+      for (const runtime of this.pluginPopovers.values()) {
+        if (runtime.open) this.positionPluginPopover(runtime);
+      }
+    };
+    document.addEventListener('pointerdown', onOutside);
+    document.addEventListener('keydown', onEscape);
+    window.addEventListener('resize', onResize);
+    this.disposers.add(() => {
+      document.removeEventListener('pointerdown', onOutside);
+      document.removeEventListener('keydown', onEscape);
+      window.removeEventListener('resize', onResize);
+      this.pluginPopoverListenersBound = false;
+    });
+  }
+
+  /** 插件浮层贴着对应 rail 按钮右侧弹出，并夹在窗口内。 */
+  private positionPluginPopover(runtime: PluginPopoverRuntime): void {
+    const { pop, button } = runtime;
+    const rect = button.getBoundingClientRect();
+    const height = pop.offsetHeight || 420;
+    const top = Math.min(Math.max(12, rect.top - 6), Math.max(12, window.innerHeight - height - 12));
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(rect.right + 14)}px`;
+  }
+
+  private openPluginPopover(key: string): void {
+    let runtime: PluginPopoverRuntime | null | undefined = this.pluginPopovers.get(key);
+    if (!runtime) {
+      const slot = pluginRailSlot(key);
+      runtime = slot ? this.ensurePluginPopoverRuntime(slot) : null;
+    }
+    if (!runtime || runtime.open) return;
+    for (const other of [...this.pluginPopovers.values()]) {
+      if (other !== runtime && other.open) this.closePluginPopover(other.slot.key);
+    }
+    if (!runtime.handle) {
+      // 首次打开才渲染：避免没用到时白跑插件的面板代码。
+      const host = this.pluginRailHost(runtime.slot, runtime.button);
+      let rendered: PluginRailHandle | HTMLElement | void;
+      try {
+        rendered = runtime.slot.spec.render?.(host);
+      } catch (error) {
+        console.warn(`[plugin-slots] ${runtime.slot.pluginId} 的浮层渲染失败`, error);
+        rendered = undefined;
+      }
+      const handle = rendered instanceof HTMLElement ? { element: rendered } : (rendered ?? null);
+      if (!handle) return;
+      runtime.handle = handle;
+      runtime.pop.append(handle.element);
+    }
+    if (!runtime.pop.isConnected) document.body.append(runtime.pop);
+    runtime.pop.hidden = false;
+    runtime.open = true;
+    this.positionPluginPopover(runtime);
+    try { runtime.handle?.activate?.(); } catch (error) { console.warn('[plugin-slots] 浮层 activate 失败', error); }
+    runtime.button.classList.add('is-on');
+  }
+
+  private closePluginPopover(key: string): void {
+    const runtime = this.pluginPopovers.get(key);
+    if (!runtime || !runtime.open) return;
+    runtime.open = false;
+    try { runtime.handle?.deactivate?.(); } catch (error) { console.warn('[plugin-slots] 浮层 deactivate 失败', error); }
+    runtime.pop.hidden = true;
+    runtime.button.classList.remove('is-on');
+  }
+
+  /** 提供浮层的插件下线：收起浮层、释放内容、移除外套（重新启用会重新渲染）。 */
+  private disposePluginPopover(key: string): void {
+    const runtime = this.pluginPopovers.get(key);
+    if (!runtime) return;
+    try { this.closePluginPopover(key); } catch { /* 清理失败不阻塞 */ }
+    try { runtime.handle?.dispose?.(); } catch (error) { console.warn('[plugin-slots] 浮层 dispose 失败', error); }
+    runtime.pop.remove();
+    this.pluginPopovers.delete(key);
+  }
+
+  /** 打开插件整页舞台层（ctx.ui.rail({ kind: 'page' })）：整页接管 stage。 */
+  private async openPluginStage(key: string): Promise<void> {
+    if (this.pluginStageOpening) return;
+    const slot = pluginRailSlot(key);
+    if (!slot || (slot.spec.kind ?? 'popover') !== 'page') {
+      // 提供这一页的插件已经不在了（历史恢复 / 卸载竞态）：安全回到首页。
+      if (this.navApplying) void this.showHome({ inPlace: true });
+      return;
+    }
+    let runtime = this.pluginStages.get(key);
+    if (!runtime) {
+      const entry = this.pluginRailButtons.get(key);
+      const button = entry?.button ?? h('button', { class: 'rail-btn' });
+      const host = h('div', { class: 'wallpaper-host plugin-stage-host is-hidden' });
+      const hostApi = this.pluginRailHost(slot, button);
+      let rendered: PluginRailHandle | HTMLElement | void;
+      try {
+        rendered = slot.spec.render?.(hostApi);
+      } catch (error) {
+        console.warn(`[plugin-slots] ${slot.pluginId} 的页面渲染失败`, error);
+        rendered = undefined;
+      }
+      const handle = rendered instanceof HTMLElement ? { element: rendered } : (rendered ?? null);
+      if (!handle) return;
+      host.append(handle.element);
+      this.stage.append(host);
+      this.stageFlagsObserver?.observe(host, { attributes: true, attributeFilter: ['class'] });
+      runtime = { slot, host, handle, pageName: this.pluginStagePageName(slot), mountPromise: null };
+      this.pluginStages.set(key, runtime);
+      this.syncStageVisibleFlags();
+    }
+    this.pluginStageOpening = true;
+    const stage = runtime;
     try {
       closeArtistPage();
       this.legacyArtistLaunch = null;
@@ -3098,33 +3497,133 @@ export class App {
       this.pageReload = null;
       this.flowLoading = false;
       this.flowPending = false;
-      // 进动态壁纸也是一次整页导航：导航条必须先退出常驻态，
+      // 进整页插件也是一次整页导航：导航条必须先退出常驻态，
       // 否则它会一直按「首页常驻」处理（右键只退场、不随光标召唤）。
       this.homeView = false;
       this.dockSetPinned?.(false);
-      // 歌词页（整窗覆盖层）先退出，否则壁零散会被它挡在下面。
+      // 歌词页（整窗覆盖层）先退出，否则插件页会被它挡在下面。
       this.closeLyrics();
       this.wallShortcuts?.classList.remove('is-visible');
-      if (!this.wallpaperHost) this.wallpaperHost = h('div', { class: 'wallpaper-host is-hidden' });
-      if (!this.wallpaperView) {
-        this.wallpaperView = new WallpaperView(() => this.openSettingsSheet('wallpaper'));
-        this.wallpaperHost.append(this.wallpaperView.root);
+      this.setRailActive(key);
+      // mount() 的同步前缀先把骨架画出来，数据在后台回来；
+      // 先把层亮出来（上一页同时沿自己的轨迹退场），数据落定时再补逐块入场。
+      if (!stage.mountPromise) {
+        try {
+          stage.mountPromise = Promise.resolve(stage.handle.mount?.());
+        } catch (error) {
+          stage.mountPromise = Promise.reject(error);
+        }
       }
-      this.setRailActive('wallpapers');
-      // mount() 的同步前缀会先把工具栏骨架画出来，数据在后台回来；
-      // 先把层亮出来（上一页同时沿自己的轨迹退场），数据落定时 reload() 的 finally 再补逐块入场。
-      const mounting = this.wallpaperView.mount();
-      await this.switchStageLayer(this.wallpaperHost);
+      const mounting = stage.mountPromise;
+      await this.switchStageLayer(stage.host);
       await mounting;
     } finally {
-      this.wallpaperOpening = false;
+      this.pluginStageOpening = false;
     }
   }
 
+  /** 当前是否有任一插件整页舞台层露着（对应 .stage.has-wallpaper-visible）。 */
+  private pluginStageVisible(): boolean {
+    for (const runtime of this.pluginStages.values()) {
+      if (!runtime.host.classList.contains('is-hidden')) return true;
+    }
+    return false;
+  }
 
-  private setRailActive(
-    kind: WallKind | 'settings' | 'home' | 'discover' | 'daily' | 'daily30' | 'wallpapers' | null,
-  ): void {
+  /** 舞台元素 → 插件整页运行时（内置层返回 null）。 */
+  private pluginStageForLayer(layer: HTMLElement | null): PluginStageRuntime | null {
+    if (!layer) return null;
+    for (const runtime of this.pluginStages.values()) {
+      if (runtime.host === layer) return runtime;
+    }
+    return null;
+  }
+
+  /** 舞台上所有可切换的层：内置三层 + 每个插件整页舞台层。 */
+  private allStageLayers(): HTMLElement[] {
+    const layers: HTMLElement[] = [];
+    if (this.homeHost) layers.push(this.homeHost);
+    if (this.wallHost) layers.push(this.wallHost);
+    if (this.dailyView) layers.push(this.dailyView);
+    for (const runtime of this.pluginStages.values()) layers.push(runtime.host);
+    return layers;
+  }
+
+  /** 提供整页的插件下线：正在看这一页就安全退回首页，然后释放页面与宿主层。 */
+  private disposePluginStage(key: string): void {
+    const runtime = this.pluginStages.get(key);
+    if (!runtime) return;
+    this.pluginStages.delete(key);
+    const active = this.stageLayer === runtime.host;
+    try { runtime.handle.dispose?.(); } catch (error) { console.warn('[plugin-slots] 舞台 dispose 失败', error); }
+    if (active) {
+      // 这一页已经不可用：不压栈，直接回首页；等切换动画收尾后再摘掉旧层。
+      runtime.host.classList.add('is-hidden');
+      this.stageLayer = null;
+      this.syncStageVisibleFlags();
+      void this.showHome({ inPlace: true }).finally(() => {
+        runtime.host.remove();
+        this.syncStageVisibleFlags();
+      });
+    } else {
+      runtime.host.remove();
+      this.syncStageVisibleFlags();
+    }
+  }
+
+  /** 懒创建插件快捷页签的内容（ctx.ui.quickTab）：句柄缓存到页签注销为止。 */
+  private ensurePluginQuickTabHandle(slot: RegisteredPluginQuickTab): PluginQuickTabHandle {
+    const existing = this.pluginQuickTabHandles.get(slot.key);
+    if (existing) return existing;
+    let handle: PluginQuickTabHandle | null = null;
+    try {
+      const rendered = slot.spec.render({ refresh: () => { if (this.quickPanelOpen) this.renderQuickBody(); } });
+      handle = rendered instanceof HTMLElement ? { element: rendered } : rendered;
+    } catch (error) {
+      console.warn(`[plugin-slots] ${slot.pluginId} 的快捷页签渲染失败`, error);
+    }
+    if (!handle || !(handle.element instanceof HTMLElement)) {
+      const fallback = h(
+        'div',
+        { class: 'quick-grid' },
+        h(
+          'div',
+          { class: 'quick-cell is-wide is-disabled' },
+          h('div', { class: 'quick-cell-title', text: '插件页签不可用' }),
+          h('div', { class: 'quick-cell-hint', text: '提供这一页的插件渲染失败或已停用。' }),
+        ),
+      );
+      handle = { element: fallback };
+    }
+    this.pluginQuickTabHandles.set(slot.key, handle);
+    return handle;
+  }
+
+  /** 离开插件快捷页签：通知插件停掉后台刷新 / 设备扫描；句柄保留，切回来复用。 */
+  private deactivatePluginQuickTab(): void {
+    const key = this.pluginQuickTabActiveKey;
+    if (!key) return;
+    this.pluginQuickTabActiveKey = null;
+    try { this.pluginQuickTabHandles.get(key)?.deactivate?.(); } catch (error) { console.warn('[plugin-slots] 快捷页签 deactivate 失败', error); }
+  }
+
+  private disposePluginQuickTab(key: string): void {
+    const handle = this.pluginQuickTabHandles.get(key);
+    this.pluginQuickTabHandles.delete(key);
+    if (this.pluginQuickTabActiveKey === key) this.pluginQuickTabActiveKey = null;
+    try { handle?.dispose?.(); } catch (error) { console.warn('[plugin-slots] 快捷页签 dispose 失败', error); }
+  }
+
+  /** 当前停留的快捷页签由已下线插件提供：释放并回退到内置「页面」页签。 */
+  private fallbackQuickTab(): void {
+    const key = this.quickTab;
+    if (key !== 'cover') this.disposePluginQuickTab(key);
+    this.quickTab = 'cover';
+    this.quickRoot?.classList.remove('is-airplay', 'is-download');
+    if (this.quickPanelOpen) this.renderQuickBody();
+  }
+
+  private setRailActive(kind: string | null): void {
     const activeKey: string | null =
       kind === 'playlist'
         ? 'playlists'
@@ -3211,7 +3710,7 @@ export class App {
       homeVisible: this.stageLayer === this.homeHost,
       dailyVisible: this.stageLayer === this.dailyView,
       wallVisible: this.stageLayer === this.wallHost,
-      wallpaperVisible: this.wallpaperHost !== null && this.stageLayer === this.wallpaperHost,
+      pluginStage: this.pluginStageForLayer(this.stageLayer)?.slot.key ?? null,
       // 冻结页面数据：离开后后台加载/收藏同步可能改写 this.wall，不能让历史快照跟着变。
       wall: {
         ...wall,
@@ -3264,7 +3763,7 @@ export class App {
       snapshot.homeVisible ? 'home' : '',
       snapshot.dailyVisible ? 'daily' : '',
       snapshot.wallVisible ? 'wall' : '',
-      snapshot.wallpaperVisible ? 'wallpaper' : '',
+      snapshot.pluginStage ? `stage:${snapshot.pluginStage}` : '',
       snapshot.wallVisible && !snapshot.discover ? wallKey : '',
       snapshot.railActive ?? '',
       snapshot.discover ? `discover:${discoverKey}` : '',
@@ -3363,7 +3862,7 @@ export class App {
     this.navApplying = true;
     // 侧键返回是直接改 is-hidden，不经过 switchStageLayer：先把每层的行内 pointer-events 清掉，
     // 否则上一轮当过「退场方」的那层回来以后仍然点不动（表现就是整个界面只有播放条能点）。
-    for (const layer of [this.homeHost, this.wallHost, this.dailyView, this.wallpaperHost]) {
+    for (const layer of this.allStageLayers()) {
       layer?.style.removeProperty('pointer-events');
     }
     try {
@@ -3383,8 +3882,8 @@ export class App {
       this.flowLoading = false;
       this.flowPending = false;
 
-      if (target.wallpaperVisible) {
-        void this.openWallpaperPage();
+      if (target.pluginStage) {
+        void this.openPluginStage(target.pluginStage);
       } else if (target.discover) {
         this.ensureDiscover();
         this.wallPager = null;
@@ -3443,6 +3942,9 @@ export class App {
         void this.switchStageLayer(this.homeHost);
         this.railActiveKey = target.railActive;
         this.paintRailActive();
+        // 返回/前进回到首页走同一套门卫判定；登录后还没为这个账号取过首页数据的，立刻补一轮。
+        this.refreshAccountGate();
+        if (this.loggedInNow() && !this.homeAccountReady) void this.loadHomeData({ animate: false });
       }
       // 覆盖层在底层页面恢复之后重新打开，避免被 renderWall/切层过程顺手关掉。
       if (target.legacyArtist) this.openLegacyArtist(target.legacyArtist);
@@ -3459,7 +3961,7 @@ export class App {
       }
       if (target.lyrics && !this.lyrics) this.openLyrics();
       // 返回/前进恢复到首页时，导航条也要回到首页的常驻态（其余页面保持隐藏待悬停）。
-      this.homeView = !target.dailyVisible && !target.wallVisible && !target.wallpaperVisible && !target.discover;
+      this.homeView = !target.dailyVisible && !target.wallVisible && !target.pluginStage && !target.discover;
       this.dockSetPinned?.(this.homeView);
     } finally {
       this.navApplying = false;
@@ -3519,7 +4021,7 @@ export class App {
         homeVisible: true,
         dailyVisible: false,
         wallVisible: false,
-        wallpaperVisible: false,
+        pluginStage: null,
         railActive: 'home',
         discover: false,
         discoverState: null,
@@ -3610,7 +4112,8 @@ export class App {
     if (!layer || layer === this.homeHost) return 'home';
     if (layer === this.wallHost) return 'wall';
     if (layer === this.dailyView) return 'daily';
-    if (layer === this.wallpaperHost) return 'wallpaper';
+    const stage = this.pluginStageForLayer(layer);
+    if (stage) return stage.pageName;
     return 'home';
   }
 
@@ -3641,7 +4144,7 @@ export class App {
     // 它的内容在退场途中不该被冻住（会看出卡顿），交给它自己的 is-hidden 处理。
     this.syncVisiblePages();
     // 其余层直接收起来，只留「正在退场」和「正在进场」两层同场。
-    for (const layer of [this.homeHost, this.wallHost, this.dailyView, this.wallpaperHost]) {
+    for (const layer of this.allStageLayers()) {
       if (layer && layer !== next && layer !== prev) layer.classList.add('is-hidden');
     }
     this.stageMotion?.cancel();
@@ -3670,26 +4173,30 @@ export class App {
     if (next) {
       next.classList.remove('is-hidden');
       next.style.pointerEvents = '';
-      // 首页自己有「每块内容单独出发」的入场（HomeView.playEnter）：整层再淡入一次会把逐块的节奏糊成一片，
-      // 看起来还是「一整块跳出来」。所以首页只负责把层亮出来，运动交给里面的内容。
-      if (next === this.homeHost) this.classicHome?.reveal();
-      else if (next === this.wallHost) this.wallEntrance?.reveal();
-      else if (next === this.wallpaperHost) this.wallpaperView?.reveal();
+      if (next === this.wallHost) this.wallEntrance?.reveal();
+      else {
+        const stage = this.pluginStageForLayer(next);
+        if (stage?.handle.reveal) {
+          try { stage.handle.reveal(); } catch (error) { console.warn('[plugin-slots] 舞台 reveal 失败', error); }
+        } else {
       // 整层视图是成百上千节点的整屏表面：带 filter blur 的关键帧会逐帧把整层重新栅格化（实测单帧 80–240ms）。
       // 只保留淡入 + 上移（合成层属性），观感仍是「同一层里浮上来」，但不再拖垮每一切换。
-      else jobs.push(enterMotion(next, { duration: MOTION.base, blur: 0 }));
+          jobs.push(enterMotion(next, { duration: MOTION.base, blur: 0 }));
+        }
+      }
     }
     if (prev) {
       prev.style.pointerEvents = 'none';
-      // 离开首页同理：逐块沿原轨迹收回去（收完或被下一次切层打断都会 resolve）。
-      const leaving =
-        prev === this.homeHost && this.classicHome
-          ? this.classicHome.playLeave()
-          : prev === this.wallHost && this.wallEntrance
-            ? this.wallEntrance.leave()
-            : prev === this.wallpaperHost && this.wallpaperView
-              ? this.wallpaperView.leave()
-              : leaveMotion(prev, { duration: MOTION.fast, rise: 8, blur: 0 });
+      const stagePrev = this.pluginStageForLayer(prev);
+      let leaving: Promise<void>;
+      if (prev === this.wallHost && this.wallEntrance) {
+        leaving = this.wallEntrance.leave();
+      } else if (stagePrev?.handle.leave) {
+        const run = stagePrev.handle.leave.bind(stagePrev.handle);
+        leaving = Promise.resolve().then(() => run()).catch(() => undefined);
+      } else {
+        leaving = leaveMotion(prev, { duration: MOTION.fast, rise: 8, blur: 0 });
+      }
       jobs.push(
         leaving.then(() => {
           if (this.stageLayer !== prev) prev.classList.add('is-hidden');
@@ -3784,13 +4291,25 @@ export class App {
     this.dockSetPinned?.(true);
     // 有缓存且没过期就直接用：切回来当场就是完整内容（入场由 HomeView.reveal() 立播），
     // 不再「先正常铺着、等网络回来再整屏重置一次」。
-    const stale = options.force === true || !this.homeData || Date.now() - this.homeDataAt > HOME_DATA_TTL;
-    // 强制刷新（登录/联网就绪）时内容通常会变多，这时重放一次入场是「内容真的来了」；
-    // 普通切回来不重放，避免整屏重置。
-    if (stale) await this.loadHomeData({ animate: options.force === true || !this.homeData });
+    const loggedIn = this.loggedInNow();
+    const stale =
+      options.force === true ||
+      !this.homeData ||
+      this.homeData.loggedIn !== loggedIn ||
+      !this.homeAccountReady ||
+      Date.now() - this.homeDataAt > HOME_DATA_TTL;
+    if (!loggedIn) {
+      // 未登录时首页内容被登录引导页盖着：不拉推荐 / 歌单，门卫就位即可。
+      this.homeAccountReady = false;
+    } else if (stale) {
+      // 强制刷新（登录/联网就绪）时内容通常会变多，这时重放一次入场是「内容真的来了」；
+      // 普通切回来不重放，避免整屏重置。
+      await this.loadHomeData({ animate: options.force === true || !this.homeData });
+    }
     this.dockSetPinned?.(true);
     // 需求：只有首页导航条常驻（放在 hideDailyView 之后，否则会被它的解除覆盖）。
     this.dockSetPinned?.(true);
+    this.refreshAccountGate();
   }
 
   /* ------------------------------------------------------------------ */
@@ -3846,8 +4365,30 @@ export class App {
    * 拉首页数据。
    * `options.animate === false`：静默刷新（页面已经亮着、内容也还在），拿到新数据只换内容不重放动画。
    */
-  private async loadHomeData(options: { animate?: boolean } = {}): Promise<void> {
+  private loadHomeData(options: { animate?: boolean } = {}): Promise<void> {
     const loggedIn = getAccounts().some((item) => item.loggedIn);
+    // 同一账号组合的一轮还在飞：直接等它，不重复发请求（登录后多条路径会同时要求刷新首页）；
+    // 平台组合变了（又登录了一个平台）就不算同一轮：另起一轮，旧结果按代次作废。
+    const key = `${loggedIn ? 1 : 0}:${this.loggedInKey()}`;
+    if (this.homeLoadTask && this.homeLoadTaskKey === key) return this.homeLoadTask;
+    const token = ++this.homeLoadToken;
+    const task = this.fetchHomeData(options, loggedIn, token).finally(() => {
+      if (this.homeLoadTask === task) {
+        this.homeLoadTask = null;
+        this.homeLoadTaskKey = null;
+      }
+    });
+    this.homeLoadTask = task;
+    this.homeLoadTaskKey = key;
+    return task;
+  }
+
+  /** 真正取数的一轮：落地前先核对代次，被更新的一轮取代的旧结果直接丢弃。 */
+  private async fetchHomeData(
+    _options: { animate?: boolean },
+    loggedIn: boolean,
+    token: number,
+  ): Promise<void> {
     const preferred = this.preferredSource();
     const collections: HomeCollection[] = [];
     const playlists: LibraryPlaylist[] = [];
@@ -4076,6 +4617,9 @@ export class App {
       loadSpecials(),
     ]);
 
+    // 加载期间账号态又变了 / 有更新的一轮在跑：这轮结果已经过时，不落地。
+    if (token !== this.homeLoadToken) return;
+
     const local = localLibrary();
     const now = new Date();
     const dailyDate = `${now.getMonth() + 1} 月 ${now.getDate()} 日 · 每天 6:00 更新`;
@@ -4097,6 +4641,9 @@ export class App {
       specials,
     };
     this.homeData = data;
+    // 原版首页重建后，把用户为各卡片选择过的插件主题重新挂回对应占位。
+    this.classicHome?.update(data);
+    this.homeEditor?.sync();
     // 空壳（一块歌单、一条最近播放都没有）多半是网络没就绪时取的：
     // 不当成有效缓存，下次回首页还会再试一次。
     const hollow =
@@ -4111,8 +4658,11 @@ export class App {
     const signature = homeSignatureOf(data);
     if (signature !== this.homeSignature) {
       this.homeSignature = signature;
-      this.classicHome?.update(data, { animate: options.animate !== false });
+      window.dispatchEvent(new Event('zilux:home-tiles-refresh'));
     }
+    // 已登录的首页数据落定：撤下门卫的「正在加载…」，首页内容登场。
+    this.homeAccountReady = loggedIn && this.loggedInNow();
+    this.refreshAccountGate();
   }
 
   /** 首页「最近播放」即时更新：刚播的歌放到最前（回到首页时再以宿主记录为准）。 */
@@ -4128,7 +4678,7 @@ export class App {
   }
 
   /** 播放「我喜欢的音乐」整列（经典首页收藏卡片的播放按钮）。 */
-  private async playLikedAll(preferred?: OnlineSource): Promise<void> {
+  async playLikedAll(preferred?: OnlineSource): Promise<void> {
     const modes = preferred
       ? sourceSupportsLikedWrite(preferred)
         ? [preferred]
@@ -4154,7 +4704,7 @@ export class App {
    * 首次回 30 首左右；开启后由 heartRadio 记录歌单/种子，队列快播完时自动再取一批
    * （不打断播放、按曲目去重、空批次 60 秒冷却）。再次点击即退出心动模式。
    */
-  private async playHeartbeat(source: OnlineSource = 'netease'): Promise<void> {
+  async playHeartbeat(source: OnlineSource = 'netease'): Promise<void> {
     if (source !== 'netease') {
       toast('心动模式目前只支持网易云音乐', 'error');
       return;
@@ -4352,7 +4902,9 @@ export class App {
       dailyLoading: false,
     };
     this.homeData = next;
-    this.classicHome?.updateDaily(next);
+    this.classicHome?.update(next);
+    this.homeEditor?.sync();
+    window.dispatchEvent(new Event('zilux:home-tiles-refresh'));
   }
 
   /** 今日推荐 / 我喜欢「融合」的平台选择浮层。 */
@@ -4728,7 +5280,7 @@ export class App {
     void this.growRoamWall();
   }
 
-  private async showRadarWall(): Promise<void> {
+  async showRadarWall(): Promise<void> {
     // 私人雷达也走「大封面 + 卡片网格」那套整页；没登录网易云时先要登录。
     if (!getAccounts().some((item) => item.loggedIn && item.source === 'netease')) {
       toast('登录网易云后才有私人雷达');
@@ -8611,10 +9163,21 @@ export class App {
       if (this.settingsReplacing) return;
       this.settingsRailBefore = null;
       dismissGuidePageTip();
-      if (railBefore === 'wallpapers' && this.wallpaperHost) {
-        this.setRailActive('wallpapers');
-        this.wallpaperHost.classList.remove('is-hidden');
-        void this.wallpaperView?.refresh();
+      if (railBefore && this.pluginRailButtons.has(railBefore)) {
+        const stage = this.pluginStages.get(railBefore);
+        if (stage) {
+          this.setRailActive(railBefore);
+          stage.host.classList.remove('is-hidden');
+          void stage.handle.refresh?.();
+          return;
+        }
+        // 设置还开着时提供这一页的插件下线了：回首页，而不是停在一个已经不存在的 rail 上。
+        this.setRailActive('home');
+        return;
+      }
+      // rail 之前停在插件整页上、但设置期间插件被停用 / 卸载（按钮与页面都已销毁）：回首页。
+      if (railBefore && railBefore.startsWith('plugin:')) {
+        this.setRailActive('home');
         return;
       }
       this.setRailActive((railBefore ?? 'home') as Parameters<typeof this.setRailActive>[0]);
@@ -9355,116 +9918,6 @@ export class App {
         });
       }
 
-      // 桌面胶囊（顶部 Acrylic 音乐 / 音频 OSD，也称灵动岛）
-      // 总开关做成和上面系统选项一样的行内切换；其余子项由 syncConditionalFields 在关闭时整行禁用。
-      const osd = section(
-        '桌面胶囊（灵动岛）',
-        toggleField(
-          '桌面胶囊（灵动岛）',
-          '歌曲切换、系统/应用音量和输出切换时在屏幕顶部显示桌面胶囊；关闭后立即收起并不再弹出，同时恢复 Windows 原生音量键反馈',
-          settings.osd.enabled,
-          (value) => {
-            patchSettings({ osd: { enabled: value } });
-            toast(value ? '已开启桌面胶囊' : '已关闭桌面胶囊');
-          },
-        ),
-        (() => {
-          const presets: {
-            label: string;
-            detail: string;
-            patch: { showLyrics: boolean; showSpectrum: boolean; hoverControls?: boolean };
-            matches: (osd: typeof now) => boolean;
-          }[] = [
-            {
-              label: '纯歌词',
-              detail: '只保留歌词与歌手信息，不自动展开播放控制或频谱',
-              patch: { showLyrics: true, showSpectrum: false, hoverControls: false },
-              matches: (osd) => osd.showLyrics && !osd.showSpectrum && !osd.hoverControls,
-            },
-            {
-              label: '歌词 + 播放控制',
-              detail: '显示歌词，鼠标悬停时展开上一首、播放/暂停、下一首与进度条',
-              patch: { showLyrics: true, showSpectrum: false, hoverControls: true },
-              matches: (osd) => osd.showLyrics && !osd.showSpectrum && osd.hoverControls,
-            },
-            {
-              label: '歌词 + 频谱',
-              detail: '同时显示当前歌词与系统真实音频频谱律动条（保留悬停播放控制设置）',
-              patch: { showLyrics: true, showSpectrum: true },
-              matches: (osd) => osd.showLyrics && osd.showSpectrum,
-            },
-          ];
-          const now = getSettings().osd;
-          const buttons = presets.map((preset) => {
-            const btn = h('button', { class: 'btn btn-sm', type: 'button', title: preset.detail, text: preset.label });
-            btn.classList.toggle('is-on', preset.matches(now));
-            btn.addEventListener('click', () => {
-              patchSettings({ osd: preset.patch });
-              buttons.forEach((item) => item.classList.remove('is-on'));
-              btn.classList.add('is-on');
-              toast(`桌面胶囊已切换为「${preset.label}」`);
-            });
-            return btn;
-          });
-          return h(
-            'div',
-            { class: 'field is-stacked' },
-            h('div', { class: 'field-label', text: '胶囊内容预设' }),
-            h('div', { class: 'playlist-io-actions' }, ...buttons),
-            h('div', { class: 'field-hint', text: '一键切换歌词、播放控制与频谱的组合，仍可在下方逐项微调。' }),
-          );
-        })(),
-        toggleField(
-          '在截图和录屏中显示',
-          '默认不出现在截图、录屏与直播画面中。开启后会撤掉窗口的捕获屏蔽，改用常驻玻璃底色（不再实时取景桌面）；关闭后恢复磨砂取景与截图隐藏',
-          settings.osd.showInScreenshots,
-          (value) => patchSettings({ osd: { showInScreenshots: value } }),
-        ),
-        toggleField(
-          '悬停展开播放控制',
-          '鼠标移到歌曲胶囊上时展开上一首、播放/暂停、下一首和可拖动进度条；移开后自动收回到简洁歌词胶囊',
-          settings.osd.hoverControls,
-          (value) => patchSettings({ osd: { hoverControls: value } }),
-        ),
-        toggleField(
-          '显示当前歌词',
-          '收起时第二行显示当前歌词（没有歌词时显示歌手），展开后同时显示歌手与歌词',
-          settings.osd.showLyrics,
-          (value) => patchSettings({ osd: { showLyrics: value } }),
-        ),
-        toggleField(
-          '显示真实音频频谱',
-          '从系统输出环回采样绘制实时律动条；捕获不可用或音频设备不支持时自动隐藏，不影响播放',
-          settings.osd.showSpectrum,
-          (value) => patchSettings({ osd: { showSpectrum: value } }),
-        ),
-        toggleField(
-          '接管系统音量键',
-          '按键盘音量/静音键时调节 Windows 系统主音量并显示 Zilux2 HUD；点击 HUD 可打开逐应用混音面板。关闭后使用 Windows 原生音量提示',
-          settings.osd.systemVolumeKeys,
-          (value) => patchSettings({ osd: { systemVolumeKeys: value } }),
-        ),
-        toggleField(
-          '全屏时自动避让',
-          '前台应用全屏时暂时隐藏胶囊，音量键仍然生效；退出全屏后下一条提示再恢复显示',
-          settings.osd.avoidFullscreen,
-          (value) => patchSettings({ osd: { avoidFullscreen: value } }),
-        ),
-        sliderField(
-          '自动收起前停留',
-          1500,
-          6000,
-          100,
-          settings.osd.holdMs,
-          (value) => patchSettings({ osd: { holdMs: value } }),
-          (value) => `${(value / 1000).toFixed(1)} 秒`,
-        ),
-        h('div', {
-          class: 'field-hint',
-          text: '悬停或操作播放控制时会自动延长停留。磨砂取景不可用时自动退回当前主题的玻璃底色，不会让弹窗消失或卡住。',
-        }),
-      );
-
       // 外观
       const glassFrost = createGlassFrostField();
       this.sheetScope?.add(glassFrost.dispose);
@@ -9924,7 +10377,7 @@ export class App {
               toast(`已退出${SOURCE_LABEL[source]}`);
               this.sheet?.close();
               this.refreshAccountDependentViews();
-            });
+            }).catch((error: unknown) => toast(`退出失败：${error instanceof Error ? error.message : String(error)}`, 'error'));
             return;
           }
           if (!cookieLogin) {
@@ -10498,13 +10951,6 @@ export class App {
           const field = fieldByLabel(sound, label);
           if (field) setControlDisabled(field, !state.playback.fadeEnabled);
         }
-        for (const label of [
-          '在截图和录屏中显示', '悬停展开播放控制', '显示当前歌词', '显示真实音频频谱',
-          '接管系统音量键', '全屏时自动避让', '自动收起前停留',
-        ]) {
-          const field = fieldByLabel(osd, label);
-          if (field) setControlDisabled(field, !state.osd.enabled);
-        }
         const vocalTail = fieldByLabel(sound, '人声尾音');
         if (vocalTail) setControlDisabled(vocalTail, !state.playback.fadeEnabled || !state.playback.fadeVocal);
         const updateMode = fieldByLabel(updatesSection, '更新方式');
@@ -10516,7 +10962,6 @@ export class App {
             previous.general.desktopLyrics !== next.general.desktopLyrics ||
             previous.playback.fadeEnabled !== next.playback.fadeEnabled ||
             previous.playback.fadeVocal !== next.playback.fadeVocal ||
-            previous.osd.enabled !== next.osd.enabled ||
             previous.updates.autoCheck !== next.updates.autoCheck) syncConditionalFields();
       });
       this.sheetScope?.add(unsubscribeConditional);
@@ -10527,23 +10972,24 @@ export class App {
         this.settingsPaneRefreshers = [];
         this.settingsSheetRoot = null;
       });
-      const wallpaperPane = (): HTMLElement => {
-        const panel = new WallpaperSettingsPanel(() => {}, true);
-        this.sheetScope?.add(() => panel.dispose());
-        void panel.mount();
-        return panel.root;
-      };
       const guidePane = () => buildGuideSettingsPanel(() => this.sheet?.close());
       const liveOutputPane = (): HTMLElement => {
         const panel = buildLiveLyricsSettingsSection();
         this.sheetScope?.add(panel.dispose);
         return panel.element;
       };
+      const pluginPages = pluginFullPages();
+      const pluginsPane = (): HTMLElement => {
+        const panel = buildPluginSettingsSection(id => pluginPages.filter(page => page.pluginId === id).map(page => ({
+          title: page.spec.title,
+          open: () => activate(`plugin:${id}::${page.spec.key}`),
+        })));
+        this.sheetScope?.add(panel.dispose);
+        return panel.element;
+      };
       const entries: SettingsEntry[] = [
         { key: 'general', label: '通用', node: general },
         { key: 'guide', label: '操作说明', node: guidePane },
-        { key: 'wallpaper', label: '动态壁纸', node: wallpaperPane },
-        { key: 'osd', label: '桌面胶囊', node: osd },
         { key: 'appearance', label: '外观', node: appearance },
         { key: 'playback', label: '播放', node: playback },
         { key: 'systemAudio', label: '系统音频', node: systemAudio },
@@ -10557,11 +11003,43 @@ export class App {
         { key: 'eq', label: '均衡器', node: buildEq },
         { key: 'downloads', label: '下载', node: downloadsSection },
         { key: 'liveOutput', label: 'OBS录制/直播设置', node: liveOutputPane },
+        { key: 'plugins', label: '插件', node: pluginsPane },
         { key: 'updates', label: '更新', node: updatesSection },
         { key: 'account', label: '账号', node: accountSection },
         { key: 'data', label: '存储', node: buildStorage },
         { key: 'developer', label: '开发者', node: developer },
       ];
+      // 插件通过 ctx.settings.page / ctx.quick.page 注册的完整设置页：自动挂进左侧导航，
+      // 点击时按需构建，样式沿用现有 .section/.field.set-row 体系。
+      for (const page of pluginPages) {
+        const pageKey = `plugin:${page.pluginId}::${page.spec.key}`;
+        if (entries.some((entry) => entry.key === pageKey)) continue;
+        entries.push({
+          key: pageKey,
+          label: page.spec.section || page.spec.title,
+          node: () => buildPluginFullSettingsPage(pageKey, this.sheetScope ?? undefined),
+        });
+      }
+      // 插件设置页随插件启停实时增删：设置弹窗开着时（例如正在「插件」页里停用 / 卸载一个功能插件），
+      // 左侧导航立刻跟着增删；正停在被撤掉的那一页时退回「插件」页，而不是留一个「插件已停用」的空壳。
+      const pluginPagesSignature = (list: ReturnType<typeof pluginFullPages>): string => list
+        .map((item) => `plugin:${item.pluginId}::${item.spec.key}:${item.spec.section || item.spec.title}`)
+        .join('|');
+      let lastPluginPagesSignature = pluginPagesSignature(pluginPages);
+      this.sheetScope?.add(onPluginQuickSettingsChanged(() => {
+        const nextPages = pluginFullPages();
+        const nextSignature = pluginPagesSignature(nextPages);
+        if (nextSignature === lastPluginPagesSignature) return;
+        lastPluginPagesSignature = nextSignature;
+        const has = (key: string): boolean => entries.some((entry) => entry.key === key && !key.startsWith('plugin:'))
+          || nextPages.some((page) => `plugin:${page.pluginId}::${page.spec.key}` === key);
+        const current = this.settingsPaneKey;
+        const target = has(current) ? current : current.startsWith('plugin:') ? 'plugins' : 'general';
+        queueMicrotask(() => {
+          if (this.sheet?.root !== this.settingsSheetRoot) return;
+          this.openSettingsSheet(target);
+        });
+      }));
       const nav = h('div', {
         class: 'settings-nav',
         role: 'tablist',
@@ -10614,12 +11092,8 @@ export class App {
         if (subnav) subnavs.set(entry.key, subnav);
         // 壁纸这页没有 section-title，decorate 会把子选项条插在第一个子面板之后；
         // 它的位置应该是整页最上面，所以挪到第一个子节点。
-        if (subnav && entry.key === 'wallpaper') {
-          const bar = node.querySelector('.settings-subtabs');
-          if (bar) node.insertBefore(bar, node.firstElementChild);
-        }
         const paneNote = SETTINGS_PANE_NOTES[entry.key];
-        if (paneNote) {
+        if (paneNote && entry.key !== 'plugins') {
           node.prepend(h('div', { class: 'settings-pane-note', text: paneNote }));
         }
         pane.append(node);
@@ -10863,7 +11337,6 @@ export class App {
         general: { label: '通用', patch: () => ({ general: { ...DEFAULT_SETTINGS.general } }) },
         appearance: { label: '外观', patch: () => ({ appearance: { ...DEFAULT_SETTINGS.appearance } }) },
         playback: { label: '播放', patch: () => ({ playback: { ...DEFAULT_SETTINGS.playback, eqGains: [...dp.eqGains] } }) },
-        osd: { label: '桌面胶囊', patch: () => ({ osd: { ...DEFAULT_SETTINGS.osd } }) },
         shortcuts: { label: '快捷键', patch: () => ({ shortcuts: { ...DEFAULT_SETTINGS.shortcuts } }) },
         downloads: { label: '下载', patch: () => ({ downloads: { ...DEFAULT_SETTINGS.downloads } }) },
         updates: { label: '更新', patch: () => ({ updates: { ...DEFAULT_SETTINGS.updates } }) },
@@ -11655,6 +12128,114 @@ export class App {
     if (this.accountPanelOpen) this.renderAccountPanel();
   }
 
+  /** 当前是否已有任一平台登录。 */
+  private loggedInNow(): boolean {
+    return getAccounts().some((item) => item.loggedIn);
+  }
+
+  /** 已登录平台集合的签名（如 'netease,qq'）：平台组合变了，首页数据就算旧了。 */
+  private loggedInKey(): string {
+    return getAccounts()
+      .filter((item) => item.loggedIn)
+      .map((item) => item.source)
+      .join(',');
+  }
+
+  /**
+   * 账号态变化（登录 / 退出 / 失效）：顶栏头像与首页门卫一起对齐。
+   * 登录态真的切换时复位首页就绪状态；退出时清掉上一个账号的首页数据，
+   * 让登录引导页重新出现。重新取首页数据由登录/退出路径调用
+   * refreshAccountDependentViews()（或之后回到首页时按登录态失配重取）完成。
+   */
+  private handleAccountChange(): void {
+    this.syncAccount();
+    const loggedIn = this.loggedInNow();
+    const sources = getAccounts().filter((item) => item.loggedIn).map((item) => item.source);
+    const sig = sources.join(',');
+    const gained = gainedLoginSources(this.loggedInSig, sources).length > 0;
+    this.loggedInSig = sig;
+    if (loggedIn !== this.loggedInLast) {
+      this.loggedInLast = loggedIn;
+      this.homeAccountReady = false;
+      this.likedCache.clear();
+      if (!loggedIn) {
+        // 退出登录：作废在飞的旧账号取数，清掉上一个账号的首页数据。
+        this.cancelLoginOverlayAutoClose();
+        this.homeLoadToken += 1;
+        this.homeLoadTask = null;
+        this.homeLoadTaskKey = null;
+        this.homeData = null;
+        this.homeSignature = '';
+        this.homeDataAt = 0;
+      }
+    }
+    if (gained) {
+      // 刚登录成功（含再登录一个平台）：账号组合变了，已渲染的首页数据就算旧了——
+      // 复位门卫就绪态（首页露着时显示「正在加载…」；在别的页面时，回首页会按失配重取）。
+      this.homeAccountReady = false;
+      // 登录浮层稍作停留后自动收起，把首页门卫的「正在加载…」露出来。
+      this.scheduleLoginOverlayAutoClose();
+      // 不依赖登录面板的回调是否还活着（浮层可能被提前关掉，或宿主校验恢复了登录态）：
+      // 首页正露着就自己补一次首页重取，否则门卫会一直停在「正在加载…」。
+      if (!this.homeHost.classList.contains('is-hidden')) void this.showHome({ force: true, inPlace: true });
+    }
+    this.refreshAccountGate();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 首页登录门卫（未登录引导页 / 登录后加载账号的等待页）               */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * 按当前登录态与首页数据是否就绪决定门卫状态：
+   *  - 未登录：账号快照还没拿到 → 「正在加载…」；拿到了 → 登录引导页；
+   *  - 已登录：首页数据还没按这个账号加载落定 → 「正在加载…」；落定 → 收起门卫，露出首页内容。
+   */
+  private refreshAccountGate(): void {
+    if (!this.accountGate) return;
+    const loggedIn = this.loggedInNow();
+    let mode: AccountGateMode | null;
+    if (!loggedIn) {
+      const known = accountSnapshotLoaded() || this.accountSnapshotTimedOut;
+      mode = known ? 'login' : 'loading';
+    } else {
+      mode = this.homeAccountReady ? null : 'loading';
+    }
+    this.applyAccountGate(mode);
+  }
+
+  private applyAccountGate(mode: AccountGateMode | null): void {
+    this.accountGate?.setMode(mode);
+    const prev = this.gateMode;
+    if (mode === prev) return;
+    this.gateMode = mode;
+    this.homeHost.classList.toggle('is-account-gate', mode !== null);
+    if (mode !== null) {
+      this.homeEditor?.exit();
+      // 门卫接手时顶栏完整露出来：清掉内容页滚动留下的隐退类（首页自身的 home-scrolled 由层标志处理）。
+      this.root.classList.remove('is-content-scrolled', 'is-search-away');
+    }
+    if (prev !== null && mode === null) {
+      // 门卫退场：首页内容登场，补一遍逐块入场（加载期间它一直被门卫盖着）。
+      this.classicHome?.reveal();
+    }
+  }
+
+  /** 登录成功后让登录浮层稍作停留再自动收起：用户看到门卫的「正在加载…」，数据回来切到首页。 */
+  private scheduleLoginOverlayAutoClose(): void {
+    const overlay = this.loginOverlay;
+    if (!overlay) return;
+    // 用户还在浮层里操作（切平台、退出登录……）就不替他关：OverlayAutoClose 监听浮层上的
+    // pointerdown / keydown 捕获，一有动静就取消。
+    this.loginAutoClose.schedule(overlay, () => {
+      if (this.loginOverlay === overlay) this.closeLogin();
+    });
+  }
+
+  private cancelLoginOverlayAutoClose(): void {
+    this.loginAutoClose.cancel();
+  }
+
   /**
    * 登录/退出之后把当前页面依赖账号的数据重新拉一遍：
    * 「我喜欢的音乐」「最近播放」「我的歌单」都会立刻反映新的登录状态，而不是停在旧数据上。
@@ -11719,7 +12300,7 @@ export class App {
           void logout(source).then(() => {
             toast('已退出');
             this.syncAccount();
-          });
+          }).catch((error: unknown) => toast(`退出失败：${error instanceof Error ? error.message : String(error)}`, 'error'));
         } else {
           this.closeAccountPanel();
           this.openLogin(source);
@@ -11758,20 +12339,28 @@ export class App {
     }
   }
 
-  /** 登录浮层：两个平台卡片 + 二维码。 */
+  /** 登录浮层：外壳只列平台并挂载当前平台插件自己渲染的登录面板（平台登录模块自管）。 */
   private openLogin(only?: AccountSource): void {
     this.closeLogin();
-    if (only && sourceLoginMode(only) === 'cookie') {
-      toast('这个平台需要导入 Cookie，请在设置 → 账号里操作');
+    const providers = platformLoginProviders();
+    const bySource = new Map(providers.map((provider) => [provider.source, provider]));
+    const sources = (accountSourceIds() as AccountSource[]).filter((id) => bySource.has(id));
+    if (only && !bySource.has(only)) {
+      if (sourceLoginMode(only) === 'cookie') toast('这个平台需要导入 Cookie，请在设置 → 账号里操作');
+      else toast(`${SOURCE_LABEL[only] ?? only} 的登录插件未启用，可在 设置 → 插件 中重新启用`);
       return;
     }
-    const sources = (accountSourceIds() as AccountSource[]).filter((id) => sourceLoginMode(id) !== 'cookie');
-    if (!sources.length) return;
-    // 左竖排选平台，右侧显示该平台的二维码与扫码方式；登录成功后不退出，方便接着登另一个平台。
+    if (!sources.length) {
+      toast('没有已启用的平台登录插件，可在 设置 → 插件 中启用');
+      return;
+    }
+    // 左竖排选平台，右侧是该平台插件自己渲染的登录面板；登录成功后不退出，方便接着登另一个平台。
     let active: AccountSource = only && sources.includes(only) ? only : sources[0];
     const nav = h('div', { class: 'login-nav', role: 'tablist', 'aria-label': '登录平台' });
     const pane = h('div', { class: 'login-pane' });
     let disposePane: (() => void) | null = null;
+    let disposeOverlay: (() => void) | null = null;
+    let closed = false;
 
     const renderNav = (): void => {
       nav.textContent = '';
@@ -11806,16 +12395,56 @@ export class App {
       }
     };
 
+    const hostFor = (source: AccountSource): PlatformLoginHost => {
+      const provider = bySource.get(source)!;
+      const meta = sourceMeta(source);
+      return {
+        source,
+        pluginId: provider.pluginId,
+        name: meta.label,
+        shortName: meta.short,
+        account: () => accountOf(source),
+        refreshAccounts: async () => {
+          await refreshAccounts();
+          this.likedCache.clear();
+          this.syncAccount();
+          this.refreshAccountDependentViews();
+        },
+        onAccountChanged: (listener) => onAccountChange((changed) => {
+          if (closed) return;
+          if (changed === null || changed === source) listener();
+        }),
+        drawQr: (canvas, content) =>
+          QRCode.toCanvas(canvas, content, { width: 152, margin: 1, color: { dark: '#101114', light: '#ffffff' } }),
+        toast: (text, kind) => toast(text, kind === 'error' ? 'error' : 'info'),
+        close: () => this.closeLogin(),
+      };
+    };
+
     const renderPane = (): void => {
       disposePane?.();
+      disposePane = null;
       pane.textContent = '';
-      const view = this.buildLoginPanel(active, () => {
-        renderNav();
-        renderPane();
-      });
-      disposePane = view.dispose;
-      this.loginPaneDispose = view.dispose;
-      pane.append(view.root);
+      const provider = bySource.get(active);
+      if (!provider) return;
+      let handle: PlatformLoginHandle | null | undefined;
+      try {
+        handle = provider.panel(hostFor(active));
+      } catch (error) {
+        console.warn('[app] 平台登录面板挂载失败', error);
+      }
+      if (!handle || !handle.root) {
+        pane.append(
+          h('div', { class: 'login-panel' },
+            h('div', { class: 'qr-note', text: `${SOURCE_LABEL[active] ?? active} 的登录面板暂时不可用` })),
+        );
+        return;
+      }
+      pane.append(handle.root);
+      const dispose = handle.dispose;
+      disposePane = () => {
+        try { dispose?.(); } catch (error) { console.warn('[app] 平台登录面板释放失败', error); }
+      };
     };
 
     const closeBtn = h('button', { class: 'icon-btn', title: '关闭' }, icon('close', 18));
@@ -11834,7 +12463,7 @@ export class App {
             'div',
             {},
             h('h1', { class: 'login-title', text: '登录音乐平台' }),
-            h('p', { class: 'login-sub', text: '选择平台后扫码登录；网易云、QQ 音乐还支持点击本机 QQ 头像直接登录。' }),
+            h('p', { class: 'login-sub', text: '选择平台后扫码登录；每个平台的登录界面与流程由该平台插件自己提供。' }),
           ),
           closeBtn,
         ),
@@ -11851,442 +12480,30 @@ export class App {
     closeBtn.addEventListener('click', () => this.closeLogin());
     skipBtn.addEventListener('click', () => this.closeLogin());
     enterBtn.addEventListener('click', () => this.closeLogin());
+    // 账号态变化（登录成功 / 退出 / 失效）：重绘平台列表状态与当前面板（面板据 host.account() 呈现已登录或未登录）。
+    const offAccount = onAccountChange(() => {
+      if (closed || this.loginOverlay !== overlay) return;
+      renderNav();
+      renderPane();
+    });
+    disposeOverlay = () => {
+      closed = true;
+      offAccount();
+    };
     this.loginOverlay = overlay;
+    this.loginPaneDispose = () => {
+      disposePane?.();
+      disposePane = null;
+      disposeOverlay?.();
+      disposeOverlay = null;
+    };
     document.body.append(overlay);
     renderNav();
     renderPane();
   }
 
-  /** 右侧面板：未登录时自动出二维码；已登录时显示账号状态，仍留在浮层里。 */
-  private buildLoginPanel(
-    source: AccountSource,
-    onAccountChanged: () => void,
-  ): { root: HTMLElement; dispose: () => void } {
-    const info = accountOf(source);
-    const cleanups: Array<() => void> = [];
-    const dispose = (): void => {
-      cleanups.forEach((fn) => fn());
-      cleanups.length = 0;
-    };
-
-    if (info.loggedIn) {
-      const logoutBtn = h('button', { class: 'btn', text: '退出登录' });
-      logoutBtn.addEventListener('click', () => {
-        void logout(source).then(() => {
-          toast(`已退出${SOURCE_LABEL[source]}`);
-          this.refreshAccountDependentViews();
-          onAccountChanged();
-        });
-      });
-      const root = h(
-        'div',
-        { class: 'login-panel login-success' },
-        h('div', { class: 'login-success-mark', text: '✓' }),
-        h('div', { class: 'login-success-title', text: `${SOURCE_LABEL[source]} 已登录` }),
-        h('div', { class: 'login-success-sub', text: info.nickname || info.userId || '登录成功' }),
-        h('div', {
-          class: 'login-success-hint',
-          text: '可以继续登录另一个平台，或点右下角「进入 Zilux2」。',
-        }),
-        logoutBtn,
-      );
-      return { root, dispose };
-    }
-
-    const qrHost = h('div', { class: 'qr-shell is-loading' });
-    const spinner = h('div', { class: 'qr-spinner' });
-    qrHost.append(spinner);
-    const note = h('div', {
-      class: 'qr-note',
-      text: source === 'qq'
-        ? '支持手机 QQ、微信、QQ 音乐 App 扫码登录'
-        : source === 'kugou'
-          ? '使用酷狗 App 扫一扫登录'
-          : source === 'soda'
-            ? '用汽水音乐 App 扫一扫；扫码接口被风控时改用下方「从本机客户端导入」'
-            : '使用手机 QQ 扫码登录网易云音乐',
-    });
-    const action = h('button', { class: 'btn is-primary', text: '刷新二维码' }) as HTMLButtonElement;
-    let session: LoginSession | null = null;
-    let timer = 0;
-    let cancelled = false;
-    let busy = false;
-    let autoTimer = 0;
-    let quickBusy = false;
-    let neteaseChannel: 'ptlogin' | 'netease' = 'ptlogin';
-    const channelButtons: HTMLButtonElement[] = [];
-    const channels = h('div', { class: 'login-qr-channels', role: 'group', 'aria-label': '扫码方式' });
-    const hints = h('div', { class: 'login-scan-hints' });
-    const syncChannels = (): void => {
-      for (const [index, button] of channelButtons.entries()) {
-        button.disabled = busy || quickBusy;
-        const selected = (index === 0) === (neteaseChannel === 'ptlogin');
-        if (selected) button.classList.add('is-on'); else button.classList.remove('is-on');
-      }
-      hints.textContent = '';
-      const labels = source === 'qq'
-        ? ['手机 QQ 扫码', '微信扫一扫', 'QQ 音乐 App 扫码']
-        : source === 'kugou'
-          ? ['酷狗 App 扫一扫']
-          : source === 'soda'
-            ? ['汽水音乐 App 扫一扫']
-            : neteaseChannel === 'ptlogin'
-              ? ['手机 QQ 扫一扫', '在手机上确认登录网易云']
-              : ['网易云音乐 App 扫一扫'];
-      hints.append(...labels.map(text => h('span', { class: 'login-scan-hint', text })));
-    };
-    const pollRequests = new Set<string>();
-
-    const stopPoll = (): void => {
-      if (timer) window.clearInterval(timer);
-      timer = 0;
-    };
-
-    const showQr = (): void => {
-      qrHost.textContent = '';
-      if (!session) return;
-      if (session.mode === 'image' && session.imageDataUrl) {
-        qrHost.append(h('img', { src: session.imageDataUrl, alt: '二维码' }));
-      } else {
-        const canvas = h('canvas', {});
-        qrHost.append(canvas);
-        void QRCode.toCanvas(canvas, session.content ?? '', {
-          width: 152,
-          margin: 1,
-          color: { dark: '#101114', light: '#ffffff' },
-        });
-      }
-      qrHost.classList.remove('is-loading', 'is-refreshing');
-      qrHost.classList.add('is-appearing');
-      window.setTimeout(() => qrHost.classList.remove('is-appearing'), 660);
-    };
-
-    const poll = async (): Promise<void> => {
-      if (!session || cancelled || quickBusy || pollRequests.has(session.key)) return;
-      const pollingSession = session;
-      pollRequests.add(pollingSession.key);
-      try {
-        const status = await pollLogin(source, session.key);
-        if (cancelled || quickBusy || session !== pollingSession) return;
-        if (status.state === 'waiting') {
-          note.textContent = status.message || '等待扫码…';
-        } else if (status.state === 'scanned') {
-          note.textContent = status.message || '已扫码，请在手机上确认';
-        } else if (status.state === 'authorized') {
-          stopPoll();
-          note.textContent = '登录成功';
-          toast(`${SOURCE_LABEL[source]} 已登录`);
-          this.syncAccount();
-          this.likedCache.clear();
-          void refreshAccounts().then(() => {
-            if (cancelled) return;
-            this.refreshAccountDependentViews();
-            onAccountChanged();
-          });
-        } else if (status.state === 'expired' || status.state === 'refused' || status.state === 'error') {
-          stopPoll();
-          note.textContent = status.message ?? (status.state === 'expired' ? '二维码已过期，请点刷新' : '登录失败');
-          action.textContent = '刷新二维码';
-        }
-      } catch (err) {
-        console.warn('[app] poll login failed', err);
-      } finally {
-        pollRequests.delete(pollingSession.key);
-      }
-    };
-
-    const start = (force = false): void => {
-      if (busy || cancelled || quickBusy) return;
-      if (session && !force) return;
-      busy = true;
-      stopPoll();
-      session = null;
-      qrHost.classList.remove('is-appearing', 'is-refreshing');
-      qrHost.classList.add('is-loading');
-      qrHost.textContent = '';
-      qrHost.append(spinner);
-      note.textContent = '正在获取二维码…';
-      action.textContent = '刷新二维码';
-      action.disabled = true;
-      syncChannels();
-
-      const primaryChannel = source === 'qq'
-        ? 'qqmusic'
-        : source === 'netease'
-          ? neteaseChannel === 'ptlogin' ? 'ptlogin' : undefined
-          : undefined;
-      void requestQr(source, primaryChannel)
-        .then((next) => {
-          if (cancelled) return;
-          session = next;
-          showQr();
-          if (!quickBusy) note.textContent = source === 'qq'
-            ? '支持手机 QQ、微信、QQ 音乐 App 扫码登录'
-            : source === 'kugou'
-              ? '使用酷狗 App 扫一扫登录'
-              : source === 'soda'
-                ? '用汽水音乐 App 扫一扫；扫码接口被风控时改用下方「从本机客户端导入」'
-                : primaryChannel === 'ptlogin'
-                  ? '使用手机 QQ 扫码登录网易云音乐'
-                  : '使用网易云音乐 App 扫一扫登录';
-          timer = window.setInterval(() => void poll(), 2000);
-        })
-        .catch(async (err: unknown) => {
-          if (cancelled) return;
-          if (source === 'qq' && primaryChannel === 'qqmusic') {
-            try {
-              const fallback = await requestQr('qq', 'ptlogin');
-              if (cancelled) return;
-              session = fallback;
-              showQr();
-              if (!quickBusy) note.textContent = '已切回手机 QQ 扫码';
-              timer = window.setInterval(() => void poll(), 2000);
-              return;
-            } catch (fallbackError) {
-              console.warn('[app] fallback qr failed', fallbackError);
-            }
-          }
-          console.warn('[app] request qr failed', err);
-          qrHost.classList.remove('is-loading');
-          const reason = err instanceof Error ? err.message : '';
-          // 拿不到码时不要留一个空白方块：直接把原因写在二维码位置，别让人以为界面卡住。
-          qrHost.textContent = '';
-          qrHost.append(
-            h(
-              'div',
-              { class: 'qr-fallback' },
-              h('div', { class: 'qr-fallback-title', text: '暂时取不到二维码' }),
-              h('div', { class: 'qr-fallback-text', text: reason || '点下面的按钮重试' }),
-              ...(source === 'soda'
-                ? [h('div', { class: 'qr-fallback-text', text: '可以先退出汽水音乐客户端，用下面的「从本机客户端导入」登录' })]
-                : []),
-            ),
-          );
-          if (!quickBusy) {
-            note.textContent = source === 'soda' && reason
-              ? `扫码接口暂不可用（${reason}），请改用下方「从本机客户端导入」或「粘贴 Cookie」`
-              : '获取二维码失败，点刷新重试';
-          }
-          action.textContent = '重新生成';
-        })
-        .finally(() => {
-          busy = false;
-          action.disabled = quickBusy;
-          syncChannels();
-        });
-    };
-
-    action.addEventListener('click', () => {
-      qrHost.classList.add('is-refreshing');
-      window.setTimeout(() => start(true), 170);
-    });
-
-    if (source === 'netease') {
-      for (const [channel, text] of [['ptlogin', 'QQ 扫码'], ['netease', '网易云 App 扫码']] as const) {
-        const button = h('button', { class: 'login-qr-channel', type: 'button', text });
-        button.addEventListener('click', () => {
-          if (busy || quickBusy || cancelled || neteaseChannel === channel) return;
-          neteaseChannel = channel;
-          syncChannels();
-          start(true);
-        });
-        channelButtons.push(button);
-        channels.append(button);
-      }
-    }
-    syncChannels();
-    const quickStatus = h('div', { class: 'login-quick-hint', role: 'status', text: '正在查找本机 QQ…' });
-    const quickAccounts = h('div', { class: 'login-quick-accounts' });
-    const quickRefresh = h('button', { class: 'login-quick-refresh', type: 'button', text: '重新检测' });
-    const quickRow = h('div', { class: 'login-quick' },
-      h('div', { class: 'login-quick-title', text: '本机 QQ 快捷登录' }), quickStatus, quickAccounts, quickRefresh);
-    // WebView2 是 Chromium，QQ 的本地快捷登录插件加载不了；没有可用头像时直接隐藏整块，
-    // 不再在扫码框旁边显示“内嵌浏览器不支持”这种技术提示。扫码登录仍然完整可用。
-    quickRow.hidden = true;
-    let detecting = false;
-    const detectQuickAccounts = async (): Promise<void> => {
-      if (cancelled || quickBusy || detecting) return;
-      detecting = true;
-      quickRefresh.disabled = true;
-      quickStatus.textContent = '正在查找本机 QQ…';
-      const info = await quickAccount(source);
-      detecting = false;
-      if (cancelled) return;
-      quickRefresh.disabled = false;
-      quickAccounts.textContent = '';
-      const hasQuickAccounts = info.available && (info.accounts?.length ?? 0) > 0;
-      quickRow.hidden = !hasQuickAccounts;
-      quickStatus.textContent = hasQuickAccounts ? '选择头像直接登录' : '未检测到可用 QQ，请扫码登录';
-      for (const account of info.accounts ?? []) {
-        const avatar = h('img', { class: 'login-quick-avatar', src: account.avatarUrl, alt: account.nickname, referrerpolicy: 'no-referrer' });
-        const button = h(
-          'button',
-          { class: 'login-quick-btn', type: 'button', title: '用本机 QQ 直接登录' },
-          avatar,
-          h(
-            'div',
-            { class: 'login-quick-text' },
-            h('div', { class: 'login-quick-name', text: account.nickname || '本机 QQ' }),
-            h('div', { class: 'login-quick-hint', text: '点击直接登录' }),
-          ),
-        );
-        button.addEventListener('click', async () => {
-          if (quickBusy || cancelled) return;
-          quickBusy = true;
-          syncChannels();
-          stopPoll();
-          action.disabled = true;
-          quickRefresh.disabled = true;
-          quickAccounts.querySelectorAll('button').forEach((item) => { item.disabled = true; });
-          button.classList.add('is-loading');
-          note.textContent = '正在用本机 QQ 登录…';
-          try {
-            await quickWebLogin(source, account.id);
-            await refreshAccounts();
-            if (cancelled) return;
-            note.textContent = '登录成功';
-            toast(`${SOURCE_LABEL[source]} 已登录`);
-            this.refreshAccountDependentViews();
-            onAccountChanged();
-          } catch (err: unknown) {
-            if (cancelled) return;
-            note.textContent = err instanceof Error ? err.message : '快捷登录未完成，请重试或扫码登录';
-            if (session && !timer) timer = window.setInterval(() => void poll(), 2000);
-          } finally {
-            quickBusy = false;
-            syncChannels();
-            action.disabled = busy;
-            quickRefresh.disabled = false;
-            button.classList.remove('is-loading');
-            quickAccounts.querySelectorAll('button').forEach((item) => { item.disabled = false; });
-          }
-        });
-        quickAccounts.append(button);
-      }
-    };
-    quickRefresh.addEventListener('click', () => void detectQuickAccounts());
-    // 汽水音乐没有网页/QQ 快捷登录，只有 App 扫码与本机客户端导入两条路，别在它下面探测本机 QQ。
-    if (source !== 'soda') void detectQuickAccounts();
-    const cookieBtn = source === 'kugou'
-      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '导入 Cookie' })
-      : null;
-    cookieBtn?.addEventListener('click', () => {
-      const cookie = window.prompt('粘贴浏览器里的酷狗 Cookie（需要 token、userid）', '');
-      if (!cookie || !cookie.trim()) return;
-      void this.importCookieFor(source, cookie.trim())
-        .then(() => {
-          toast('酷狗 Cookie 已导入');
-          onAccountChanged();
-        })
-        .catch((error: unknown) => {
-          toast(`导入失败：${error instanceof Error ? error.message : String(error)}`, 'error');
-        });
-    });
-    const sodaImportBtn = source === 'soda'
-      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '从本机客户端导入' })
-      : null;
-    sodaImportBtn?.addEventListener('click', () => {
-      if (sodaImportBtn.disabled) return;
-      sodaImportBtn.disabled = true;
-      note.textContent = '正在读取本机汽水登录态（需要先退出汽水音乐客户端）…';
-      void webLogin('soda' as AccountSource)
-        .then(async () => {
-          await refreshAccounts();
-          if (cancelled) return;
-          toast('已导入汽水音乐登录态');
-          this.refreshAccountDependentViews();
-          onAccountChanged();
-        })
-        .catch((error: unknown) => {
-          if (cancelled) return;
-          note.textContent = `导入失败：${error instanceof Error ? error.message : String(error)}`;
-        })
-        .finally(() => {
-          sodaImportBtn.disabled = false;
-        });
-    });
-    const sodaCookieBtn = source === 'soda'
-      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '粘贴 Cookie' })
-      : null;
-    sodaCookieBtn?.addEventListener('click', () => {
-      const cookie = window.prompt('粘贴 api.qishui.com 的 Cookie（至少包含 sessionid）', '');
-      if (!cookie || !cookie.trim()) return;
-      void importCookie('soda' as AccountSource, cookie.trim())
-        .then(async () => {
-          await refreshAccounts();
-          if (cancelled) return;
-          toast('汽水音乐 Cookie 已导入');
-          this.refreshAccountDependentViews();
-          onAccountChanged();
-        })
-        .catch((error: unknown) => {
-          if (cancelled) return;
-          toast(`导入失败：${error instanceof Error ? error.message : String(error)}`, 'error');
-        });
-    });
-    // 客户端在跑时 cookie 库被独占。「关闭客户端并导入」把用户从托盘里找退出的活儿也省了。
-    const sodaForceBtn = source === 'soda'
-      ? h('button', { class: 'login-quick-refresh', type: 'button', text: '关闭汽水音乐并导入' })
-      : null;
-    sodaForceBtn?.addEventListener('click', () => {
-      if (sodaForceBtn.disabled) return;
-      if (typeof window.confirm === 'function'
-        && !window.confirm('会先关闭正在运行的汽水音乐客户端，再导入它的登录态。继续？')) {
-        return;
-      }
-      sodaForceBtn.disabled = true;
-      sodaImportBtn && (sodaImportBtn.disabled = true);
-      note.textContent = '正在关闭汽水音乐并读取登录态…';
-      void webLogin('soda' as AccountSource, true)
-        .then(async () => {
-          await refreshAccounts();
-          if (cancelled) return;
-          toast('已导入汽水音乐登录态');
-          this.refreshAccountDependentViews();
-          onAccountChanged();
-        })
-        .catch((error: unknown) => {
-          if (cancelled) return;
-          note.textContent = `导入失败：${error instanceof Error ? error.message : String(error)}`;
-        })
-        .finally(() => {
-          sodaForceBtn.disabled = false;
-          sodaImportBtn && (sodaImportBtn.disabled = false);
-        });
-    });
-    const sodaActions = sodaImportBtn || sodaCookieBtn
-      ? h(
-        'div',
-        { class: 'login-qr-channels', role: 'group', 'aria-label': '汽水登录兜底' },
-        ...(sodaImportBtn ? [sodaImportBtn] : []),
-        ...(sodaCookieBtn ? [sodaCookieBtn] : []),
-        ...(sodaForceBtn ? [sodaForceBtn] : []),
-      )
-      : null;
-    const root = h(
-      'div',
-      { class: 'login-panel' },
-      ...(source === 'netease' ? [channels] : []),
-      ...(cookieBtn ? [cookieBtn] : []),
-      ...(sodaActions ? [sodaActions] : []),
-      // 汽水只有 App 扫码这一条扫码路，QQ 头像快捷登录在它这儿没有意义：
-      // 整行不挂进 DOM（hidden 属性会被 .login-quick 的 display:flex 盖掉）。
-      h('div', { class: 'login-qr-row' }, qrHost, ...(source === 'soda' ? [] : [quickRow])),
-      note,
-      action,
-      hints,
-    );
-
-    autoTimer = window.setTimeout(() => start(), 160);
-    cleanups.push(() => {
-      cancelled = true;
-      stopPoll();
-      window.clearTimeout(autoTimer);
-    });
-    return { root, dispose };
-  }
-
   private closeLogin(): void {
+    this.cancelLoginOverlayAutoClose();
     this.loginPaneDispose?.();
     this.loginPaneDispose = null;
     if (!this.loginOverlay) return;
@@ -13201,117 +13418,6 @@ export class App {
     this.disposers.add(() => document.removeEventListener('pointerdown', onUpNextOutside));
   }
 
-  /* ------------------------------------------------------------------ */
-  /* AirPlay 投送                                                        */
-  /* ------------------------------------------------------------------ */
-
-  /** 首次打开时才创建浮层并订阅宿主状态，避免无宿主浏览器预览里白跑。 */
-  private ensureAirplayPop(): HTMLDivElement {
-    if (this.airplayPopEl) return this.airplayPopEl;
-    const pop = h('div', { class: 'airplay-pop' }) as HTMLDivElement;
-    pop.hidden = true;
-    const panel = createAirplayPanel({
-      variant: 'popover',
-      onRequestClose: () => this.closeAirplayPop(),
-    });
-    pop.append(panel.element);
-    document.body.append(pop);
-    this.airplayPopEl = pop;
-    this.airplayPanel = panel;
-    this.airplayUnsubscribers.push(
-      airplay.subscribe((snapshot) => {
-        const streaming = snapshot.actives.length > 0;
-        if (streaming !== this.airplayStreaming) {
-          this.airplayStreaming = streaming;
-          this.railButtons.get('airplay')?.classList.toggle('is-streaming', streaming);
-        }
-      }),
-    );
-    const onAirplayOutside = (event: PointerEvent): void => {
-      if (!this.airplayPopOpen) return;
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (pop.contains(target)) return;
-      if (this.railButtons.get('airplay')?.contains(target)) return;
-      this.closeAirplayPop();
-    };
-    const onAirplayEscape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || !this.airplayPopOpen) return;
-      this.closeAirplayPop();
-    };
-    document.addEventListener('pointerdown', onAirplayOutside);
-    document.addEventListener('keydown', onAirplayEscape);
-    this.disposers.add(() => {
-      document.removeEventListener('pointerdown', onAirplayOutside);
-      document.removeEventListener('keydown', onAirplayEscape);
-    });
-    const onAirplayResize = (): void => {
-      if (this.airplayPopOpen) this.positionAirplayPop();
-    };
-    window.addEventListener('resize', onAirplayResize);
-    this.disposers.add(() => window.removeEventListener('resize', onAirplayResize));
-    return pop;
-  }
-
-  /** 浮层贴着 rail「投送」按钮右侧弹出，并夹在窗口内。 */
-  private positionAirplayPop(): void {
-    const pop = this.airplayPopEl;
-    const button = this.railButtons.get('airplay');
-    if (!pop || !button) return;
-    const rect = button.getBoundingClientRect();
-    const height = pop.offsetHeight || 420;
-    const top = Math.min(Math.max(12, rect.top - 6), Math.max(12, window.innerHeight - height - 12));
-    pop.style.top = `${Math.round(top)}px`;
-    pop.style.left = `${Math.round(rect.right + 14)}px`;
-  }
-
-  private openAirplayPop(): void {
-    if (this.airplayPopOpen) return;
-    const pop = this.ensureAirplayPop();
-    this.airplayPopOpen = true;
-    pop.hidden = false;
-    this.positionAirplayPop();
-    this.airplayPanel?.activate();
-    this.railButtons.get('airplay')?.classList.add('is-on');
-  }
-
-  private closeAirplayPop(): void {
-    if (!this.airplayPopOpen) return;
-    this.airplayPopOpen = false;
-    this.airplayPanel?.deactivate();
-    if (this.airplayPopEl) this.airplayPopEl.hidden = true;
-    this.railButtons.get('airplay')?.classList.remove('is-on');
-  }
-
-  private toggleAirplayPop(): void {
-    if (this.airplayPopOpen) this.closeAirplayPop();
-    else this.openAirplayPop();
-  }
-
-  /** 快捷设置「投送」页的内嵌面板：懒创建，DOM 复用到每次切换。 */
-  private ensureAirplayQuickPanel(): AirplayPanelHandle {
-    if (this.airplayQuickPanel) return this.airplayQuickPanel;
-    const panel = createAirplayPanel({ variant: 'settings' });
-    panel.element.classList.add('is-quick');
-    this.airplayQuickPanel = panel;
-    this.airplayUnsubscribers.push(
-      airplay.subscribe((snapshot) => {
-        const streaming = snapshot.actives.length > 0;
-        if (streaming === this.airplayStreaming) return;
-        this.airplayStreaming = streaming;
-        this.railButtons.get('airplay')?.classList.toggle('is-streaming', streaming);
-      }),
-    );
-    return panel;
-  }
-
-  /** 离开「投送」页时停掉扫描；面板 DOM 留着，切回来直接复用。 */
-  private deactivateAirplayQuick(): void {
-    if (!this.airplayQuickActive) return;
-    this.airplayQuickActive = false;
-    this.airplayQuickPanel?.deactivate();
-  }
-
   private buildQuickSettings(): void {
     this.quickModeBtn = h('button', { class: 'quick-mode', title: '播放模式' }, icon('repeat', 15), h('span', { text: '列表循环' }));
     this.quickModeBtn.addEventListener('pointerdown', (event) => {
@@ -13322,12 +13428,11 @@ export class App {
     });
 
     // 底部五个选项只在快捷设置这个小窗口内切换内容，不再从侧边打开整页
-    const tab = (
-      key: 'cover' | 'lyrics' | 'visualizer' | 'bgLyrics' | 'play' | 'sound' | 'preview' | 'transition' | 'airplay' | 'download',
-      label: string,
-    ): HTMLButtonElement => {
+    // 内置页签权重占 10–90；ctx.ui.quickTab 注册的页签按自己的 order 插入（缺省 100，排在最后）。
+    const tab = (key: string, label: string, weight: number): HTMLButtonElement => {
       const button = h('button', { class: 'quick-tab', type: 'button', text: label });
       button.dataset.guide = `quick-tab-${key}`;
+      button.dataset.tabWeight = String(weight);
       this.quickTabBtns[key] = button;
       button.addEventListener('click', () => {
         this.setQuickTab(key);
@@ -13337,16 +13442,17 @@ export class App {
     const tabs = h(
       'div',
       { class: 'quick-tabs' },
-      tab('cover', '页面'),
-      tab('lyrics', '歌词'),
-      tab('visualizer', '可视化'),
-      tab('bgLyrics', '词幕'),
-      tab('play', '播放'),
-      tab('sound', '音效'),
-      tab('preview', '试听'),
-      tab('transition', '过渡'),
-      tab('download', '下载'),
+      tab('cover', '页面', 10),
+      tab('lyrics', '歌词', 20),
+      tab('visualizer', '可视化', 30),
+      tab('bgLyrics', '词幕', 40),
+      tab('play', '播放', 50),
+      tab('sound', '音效', 60),
+      tab('preview', '试听', 70),
+      tab('transition', '过渡', 80),
+      tab('download', '下载', 90),
     );
+    this.quickTabsBar = tabs;
     // 分页栏的白色胶囊（.quick-thumb）与宽度跟随由 switchControl.ts 统一注入、观察、补位。
 
     this.quickBodyInner = h('div', { class: 'quick-body-inner' });
@@ -13356,6 +13462,17 @@ export class App {
     this.quickNow = this.buildQuickNow();
     this.quickNow.dataset.guide = 'quick-now';
     tabs.dataset.guide = 'quick-tabs';
+    // 插件注册/撤销便捷设置页签时，同步底部页签条；面板开着就原地重建内容。
+    this.syncPluginQuickTabs();
+    this.disposers.add(onPluginQuickSettingsChanged(() => {
+      this.syncPluginQuickTabs();
+      if (this.quickPanelOpen) this.renderQuickBody();
+    }));
+    const onPluginQuickRefresh = (): void => {
+      if (this.quickPanelOpen) this.renderQuickBody();
+    };
+    window.addEventListener('zilux:plugin-quick-refresh', onPluginQuickRefresh);
+    this.disposers.add(() => window.removeEventListener('zilux:plugin-quick-refresh', onPluginQuickRefresh));
     const settingsLink = h(
       'button',
       {
@@ -13596,6 +13713,9 @@ export class App {
 
   /** 快捷设置每个页签的一句话说明：先讲这一页解决什么问题，再讲关键控件。 */
   private quickPageNote(): string {
+    if (this.quickTab.startsWith('plugin:')) return pluginQuickTabNote(this.quickTab);
+    const slotTab = pluginQuickTabSlot(this.quickTab);
+    if (slotTab) return slotTab.spec.hint || `${slotTab.pluginName} · ${slotTab.spec.label}`;
     switch (this.quickTab) {
       case 'cover':
         return '页面背景：关闭 / 随歌曲封面 / 自定义图片 / 动态壁纸，四选一；壁纸会盖住前三种底图。';
@@ -13613,8 +13733,6 @@ export class App {
         return '试听：控制列表悬停/点击试听的长度、淡入淡出与主播放的让位方式。';
       case 'transition':
         return '自动过渡：混音开关、时长、风格、BPM 对齐与和声兼容；关闭后只做普通淡入淡出。';
-      case 'airplay':
-        return '投送：扫描并连接同一网络里的播放设备；连接后主输出会切到投送端。';
       case 'download':
         return '下载队列：查看进度、暂停/重试、打开目录；与设置里的下载分类共用同一份队列。';
       default:
@@ -13634,23 +13752,29 @@ export class App {
     this.quickRoot.classList.toggle('is-download', this.quickTab === 'download');
     if (this.quickTab !== 'download') this.downloadQuickView?.deactivate();
     // 离开投送页就停掉设备扫描；面板 DOM 保留，切回来再 activate。
-    this.deactivateAirplayQuick();
+    this.deactivatePluginQuickTab();
     const body = this.quickBodyInner ?? this.quickBody;
     body.textContent = '';
     body.append(h('div', { class: 'quick-page-note', text: this.quickPageNote() }));
+    if (this.quickTab.startsWith('plugin:')) {
+      // 插件独立页签（ctx.quick.page / ctx.settings.page({ quick: true }) 注册）：沿用统一卡片样式。
+      renderPluginQuickTabPage(body, this.quickScope, this.quickTab);
+      return;
+    }
     if (this.quickTab === 'download') {
       // 第 5 页：复用下载队列的可嵌入视图（同一份状态与轮询，不另起一套逻辑）。
       const view = this.quickDownloadView();
       body.append(view.element);
       view.activate();
-      return;
+      return this.finishQuickTab(body);
     }
-    if (this.quickTab === 'airplay') {
-      const panel = this.ensureAirplayQuickPanel();
-      body.append(panel.element);
-      this.airplayQuickActive = true;
-      panel.activate();
-      return;
+    const slotTab = pluginQuickTabSlot(this.quickTab);
+    if (slotTab) {
+      const handle = this.ensurePluginQuickTabHandle(slotTab);
+      body.append(handle.element);
+      this.pluginQuickTabActiveKey = slotTab.key;
+      try { handle.activate?.(); } catch (error) { console.warn('[plugin-slots] 快捷页签 activate 失败', error); }
+      return this.finishQuickTab(body);
     }
     if (this.quickTab === 'cover') {
       // 封面与歌名已经常驻在面板顶部（.quick-now），这里只放「页面背景」设置。
@@ -13661,7 +13785,7 @@ export class App {
         // 四段：关闭 / 随歌曲封面 / 自定义图片 / 动态壁纸。
         // 前三段是页面自己的底图（appBgMode），第四段是宿主壁纸层（pageNormal），
         // 两者互斥——壁纸层一旦铺上，页面底图必须让位，否则会把壁纸盖住。
-        const motion = pageWallpaperSwitch('normal');
+        const motion = hasPluginContribution('feature.wallpaper') && pageWallpaperSwitch('normal');
         const index = motion ? 3 : this.appBgMode === 'image' ? 2 : this.appBgMode === 'cover' ? 1 : 0;
         bgSeg.setValue(index, { silent: true, animate: true });
         bgHint.textContent = motion
@@ -13679,6 +13803,7 @@ export class App {
        * 这几个选项本来就是互斥的（面板提示也这么写），所以这里直接关掉软件内背景层。
        */
       const dropMotion = async (): Promise<void> => {
+        if (!hasPluginContribution('feature.wallpaper')) return;
         if (pageWallpaperSwitch('normal')) await setPageWallpaper('normal', false);
         if (pageImmersiveEnabled()) await setPageWallpaper('immersive', false);
         const current = await fetchOptions().catch(() => null);
@@ -13708,7 +13833,7 @@ export class App {
             this.setAppBg(false);
             const current = await fetchOptions().catch(() => null);
             // 如果软件还没启用动态壁纸（总开关关着 / 软件内背景层关着），这一下顺手打开：
-            // 用户点「动态壁纸」的意思是「我现在就要看壁纸」，不该再让他去壁零散里找开关。
+            // 用户点「动态壁纸」的意思是「我现在就要看壁纸」，不该再让他去壁纸页里找开关。
             const patch: Record<string, boolean> = {};
             if (current && !current.options.enabled) patch.enabled = true;
             if (current && !current.options.inAppEnabled) patch.inAppEnabled = true;
@@ -13734,7 +13859,8 @@ export class App {
           { value: 0, label: '关闭' },
           { value: 1, label: '随歌曲封面' },
           { value: 2, label: '自定义' },
-          { value: 3, label: '动态壁纸' },
+          // 动态壁纸是功能插件：没装 / 停用时这一段整体不出现，其余三种页面底图照常可用。
+          ...(hasPluginContribution('feature.wallpaper') ? [{ value: 3, label: '动态壁纸' }] : []),
         ],
         onPick: pickBg,
       });
@@ -13748,7 +13874,7 @@ export class App {
         ),
       );
       window.requestAnimationFrame(paintBg);
-      return;
+      return this.finishQuickTab(body);
     }
     if (this.quickTab === 'bgLyrics') {
       const cell = (title: string, wide: boolean, ...children: HTMLElement[]): HTMLElement =>
@@ -13768,36 +13894,36 @@ export class App {
       let bgCoverControl!: SegmentedControl<BgLyricsCoverStyle | 'motion'>;
       const pickBgCover = (picked: BgLyricsCoverStyle | 'motion'): void => {
         void (async () => {
-            if (picked === 'motion') {
-              // 动态壁纸接管歌词页背景：打开沉浸页开关，壁纸层会立刻搬进歌词页。
-              // 顺带把总开关/软件内背景层补上，否则开关打开了也没有东西可铺。
-              const current = await fetchOptions().catch(() => null);
-              const patch: Record<string, boolean> = {};
-              if (current && !current.options.enabled) patch.enabled = true;
-              if (current && !current.options.inAppEnabled) patch.inAppEnabled = true;
-              if (!pageImmersiveEnabled()) patch.pageImmersive = true;
-              if (Object.keys(patch).length) await patchOptions(patch).catch(() => null);
-            } else {
-              // 先等开关落库再画：否则 paint 读到的还是旧的 pageImmersive，段位会停在「动态壁纸」。
-              if (pageImmersiveEnabled()) await setPageWallpaper('immersive', false);
-              // 「动态壁纸」那一下会顺手补开壁纸总开关与软件内背景层（点它的意思就是
-              // 「我现在要看壁纸」，见上面的 motion 分支）。选回「纯壁纸 / 封面在左」时必须
-              // 把这两项一起还回去：只要壁纸层还在铺，桌面背景歌词窗（它强制显示壁纸层，
-              // 否则整块窗是黑的）与歌词页就会继续是动态壁纸画面 —— 表现正是「切回纯壁纸了
-              // 还是动态壁零散面」，而用户在壁纸设置里根本没开桌面层。
-              // 只在「没有任何页面在用壁纸」时收，避免把常规页/房间页的壁纸一起关掉。
-              const current = await fetchOptions().catch(() => null);
-              const live = current?.options;
-              if (live) {
-                const unusedEverywhere = !live.pageNormal && !live.pageImmersive
-                  && !live.pageRoom && !live.pageLogin;
-                if (unusedEverywhere && (live.enabled || live.inAppEnabled)) {
-                  await patchOptions({ enabled: false, inAppEnabled: false }).catch(() => null);
-                }
+          if (picked === 'motion') {
+            // 动态壁纸接管歌词页背景：打开沉浸页开关，壁纸层会立刻搬进歌词页。
+            // 顺带把总开关/软件内背景层补上，否则开关打开了也没有东西可铺。
+            const current = await fetchOptions().catch(() => null);
+            const patch: Record<string, boolean> = {};
+            if (current && !current.options.enabled) patch.enabled = true;
+            if (current && !current.options.inAppEnabled) patch.inAppEnabled = true;
+            if (!pageImmersiveEnabled()) patch.pageImmersive = true;
+            if (Object.keys(patch).length) await patchOptions(patch).catch(() => null);
+          } else {
+            // 先等开关落库再画：否则 paint 读到的还是旧的 pageImmersive，段位会停在「动态壁纸」。
+            if (pageImmersiveEnabled()) await setPageWallpaper('immersive', false);
+            // 「动态壁纸」那一下会顺手补开壁纸总开关与软件内背景层（点它的意思就是
+            // 「我现在要看壁纸」，见上面的 motion 分支）。选回「纯壁纸 / 封面在左」时必须
+            // 把这两项一起还回去：只要壁纸层还在铺，桌面背景歌词窗（它强制显示壁纸层，
+            // 否则整块窗是黑的）与歌词页就会继续是动态壁纸画面 —— 表现正是「切回纯壁纸了
+            // 还是动态壁纸画面」，而用户在壁纸设置里根本没开桌面层。
+            // 只在「没有任何页面在用壁纸」时收，避免把常规页/房间页的壁纸一起关掉。
+            const current = await fetchOptions().catch(() => null);
+            const live = current?.options;
+            if (live) {
+              const unusedEverywhere = !live.pageNormal && !live.pageImmersive
+                && !live.pageRoom && !live.pageLogin;
+              if (unusedEverywhere && (live.enabled || live.inAppEnabled)) {
+                await patchOptions({ enabled: false, inAppEnabled: false }).catch(() => null);
               }
-              setBgLyricsCoverStyle(picked);
             }
-            paintBgCover();
+            setBgLyricsCoverStyle(picked);
+          }
+          paintBgCover();
         })();
       };
       bgCoverControl = createSegmented<BgLyricsCoverStyle | 'motion'>({
@@ -13987,13 +14113,13 @@ export class App {
           brightnessCell,
         ),
       );
-      return;
+      return this.finishQuickTab(body);
     }
     if (this.quickTab === 'visualizer') {
       // 可视化独立成页：导演台（实时预览 + 场景 + 色彩情绪 + 声场调校）。
       // 具体 DOM 由声景模块负责；app.ts 只交出本次重建的 body 容器。
       this.quickScope.add(mountVisualizerPanel(body));
-      return;
+      return this.finishQuickTab(body);
     }
     if (this.quickTab === 'lyrics') {
       const track = playerState().track;
@@ -14487,36 +14613,9 @@ export class App {
       };
       syncGrowCell();
 
-      // 效果设置：文字/房间/唱片共用同一行、同一套按钮，点开的是当前效果对应的调节面板。
-      //   「关闭」档没有可调项，整行收起（用高度动画平滑过渡，见 syncEffectSettingsCell）。
-      const EFFECT_SETTINGS_META: Record<string, { action: string; hint: string }> = {
-        text: {
-          action: '文字设置…',
-          hint: '纯字：字号观感、亮度、辉光、崩解、残影、光感与画质',
-        },
-        room: {
-          action: '房间设置…',
-          hint: '房间：歌词字体/颜色/离散度、背景渐变、地毯、镜头与动效',
-        },
-        vinyl: {
-          action: '唱片设置…',
-          hint: '唱片：歌词字体/颜色/排布、盘面配色、转速、唱臂与尘埃',
-        },
-        flow: {action:'拼合设置…',hint:'背景与歌词独立配色、封面取色、段落换色、多角度运镜'},
-        am: {action:'AM 设置…',hint:'抬升节奏/排版/滚动/背景旋转/歌词细节'},
-        wenflash: {action:'文闪设置…',hint:'入场、闪烁、亮拍外观与模糊'},
-        overlap: {action:'重合设置…',hint:'配色、字号、跟随运镜、旋转概率与角度、落点散开、旧句消散、括号/轨迹/弧线/刻度尺'},
-        huayu: {action:'话语设置…',hint:'布局（字号/同屏条数/落点/气泡宽度/圆角/分侧）、外观（气泡外观/贴纸歪斜/浓度/未唱亮度/辉光/译文/双勾/时间戳/头像）、动效（入场/出场/入场时长与位移/回弹/跟随/正在输入）'},
-        zhiye: {action:'零散设置…',hint:'运镜（跟随幅度/换句时长/贝塞尔曲线）、散字（密度/寿命/漂移/自转）、排版（字号/景深）'},
-        pixel: {action:'像素旅途设置…',hint:'选择旅途风景、踩字冒险、像素爆破和世界漫游，调整歌词与画质'},
-        candy: {action:'糖果飞行设置…',hint:'设置封面配色、镜头路线、文字弹性、唱词互动与自动拆句'},
-        signal: {action:'失真频道设置…',hint:'设置封面取色、随机环绕、电视故障、文字出入场、聚光灯和辉光'},
-        sandglint: {action:'流麻闪粉设置…',hint:'调整歌词聚散、字形排版、配色、闪粉、跟随运镜和原有视角。'},
-        moonfall: {action:'月落星阶设置…',hint:'固定或调节镜头，设置弧形歌词、阶梯光浪、月亮和星空。'},
-        zhaixing: {action:'摘星设置…',hint:'调整银河色彩、倾角、转速、亮度和星尘聚字节奏，预览歌词与译文'},
-        shijian: {action:'时之狭间设置…',hint:'纸面钟盘与指针随歌词推进，镜头沿弧线推近；可调钟盘、运镜、歌词字号与译文'},
-        sakura: {action:'运镜设置…',hint:'运镜缓动曲线（拖控制点）、缓动时长；版位、景别、时光、帧率与微晃在上面的快捷面板里'},
-      };
+      // 效果设置：动作文案、提示与打开的面板都由当前播放效果自己的插件入口登记（模块自管）；
+      // 内核这里只读注册表并调用 settings.open()，不再逐个效果分发。
+      //   「关闭」档或没有设置入口的效果，整行收起（用高度动画平滑过渡，见 syncEffectSettingsCell）。
       const effectSettingsBtn = h('button', {
         class: 'quick-value quick-text-settings-btn',
         type: 'button',
@@ -14529,9 +14628,15 @@ export class App {
       effectSettingsBtn.addEventListener('click', () => {
         const mode = lyricsLumiereMode();
         if (mode === 'off') return;
-        // 动画工作台会铺满整窗，必须先收起快捷面板；其余效果是居中弹层，
-        // 让快捷面板留在下面，关掉弹层就回到刚才那一页，不用再点一次快捷设置。
-        void openEffectSettingsPanel(mode);
+        const info = lyricEffectInfo(mode);
+        if (!info?.settings) return;
+        // 面板由效果自己的插件入口提供（模块自管）；动画工作台会铺满整窗，面板自己会收起快捷面板，
+        // 其余效果是居中弹层，让快捷面板留在下面，关掉弹层就回到刚才那一页。
+        // 所有歌词效果设置面板统一在顶部提供「透明背景」独立开关（内核统一加，立即生效并记住）。
+        void Promise.resolve()
+          .then(() => info.settings!.open())
+          .catch((error) => console.warn('[app] 打开效果设置失败', error))
+          .finally(() => installEffectTransparencyToggle(mode));
       });
       const effectSettingsHint = h('span', { class: 'quick-cell-hint', text: '' });
       const effectSettingsCell = h(
@@ -14547,8 +14652,7 @@ export class App {
       );
       effectSettingsCell.dataset.guide = 'quick-effect-settings';
       const paintEffectSettingsCell = (): void => {
-        const mode = lyricsLumiereMode();
-        const meta = EFFECT_SETTINGS_META[mode];
+        const meta = lyricEffectInfo(lyricsLumiereMode())?.settings;
         effectSettingsBtn.textContent = meta ? meta.action : '打开调节…';
         effectSettingsBtn.title = meta ? meta.hint : '当前播放效果没有可调项';
         effectSettingsHint.textContent = meta ? meta.hint : '';
@@ -14560,7 +14664,7 @@ export class App {
           effectCellHideTimer = 0;
           effectSettingsCell.classList.remove('is-collapsing');
         }
-        const hidden = !EFFECT_SETTINGS_META[lyricsLumiereMode()];
+        const hidden = !lyricEffectInfo(lyricsLumiereMode())?.settings;
         const wasHidden = effectSettingsCell.classList.contains('is-hidden');
         paintEffectSettingsCell();
         if (wasHidden === hidden) return;
@@ -14595,7 +14699,7 @@ export class App {
       effectControl = createSegmented({
         guardPointer: true,
         value: lyricsLumiereMode(),
-        items: LUMIERE_MODES.map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint })),
+        items: availableLumiereModes().map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint })),
         className: 'quick-seg-slider quick-effect-seg',
         rootAttrs: { 'data-guide': 'quick-effect-modes' },
         onChange: (mode) => {
@@ -14726,7 +14830,7 @@ export class App {
           growCell,
         ),
       );
-      return;
+      return this.finishQuickTab(body);
     }
     // 只创建当前页。设备订阅、EQ 画布和各分段滑块随页签一起释放。
     const grid = h('div', { class: 'quick-grid' });
@@ -14811,7 +14915,7 @@ export class App {
         cell('桌面歌词', false, quickDesktopLyricsSwitch.root),
         cell('系统媒体控制', false, quickMediaSessionSwitch.root),
       );
-      return;
+      return this.finishQuickTab(body);
     }
     if (this.quickTab === 'sound') {
       // 音质按当前播放平台动态渲染：网易云/QQ 各自的档位名称不同，酷狗只有平台默认
@@ -14924,7 +15028,7 @@ export class App {
           }`,
         }),
       );
-      return;
+      return this.finishQuickTab(body);
     }
 
     // 主设置里常用的分段控件：统一用快捷设置的白色滑块分段。
@@ -14975,7 +15079,7 @@ export class App {
         cell('试听音量', false, previewVolumeStepper.root),
         cell('点击接管续播', false, previewTakeoverSwitch.root),
       );
-      return;
+      return this.finishQuickTab(body);
     }
 
     // 过渡
@@ -15040,7 +15144,10 @@ export class App {
     );
     const crossHandoffSwitch = this.pillSwitch(cross.handoff, (next) => {
       writeCrossfadeSettings({ handoff: next });
-      toast(next ? '歌词衔接已开启：等上一首末句唱完再进下一首' : '歌词衔接已关闭：按小节 / 拍点普通淡化');
+      const enabled = readMixTransitionMode() === 'v3'
+        ? '歌词衔接已开启，V3 会在下一首的前三句中寻找合适的接唱点'
+        : '歌词衔接已开启，优先在唱句之间过渡';
+      toast(next ? enabled : '歌词衔接已关闭，按小节和拍点过渡');
     });
     grid.append(
       cell('过渡时长模式', true, crossLengthModeSeg),
@@ -15057,6 +15164,7 @@ export class App {
           : [h('div', { class: 'quick-cell-hint', text: '仅「过渡时长模式 = 自动」时生效' })]),
       ),
     );
+    this.finishQuickTab(body);
   }
 
   /** 快捷设置「下载」页的视图单例：首次进页面时创建，切走只 deactivate（不重建 DOM）。 */
@@ -15235,7 +15343,7 @@ export class App {
     const beforeWidth = before && widthChanges ? this.quickPanelEl.offsetWidth : 0;
     const cover = this.quickNowCover;
     const coverFrom = before && cover && (this.quickTab === 'cover' || key === 'cover') ? cover.offsetWidth : 0;
-    if (key !== 'airplay') this.deactivateAirplayQuick();
+    if (this.pluginQuickTabActiveKey && this.pluginQuickTabActiveKey !== key) this.deactivatePluginQuickTab();
     this.quickTab = key;
     this.quickRoot.classList.toggle('is-airplay', key === 'airplay');
     if (key === 'lyrics') primeLyrics(playerState().track);
@@ -15599,6 +15707,66 @@ export class App {
     const width = Math.min(ceiling, Math.max(452, Math.ceil(needed)));
     this.playerbar.style.setProperty('--pb-collapsed-width', `${width}px`);
   }
+  /** 内置页签渲染完成后，追加插件并入该页签的开关 / 设置页（统一卡片样式）。 */
+  private finishQuickTab(body: HTMLElement): void {
+    appendPluginQuickTabContributions(body, this.quickScope, this.quickTab);
+  }
+
+  /** 同步底部页签条里的插件独立页签（.quick-tab.is-plugin-tab）。 */
+  /** 同步底部页签条里的插件页签：设置页签（.quick-tab.is-plugin-tab）与槽位页签（.quick-tab.is-slot-tab）。 */
+  private syncPluginQuickTabs(): void {
+    const bar = this.quickTabsBar;
+    if (!bar) return;
+    bar.querySelectorAll<HTMLButtonElement>('.quick-tab.is-plugin-tab, .quick-tab.is-slot-tab').forEach((el) => el.remove());
+    for (const key of Object.keys(this.quickTabBtns)) {
+      if (key.startsWith('plugin:') || this.pluginQuickTabKeys.has(key)) delete this.quickTabBtns[key];
+    }
+    for (const page of pluginQuickPages()) {
+      const key = `plugin:${page.pluginId}::${page.spec.key}`;
+      const label = page.spec.label || page.spec.title;
+      const button = h('button', { class: 'quick-tab is-plugin-tab', type: 'button', text: label });
+      button.dataset.guide = `quick-tab-${key}`;
+      button.title = `${page.pluginName} · ${page.spec.title}`;
+      this.quickTabBtns[key] = button;
+      button.addEventListener('click', () => this.setQuickTab(key));
+      bar.append(button);
+    }
+    // ctx.ui.quickTab 注册的页签：按 order 插入（内置页签占 10–90，缺省 100）。
+    const slots = pluginQuickTabSlots();
+    this.pluginQuickTabKeys = new Set(slots.map((slot) => slot.key));
+    for (const key of [...this.pluginQuickTabHandles.keys()]) {
+      if (!this.pluginQuickTabKeys.has(key)) this.disposePluginQuickTab(key);
+    }
+    for (const slot of slots) {
+      const button = h('button', { class: 'quick-tab is-slot-tab', type: 'button', text: slot.spec.label });
+      button.dataset.guide = `quick-tab-${slot.key}`;
+      button.title = slot.spec.hint || `${slot.pluginName} · ${slot.spec.label}`;
+      const weight = slot.spec.order ?? 100;
+      button.dataset.tabWeight = String(weight);
+      this.quickTabBtns[slot.key] = button;
+      button.addEventListener('click', () => this.setQuickTab(slot.key));
+      let inserted = false;
+      for (const child of Array.from(bar.querySelectorAll<HTMLElement>('.quick-tab'))) {
+        const w = Number(child.dataset.tabWeight ?? NaN);
+        if (Number.isFinite(w) && w > weight) {
+          bar.insertBefore(button, child);
+          inserted = true;
+          break;
+        }
+      }
+      if (!inserted) bar.append(button);
+    }
+    // 插件被卸载/禁用后，当前停留的插件页签回退到「页面」。
+    if (this.quickTab.startsWith('plugin:')) {
+      if (!pluginQuickPageByTabKey(this.quickTab)) this.fallbackQuickTab();
+    } else if (!this.quickTabBtns[this.quickTab]) {
+      this.fallbackQuickTab();
+    }
+    for (const [name, element] of Object.entries(this.quickTabBtns)) {
+      element.classList.toggle('is-on', name === this.quickTab);
+    }
+  }
+
   private syncQuickBody(): void {
     if (!this.quickPanelOpen) return;
     const track = playerState().track;
@@ -15667,6 +15835,12 @@ export class App {
 
   /** 快捷设置是常用项的快捷入口，完整选项仍在设置弹窗；给出稳定的“去完整设置”路径。 */
   private quickSettingsPane(): string {
+    if (this.quickTab.startsWith('plugin:')) return this.quickTab;
+    const slotTab = pluginQuickTabSlot(this.quickTab);
+    if (slotTab) {
+      const page = pluginFullPages().find((item) => item.pluginId === slotTab.pluginId);
+      return page ? `plugin:${page.pluginId}::${page.spec.key}` : 'plugins';
+    }
     switch (this.quickTab) {
       case 'play':
         return 'playback';
@@ -15676,14 +15850,15 @@ export class App {
         return 'preview';
       case 'transition':
         return 'transition';
-      case 'airplay':
-        return 'systemAudio';
       case 'download':
         return 'downloads';
       case 'cover':
-      case 'bgLyrics':
-        // 这两页一个管页面背景、一个管歌词页背景，完整选项都在「动态壁纸」。
-        return 'wallpaper';
+      case 'bgLyrics': {
+        // 这两页一个管页面背景、一个管歌词页背景，完整选项都在「动态壁纸」功能插件里；
+        // 壁纸插件没装 / 停用时落到外观设置（页面主题与背景色）。
+        const page = pluginFullPages().find((item) => item.pluginId === 'zilux2.wallpaper');
+        return page ? `plugin:${page.pluginId}::${page.spec.key}` : 'appearance';
+      }
       case 'lyrics':
       default:
         return 'appearance';
@@ -15730,7 +15905,7 @@ export class App {
     this.quickSwitchRefreshers = [];
     // 收起时立刻停止「下载」页与「投送」页的后台刷新/扫描。
     this.downloadQuickView?.deactivate();
-    this.deactivateAirplayQuick();
+    this.deactivatePluginQuickTab();
     const panel = this.quickPanelEl;
     const root = this.quickRoot;
     let timer = 0;
@@ -15751,7 +15926,7 @@ export class App {
     panel.addEventListener('animationend', onEnd);
     timer = window.setTimeout(finish, 240);
     root.classList.add('is-closing');
-    this.deactivateAirplayQuick();
+    this.deactivatePluginQuickTab();
   }
 
   private paintQuickMode(mode: PlayerState['mode']): void {
@@ -16339,11 +16514,11 @@ export class App {
       const ratio = Math.max(0, Math.min(1, modelBusy && model ? model.ratio : v3Prepare.ratio));
       this.progressDock().setTask({
         id: 'v3',
-        title: 'V3 过渡',
+        title: 'AutoMix分析中',
         stage: modelBusy && model
           ? model.state === 'verifying'
-            ? 'V3 模型校验中'
-            : 'V3 模型下载中'
+            ? 'AutoMix 模型校验中'
+            : 'AutoMix 模型下载中'
           : v3Prepare.stage === 'b'
             ? '准备下一首'
             : v3Prepare.stage === 'a'
@@ -16364,8 +16539,8 @@ export class App {
     if (!v3CardShown && this.v3ReadyUntil > 0 && performance.now() < this.v3ReadyUntil) {
       this.progressDock().setTask({
         id: 'v3',
-        title: 'V3 过渡',
-        stage: '六轨已就绪 · 等待切入',
+        title: 'AutoMix分析中',
+        stage: '分析完成 · 等待切入',
         detail: '100%',
         ratio: 1,
       });
@@ -16379,8 +16554,8 @@ export class App {
       this.v3FailureAt = v3Failure.at;
       this.progressDock().setTask({
         id: 'v3',
-        title: 'V3 过渡',
-        stage: 'V3 未就绪 · 已回落标准过渡',
+        title: 'AutoMix分析中',
+        stage: '未就绪 · 已回落标准过渡',
         detail: v3Failure.text,
         ratio: null,
         failed: true,
@@ -17085,6 +17260,8 @@ export class App {
   private desktopLyricKey = '';
   /** 上一轮的上下文窗口指纹（含切歌 key/index/窗口首尾文本），只有变化时才把 lines 推给宿主。 */
   private desktopLyricContextKey = '';
+  /** 播放态 + 位置分桶指纹：悬浮扇形桌面歌词靠 ~250ms 一帧的位置在本地外推擦亮。 */
+  private desktopLyricStateKey = '';
 
   /** 桌面歌词：把当前句推给宿主窗口（换歌或句/翻译变化时才发送）。 */
   private pushDesktopLyrics(): void {
@@ -17124,10 +17301,14 @@ export class App {
     }
     const previousContextKey = this.desktopLyricContextKey;
     const contextKey = `${key}#${index}#${lines.length}#${lines[0]?.text ?? ''}#${lines[lines.length - 1]?.text ?? ''}`;
+    // 位置（200ms 一档）与播放态也要进指纹：宿主悬浮扇形桌面歌词只在收到帧时重新锚定、
+    // 两次之间按「最多 3 秒」本地外推——只按句/词去重会让长句的擦亮 3 秒后卡住，暂停/恢复也推不过去。
+    const stateKey = `${playing ? 1 : 0}:${playing ? Math.floor(positionMs / 200) : -1}`;
     if (now === this.desktopLyricNow && translation === this.desktopLyricTranslation &&
         previous === this.desktopLyricPrevious && next === this.desktopLyricNext &&
         activeWord === this.desktopLyricActiveWord && wordsKey === this.desktopLyricWordsKey &&
-        contextKey === this.desktopLyricContextKey) return;
+        contextKey === this.desktopLyricContextKey && stateKey === this.desktopLyricStateKey) return;
+    this.desktopLyricStateKey = stateKey;
     this.desktopLyricNow = now;
     this.desktopLyricTranslation = translation;
     this.desktopLyricPrevious = previous;
@@ -17562,8 +17743,6 @@ export class App {
     this.syncPlayerbarAutoHide();
     // 歌词页铺满整窗：导航条彻底停用，连悬停也不许出来（维护者 2026-11-24）。
     this.dockSuspend?.(true);
-    // 进歌词页要立刻把壁纸层挪进 .lyrics-view（screen 混合要靠同层），不等状态推送。
-    syncPageWallpaperClass();
     this.wallShortcuts?.classList.remove('is-visible');
     view.bindSeek();
     window.setTimeout(() => guidePageEntered('lyrics'), 900);
@@ -17580,7 +17759,6 @@ export class App {
     // 歌词页退场后底下的舞台层重新上台：把「当前舞台层」还给注册表。
     this.syncVisiblePages();
     this.syncPlayerbarAutoHide();
-    syncPageWallpaperClass();
     // 退场也交给运动系统：反向同轨迹，期间点不到；同一层再打开会先 cancel。
     view.root.style.pointerEvents = 'none';
     cancelMotion(view.root);
@@ -17788,9 +17966,6 @@ export class App {
     this.upNextToast?.dispose();
     this.upNextToast = null;
     this.playerDispose?.();
-    for (const unsubscribe of this.airplayUnsubscribers) unsubscribe();
-    this.airplayUnsubscribers.length = 0;
-    disposeAirplaySubscription();
     disposeAudioTap();
     this.windowStateDispose?.();
     this.windowStateDispose = null;
@@ -17812,9 +17987,23 @@ export class App {
     this.closeLyrics();
     this.sheet?.close();
     this.closeLogin();
+    this.accountGate?.dispose();
+    this.accountGate = null;
+    this.homeEditor?.dispose();
+    this.homeEditor = null;
     this.classicHome?.dispose();
+    this.classicHome = null;
     this.wallEntrance?.dispose();
-    this.wallpaperView?.dispose();
+    for (const runtime of this.pluginPopovers.values()) {
+      try { runtime.handle?.dispose?.(); } catch { /* ignore */ }
+      runtime.pop.remove();
+    }
+    this.pluginPopovers.clear();
+    for (const runtime of this.pluginStages.values()) {
+      try { runtime.handle.dispose?.(); } catch { /* ignore */ }
+      runtime.host.remove();
+    }
+    this.pluginStages.clear();
     this.root.remove();
   }
 
@@ -17824,16 +18013,22 @@ export class App {
 
   /** 启动后首次进入：展示首页（未登录时首页自带登录入口）。 */
   async enter(): Promise<void> {
+    // 在线服务超时仍未就绪：拿不到账号快照，门卫别再一直转圈，按未登录引导展示；
+    // 之后在线服务才就绪时由 onOnlineChange 里补一次账号刷新与首页重取。
+    if (!onlineReady()) this.accountSnapshotTimedOut = true;
     await this.showHome({ inPlace: true });
   }
 
   /** 在线就绪后刷新账号并决定是否弹登录。 */
+  /** 在线就绪后刷新账号并进入首页（已登录的首页取数由账号变化触发，这里按需合并 / 重取）。 */
   async afterOnlineReady(): Promise<void> {
     if (!onlineReady()) return;
     await refreshAccounts();
     this.syncAccount();
     refreshCurrentLiked();
-    await this.showHome({ force: true, inPlace: true });
+    // 不带 force：已登录时 handleAccountChange 那轮取数正在跑（会合并）或已落定，
+    // 硬刷只会重复发一轮请求、让首页入场播两遍；未就绪 / 旧数据仍会按 stale 判定重取。
+    await this.showHome({ inPlace: true });
   }
 
   /** 手动导入 cookie（保留能力，暂不暴露 UI）。 */

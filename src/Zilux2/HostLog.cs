@@ -6,9 +6,16 @@ namespace Zilux2;
 
 internal static class HostFolders
 {
-    public static string Root { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Zilux2");
+    public static string Root { get; } = ResolveRoot();
+
+    private static string ResolveRoot()
+    {
+        var overridden = Environment.GetEnvironmentVariable("ZILUX2_DATA_ROOT");
+        if (!string.IsNullOrWhiteSpace(overridden)) return Path.GetFullPath(overridden.Trim());
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Zilux2");
+    }
 
     public static string Logs { get; } = Path.Combine(Root, "logs");
 }

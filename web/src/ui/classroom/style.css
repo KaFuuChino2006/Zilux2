@@ -1,0 +1,13 @@
+.lyrics-view:not(.is-background-lyrics) .lyrics-stage.is-classroom.is-painted:not(.is-lyric-transparent) canvas,
+.world-sheet.is-classroom .ts-preview-stage canvas { pointer-events: auto; touch-action: none; cursor: grab; }
+.lyrics-stage.is-classroom canvas:active, .world-sheet.is-classroom .ts-preview-stage canvas:active { cursor: grabbing; }
+.lyrics-view.is-classroom:has(.is-classroom.is-painted) .lyrics-transbar { opacity: 0; }
+.lyrics-view.is-classroom:has(.is-classroom.is-painted:not(.is-lyric-transparent)) :is(.lyrics-bg,.lyrics-scrim) { opacity: 0; }
+.lyrics-view.is-classroom:has(.is-classroom.is-lyric-transparent) .lyrics-bg { opacity: 1; filter: none; }
+.lyrics-view.is-classroom:has(.is-classroom.is-lyric-transparent) .lyrics-scrim { opacity: .3; }
+.lyrics-view.is-classroom :is(.lyrics-close,.lyrics-bg-control) { background: #152844a6; color: white; }
+.lyrics-view.is-classroom :is(.lyrics-title,.lyrics-artist,.lyrics-source,.lyrics-progress-time) {
+  color: white !important;
+  text-shadow: 0 1px 6px #07172b;
+}
+.world-sheet.is-classroom .world-choices:has(.world-swatch) { grid-template-columns: repeat(4, minmax(0, 1fr)); }

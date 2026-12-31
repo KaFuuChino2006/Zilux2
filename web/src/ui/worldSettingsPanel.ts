@@ -53,7 +53,12 @@ function controls(update: () => void) {
       };
       grid.append(btn);
     }
-    box.append(grid);
+    box.append(
+      h('div', { class: 'ts-row' },
+        h('div', { class: 'ts-row-head' }, h('span', { class: 'ts-label', text: label })),
+        grid,
+      ),
+    );
   }
   function range(
     box: HTMLElement,
