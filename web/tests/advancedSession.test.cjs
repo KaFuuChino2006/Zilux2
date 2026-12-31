@@ -98,8 +98,15 @@ function baseInput(over = {}) {
   };
 }
 
-function flush() {
-  return new Promise((resolve) => setTimeout(resolve, 60));
+// 回退音量由 8 个独立定时器逐级还原，最后一次触发代表斜坡真正结束。
+// 等待“已还原到基准音量”而不是假定固定 60 ms 内所有定时器都跑完：
+// Windows CI 的并行测试里，线程偶发被抢占几十毫秒就会把尚未触发误判成失败。
+async function flush(input) {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    if (input.a.element.volume === input.a.baseVolume && input.b.element.volume === input.b.baseVolume) return;
+  }
 }
 
 test('标准模式：不接管、不建图、元素音量不动', async () => {
@@ -163,7 +170,7 @@ test('加载失败：回退到 inactive，拆图、元素音量斜坡还原，�
   const session = await sessionMod.AdvancedSession.begin(input);
   assert.equal(session.active, false);
   assert.ok(log.some((e) => e[0] === 'graph.dispose'));
-  await flush();
+  await flush(input);
   assert.equal(input.a.element.volume, 0.8, 'A 音量应还原到 baseVolume');
   assert.equal(input.b.element.volume, 0.6, 'B 音量应还原到 baseVolume');
 });
@@ -176,7 +183,7 @@ test('cancel：停播 + 拆图 + 20 ms 斜坡还原到 baseVolume', async () => 
   assert.ok(input.log.some((e) => e[0] === 'A.dispose'));
   assert.ok(input.log.some((e) => e[0] === 'B.dispose'));
   assert.ok(input.log.some((e) => e[0] === 'graph.dispose'));
-  await flush();
+  await flush(input);
   assert.equal(input.a.element.volume, 0.8);
   assert.equal(input.b.element.volume, 0.6);
 });
@@ -255,7 +262,7 @@ test('四轨起播失败（player.start 返回 false）：整场判失败、拆�
   const session = await sessionMod.AdvancedSession.begin(input);
   assert.equal(session.active, false, '起播失败必须判 inactive，让调用方回退');
   assert.ok(log.some((e) => e[0] === 'graph.dispose'));
-  await flush();
+  await flush(input);
   assert.equal(input.a.element.volume, 0.8);
   assert.equal(input.b.element.volume, 0.6);
 });
