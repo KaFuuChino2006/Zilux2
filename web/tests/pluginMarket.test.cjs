@@ -7,7 +7,7 @@ const plugin = {
   permissions: ['player.read', 'storage'], contributions: ['panel'], tags: ['演示'], apiVersion: 1,
   download: 'https://github.com/example/sample.zplug', sha256: 'a'.repeat(64), size: 400, canInstall: true,
 };
-function setup(t, installed = []) {
+function setup(t, installed = [], marketPlugins = [plugin]) {
   const dom = installDom();
   const listeners = [], sent = [];
   window.chrome = { webview: {
@@ -31,7 +31,7 @@ function setup(t, installed = []) {
   const load = () => {
     click('插件市场');
     assert.equal(sent.at(-1).action, 'marketList');
-    send('marketResult', { action: 'marketList', index: { plugins: [plugin], skipped: 0 } });
+    send('marketResult', { action: 'marketList', index: { plugins: marketPlugins, skipped: 0 } });
   };
   return { root: panel.element, sent, click, send, find, load };
 }
@@ -110,4 +110,22 @@ test('市场同步失败后可重试，离线仍可管理本地，收藏和紧�
   assert.ok(root.classList.contains('is-compact'));
   click('本地导入');
   assert.equal(sent.at(-1).action, 'import');
+});
+
+test('官方商店插件标明受信任运行时，安装请求仍只引用市场索引中的 id、版本与摘要', t => {
+  const official = {
+    ...plugin, id: 'zilux2.lyric.effect.fixture', name: '官方歌词效果', permissions: ['lyric.effect'],
+    contributions: ['lyric.effect.fixture'], tags: ['歌词效果', '官方'],
+    download: 'https://raw.githubusercontent.com/KaFuuChino2006/zilux2-plugins/main/packages/zilux2.lyric.effect.fixture-1.10.0.zplug',
+  };
+  const { root, sent, click, send, load } = setup(t, [], [official]);
+  load();
+  assert.match(root.querySelector('article').textContent, /官方歌词效果/);
+  click('安装');
+  assert.match(root.querySelector('dialog').textContent, /官方插件.*受信任的官方运行时/);
+  assert.doesNotMatch(root.querySelector('dialog').textContent, /按沙箱规则加载/);
+  click('下载并安装');
+  assert.deepEqual(sent.at(-1), { v: 1, type: 'pluginRuntime', action: 'marketInstall',
+    id: official.id, version: official.version, sha256: official.sha256 });
+  send('marketResult', { action: 'marketInstall' });
 });

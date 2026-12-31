@@ -4,7 +4,7 @@ import {
   subscribePluginRuntime, uninstallPlugin, type InstalledPlugin,
 } from '../core/pluginRuntime';
 import {
-  cancelMarket, dismissMarketNotice, hasUpdate, market, requestMarket, subscribeMarket, type MarketPlugin,
+  cancelMarket, dismissMarketNotice, hasUpdate, isOfficialMarketPlugin, market, requestMarket, subscribeMarket, type MarketPlugin,
 } from '../core/pluginMarket';
 import { cascadeDisableIds, dependenciesReady, dependencyProblem, isPluginActive } from '../core/pluginDependencies';
 import { pluginActivationErrors, whenPluginActivationsReady } from '../core/pluginActivation';
@@ -163,13 +163,16 @@ export function buildPluginSettingsSection(settingsFor: (id: string) => Settings
   function install(item: MarketPlugin, local?: InstalledPlugin) {
     const added = item.permissions.filter(p => !local?.permissions.includes(p));
     const version = local ? 'v' + local.version + ' → v' + item.version : 'v' + item.version;
+    const official = isOfficialMarketPlugin(item);
     confirm((local ? '更新' : '安装') + '「' + item.name + '」', [
       field('发布信息', [item.author, version, bytes(item.size)]),
       field('下载地址', item.download), field('SHA-256', item.sha256),
       field('声明权限', item.permissions.length ? item.permissions : '无'),
       ...(local && added.length ? [field('新增权限', added)] : []),
       field('提供功能', item.contributions.length ? item.contributions : '未声明'),
-      h('p', { text: '将校验下载摘要及插件清单，安装后按沙箱规则加载。请只安装你信任的插件。' }),
+      h('p', { text: official
+        ? '官方插件将由宿主校验下载摘要、清单与官方仓库地址，安装后按受信任的官方运行时加载。'
+        : '将校验下载摘要及插件清单，安装后按沙箱规则加载。请只安装你信任的插件。' }),
       ...(panelWarning(item) ? [h('p', { class: 'pm-warning', text: panelWarning(item) })] : []),
     ], local ? '确认更新' : '下载并安装', () => {
       clearPluginNotice();
@@ -207,7 +210,8 @@ export function buildPluginSettingsSection(settingsFor: (id: string) => Settings
 
   function details({ item, local, remote }: Row) {
     const block = h('div', { class: 'pm-details' }, field('插件 ID', item.id),
-      field('运行环境', ['API ' + item.apiVersion, ...(local ? [local.runtime, local.sandboxed ? '沙箱' : '内置'] : [])]),
+      field('运行环境', ['API ' + item.apiVersion,
+        ...(local ? [local.runtime, local.sandboxed ? '沙箱' : '内置'] : remote && isOfficialMarketPlugin(remote) ? ['官方受信任'] : [])]),
       field('声明权限', item.permissions.length ? item.permissions : '无'),
       field('提供功能', item.contributions.length ? item.contributions : '未声明'));
     if (item.tags.length) block.append(field('标签', item.tags));

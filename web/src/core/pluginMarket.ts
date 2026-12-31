@@ -85,6 +85,11 @@ export function dismissMarketNotice(): void {
   update({ error: '', notice: '' });
 }
 
+/** 官方商店条目使用保留的 zilux2.* 命名空间，并由宿主核对官方仓库固定下载地址。 */
+export function isOfficialMarketPlugin(item: Pick<MarketPlugin, 'id'>): boolean {
+  return item.id.startsWith('zilux2.');
+}
+
 export function hasUpdate(local?: InstalledPlugin, remote?: MarketPlugin): boolean {
   return !!local && local.sandboxed !== false && !!remote?.canInstall && satisfies(remote.version, '>' + local.version);
 }

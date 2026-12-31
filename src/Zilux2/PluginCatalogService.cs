@@ -342,7 +342,9 @@ internal sealed class PluginCatalogService
         ImportArchive(() => File.OpenRead(archivePath), bundled, null);
 
     public string ImportMarketPackage(byte[] bytes, MarketPlugin expected) =>
-        ImportArchive(() => new MemoryStream(bytes, writable: false), false, expected);
+        // 官方商店条目经 PluginMarket 严格限定为官方 id 与官方仓库固定路径；
+        // 它们恢复为受信任的官方运行时。第三方市场条目仍为 bundled=false，进入沙箱。
+        ImportArchive(() => new MemoryStream(bytes, writable: false), PluginMarket.IsOfficialPackage(expected), expected);
 
     private string ImportArchive(Func<Stream> open, bool bundled, MarketPlugin? expected)
     {

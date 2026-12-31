@@ -636,6 +636,29 @@ try
     File.WriteAllText(Path.Combine(markerSource, ".zilux2-bundled"), "bundled");
     Check("拒绝包内伪造的内置信任标志", !MutationOk(marketCatalog.ImportPackage(PackSource("marker"))));
 
+    // 官方商店条目：只接受官方仓库 packages/<id>-<version>.zplug；来源通过校验后恢复为受信任运行时。
+    var officialId = "zilux2.lyric.effect.fixture";
+    WriteSource("market-official-source", officialId, "[\"lyric.effect\"]", "[\"lyric.effect.fixture\"]");
+    var officialBytes = File.ReadAllBytes(PackSource("market-official-source"));
+    var officialHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(officialBytes));
+    var officialMarketItem = new MarketPlugin(officialId, "1.0.0", "Official Fixture", "Zilux2", "Test", 1,
+        PluginMarket.OfficialDownload(officialId, "1.0.0"), officialHash, officialBytes.Length,
+        License: "AGPL-3.0-only", Permissions: ["lyric.effect"], Contributions: ["lyric.effect.fixture"], Tags: ["官方"]);
+    var spoofedOfficial = officialMarketItem with { Download = "https://github.com/example/fake-official.zplug" };
+    var officialIndexBytes = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 1, plugins = new[] { officialMarketItem, spoofedOfficial } });
+    using var officialHttp = new HttpClient(new FakeMarketHandler(officialIndexBytes, officialBytes));
+    var officialMarket = new PluginMarket(officialHttp);
+    var officialIndex = await officialMarket.RefreshAsync(default);
+    Check("官方市场只接受官方仓库固定路径的官方 id，第三方地址冒充 zilux2.* 被跳过",
+        officialIndex.Skipped == 1 && officialIndex.Plugins.Single().Id == officialId
+        && PluginMarket.IsOfficialPackage(officialMarketItem) && !PluginMarket.IsOfficialPackage(spoofedOfficial));
+    var downloadedOfficial = await officialMarket.DownloadAsync(officialMarket.Resolve(officialId, "1.0.0", officialHash), null, default);
+    var installedOfficial = marketCatalog.ImportMarketPackage(downloadedOfficial, officialMarketItem);
+    Check("官方插件从商店恢复后按受信任运行时加载，不再降入第三方沙箱",
+        MutationOk(installedOfficial)
+        && SnapshotRecord(installedOfficial, officialId, item => item.TryGetProperty("sandboxed", out var sandboxed) && !sandboxed.GetBoolean())
+        && marketCatalog.FindRuntimePackage("lyric.effect.fixture")?.Id == officialId, installedOfficial);
+
     if (args.Contains("--live-market"))
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -645,6 +668,14 @@ try
         var receipt = marketCatalog.ImportMarketPackage(package, sample);
         Check($"GitHub 市场实测 {sample.Id}@{sample.Version} ({package.Length} bytes)",
             MutationOk(receipt) && SnapshotRecord(receipt, sample.Id, item => item.GetProperty("sandboxed").GetBoolean()), receipt);
+        var liveAgain = await live.RefreshAsync(timeout.Token);
+        Console.WriteLine($"market live index: plugins={liveAgain.Plugins.Count} skipped={liveAgain.Skipped} ids={string.Join(",", liveAgain.Plugins.Take(6).Select(p => p.Id))}");
+        var liveOfficial = liveAgain.Plugins.Single(p => p.Id == "zilux2.lyric.effect.kinetic");
+        var liveOfficialPackage = await live.DownloadAsync(liveOfficial, (_, _) => { }, timeout.Token);
+        var officialReceipt = marketCatalog.ImportMarketPackage(liveOfficialPackage, liveOfficial);
+        Check($"GitHub 市场实测官方插件 {liveOfficial.Id}@{liveOfficial.Version} ({liveOfficialPackage.Length} bytes) 恢复为受信任运行时",
+            MutationOk(officialReceipt) && SnapshotRecord(officialReceipt, liveOfficial.Id,
+                item => item.TryGetProperty("sandboxed", out var sandboxed) && !sandboxed.GetBoolean()), officialReceipt);
     }
 
     WriteSource("capsule-no-perm", "fixture.capsule.noperm", "[\"plugin.quick\"]", "[\"desktop.capsule\"]");

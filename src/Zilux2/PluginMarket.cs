@@ -22,7 +22,15 @@ internal sealed class PluginMarket(HttpClient? client = null)
 {
     internal const string Repo = "KaFuuChino2006/zilux2-plugins";
     private const string Raw = $"https://raw.githubusercontent.com/{Repo}/main/";
+    private const string OfficialPackagesPrefix = Raw + "packages/";
     private const int PackageLimit = 20 * 1024 * 1024;
+    // 商店同时收录随程序分发的官方插件与第三方沙箱插件。官方命名空间只接受
+    // 官方商店仓库 packages/ 下、文件名与 id@version 精确对应的包；其余一律留在沙箱。
+    private static readonly string[] OfficialMarketPrefixes =
+    [
+        "zilux2.lyric.effect.", "zilux2.platform.", "zilux2.home.",
+        "zilux2.desktop.capsule", "zilux2.airplay", "zilux2.remote", "zilux2.wallpaper",
+    ];
     private static readonly HttpClient Http = new(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false
@@ -57,12 +65,13 @@ internal sealed class PluginMarket(HttpClient? client = null)
             try { item = element.Deserialize<MarketPlugin>(Json); }
             catch (JsonException) { continue; }
             if (item is null || !Regex.IsMatch(item.Id, @"\A[a-z0-9][a-z0-9._-]{0,47}\z")
-                || item.Id.EndsWith('.') || item.Id.Contains("..") || item.Id.StartsWith("zilux2.", StringComparison.Ordinal)
+                || item.Id.EndsWith('.') || item.Id.Contains("..")
                 || !Regex.IsMatch(item.Version, @"\A[0-9][0-9A-Za-z.+-]{0,31}\z") || item.Version.EndsWith('.')
                 || item.Name.Length is 0 or > 120 || item.Author.Length is 0 or > 80 || item.Description.Length > 2000
                 || item.Size is <= 0 or > PackageLimit || !Regex.IsMatch(item.Sha256, @"\A[a-f0-9]{64}\z")
                 || !Uri.TryCreate(item.Download, UriKind.Absolute, out var url) || !Allowed(url)
                 || !ValidLabels(item.Permissions) || !ValidLabels(item.Contributions) || !ValidLabels(item.Tags)
+                || (item.Id.StartsWith("zilux2.", StringComparison.OrdinalIgnoreCase) && !IsOfficialPackage(item))
                 || !ids.Add(item.Id)) continue;
             plugins.Add(item with { Permissions = item.Permissions ?? [], Contributions = item.Contributions ?? [], Tags = item.Tags ?? [] });
         }
@@ -74,6 +83,16 @@ internal sealed class PluginMarket(HttpClient? client = null)
 
     private static bool ValidLabels(string[]? values) =>
         values == null || (values.Length <= 40 && values.All(s => s is { Length: > 0 and <= 80 }));
+
+    internal static string OfficialDownload(string id, string version) => $"{OfficialPackagesPrefix}{id}-{version}.zplug";
+
+    /// <summary>官方商店条目：受信任的官方 id 且下载地址只能是官方仓库同名版本包。</summary>
+    internal static bool IsOfficialPackage(MarketPlugin item)
+    {
+        if (!OfficialMarketPrefixes.Any(prefix => item.Id.Equals(prefix, StringComparison.Ordinal)
+            || (prefix.EndsWith('.') && item.Id.StartsWith(prefix, StringComparison.Ordinal)))) return false;
+        return string.Equals(item.Download, OfficialDownload(item.Id, item.Version), StringComparison.Ordinal);
+    }
 
     public MarketPlugin Resolve(string id, string version, string digest) =>
         _index?.Plugins.Find(p => p.Id == id && p.Version == version && p.Sha256 == digest)
