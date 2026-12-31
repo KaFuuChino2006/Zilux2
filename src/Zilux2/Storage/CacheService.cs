@@ -1,4 +1,5 @@
 using System.IO;
+using Zilux2.Stems;
 
 namespace Zilux2.Storage;
 
@@ -39,7 +40,7 @@ internal static class CacheService
         var entries = new List<CacheEntry>(Categories.Length);
         foreach (var category in Categories)
         {
-            var (bytes, files) = MeasureDirectories(category.Dirs);
+            var (bytes, files) = MeasureDirectories(category.Id, category.Dirs);
             entries.Add(new CacheEntry(category.Id, category.Label, bytes, files, category.Clearable, category.Note));
         }
 
@@ -51,7 +52,7 @@ internal static class CacheService
         long total = 0;
         foreach (var category in Categories)
         {
-            total += MeasureDirectories(category.Dirs).Bytes;
+            total += MeasureDirectories(category.Id, category.Dirs).Bytes;
         }
 
         return total;
@@ -85,7 +86,7 @@ internal static class CacheService
                 continue;
             }
 
-            var (bytes, failures) = ClearDirectories(category.Dirs);
+            var (bytes, failures) = ClearDirectories(category.Id, category.Dirs);
             freed += bytes;
             failed += failures;
             cleared.Add(category.Id);
@@ -121,7 +122,7 @@ internal static class CacheService
 
                 try
                 {
-                    foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories))
+                    foreach (var file in EnumerateCacheFiles(category.Id, directory))
                     {
                         candidates.Add(file);
                         total += file.Length;
@@ -231,7 +232,43 @@ internal static class CacheService
         }
     }
 
-    private static (long Bytes, int Files) MeasureDirectories(string[] names)
+    /// <summary>
+    /// 枚举某个缓存分类下真正可清理的文件。
+    /// stems 根目录还放着 GPU 运行时与模型/后端配置文件，只允许遍历曲目哈希目录。
+    /// </summary>
+    private static IEnumerable<FileInfo> EnumerateCacheFiles(string categoryId, string directoryName)
+    {
+        var path = Path.Combine(Root, directoryName);
+        if (!Directory.Exists(path))
+        {
+            yield break;
+        }
+
+        if (string.Equals(categoryId, "stems", StringComparison.Ordinal))
+        {
+            foreach (var track in new DirectoryInfo(path).EnumerateDirectories())
+            {
+                if (!StemCacheLru.IsTrackCacheDirectory(track.FullName))
+                {
+                    continue;
+                }
+
+                foreach (var file in track.EnumerateFiles("*", SearchOption.AllDirectories))
+                {
+                    yield return file;
+                }
+            }
+
+            yield break;
+        }
+
+        foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            yield return file;
+        }
+    }
+
+    private static (long Bytes, int Files) MeasureDirectories(string categoryId, string[] names)
     {
         long bytes = 0;
         var files = 0;
@@ -245,7 +282,7 @@ internal static class CacheService
 
             try
             {
-                foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories))
+                foreach (var file in EnumerateCacheFiles(categoryId, name))
                 {
                     bytes += file.Length;
                     files++;
@@ -260,7 +297,7 @@ internal static class CacheService
         return (bytes, files);
     }
 
-    private static (long Bytes, int Failed) ClearDirectories(string[] names)
+    private static (long Bytes, int Failed) ClearDirectories(string categoryId, string[] names)
     {
         long bytes = 0;
         var failed = 0;
@@ -274,7 +311,7 @@ internal static class CacheService
 
             try
             {
-                foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories))
+                foreach (var file in EnumerateCacheFiles(categoryId, name))
                 {
                     try
                     {
@@ -322,6 +359,33 @@ internal static class CacheService
 
                 try
                 {
+                    if (string.Equals(category.Id, "stems", StringComparison.Ordinal))
+                    {
+                        foreach (var track in new DirectoryInfo(path).EnumerateDirectories())
+                        {
+                            if (!StemCacheLru.IsTrackCacheDirectory(track.FullName))
+                            {
+                                continue;
+                            }
+
+                            foreach (var directory in track.EnumerateDirectories("*", SearchOption.AllDirectories)
+                                         .OrderByDescending(item => item.FullName.Length))
+                            {
+                                if (!directory.EnumerateFileSystemInfos().Any())
+                                {
+                                    directory.Delete();
+                                }
+                            }
+
+                            if (track.Exists && !track.EnumerateFileSystemInfos().Any())
+                            {
+                                track.Delete();
+                            }
+                        }
+
+                        continue;
+                    }
+
                     foreach (var directory in new DirectoryInfo(path)
                                  .EnumerateDirectories("*", SearchOption.AllDirectories)
                                  .OrderByDescending(item => item.FullName.Length))

@@ -68,6 +68,32 @@ internal static class StemCacheLru
     }
 
     /// <summary>
+    /// 曲目缓存目录名是整曲 key 的 40 位 SHA-1 十六进制串。
+    /// stems 根目录下还放着 GPU 运行时（gpu\）以及 backend.json / models-config.json 等常驻数据，
+    /// 这些不是可淘汰缓存，既不能计入缓存预算，也不能被 LRU 删除。
+    /// </summary>
+    internal static bool IsTrackCacheDirectory(string path)
+    {
+        var name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (name.Length != 40)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < name.Length; i++)
+        {
+            var c = name[i];
+            var isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// 钉住一个整曲目录，返回的租约 Dispose 时解除。计算期间调用，
     /// 让 <see cref="Prune"/> 跳过正在写的窗口。
     /// </summary>
@@ -124,7 +150,8 @@ internal static class StemCacheLru
     }
 
     /// <summary>
-    /// 按「最久未访问的整曲目录」淘汰，直到总量 ≤ <paramref name="limitBytes"/>。
+    /// 按「最久未访问的整曲目录」淘汰，直到曲目缓存总量 ≤ <paramref name="limitBytes"/>。
+    /// 只处理曲目哈希目录；gpu\ 与配置文件等常驻项不计入预算，也不会被淘汰。
     /// <paramref name="isPinned"/> 为真或命中 <see cref="Pin"/> 的目录跳过。
     /// 返回（删除的目录数，剩余字节）。
     /// </summary>
@@ -142,6 +169,11 @@ internal static class StemCacheLru
         var total = 0L;
         foreach (var directory in Directory.EnumerateDirectories(cacheRoot))
         {
+            if (!IsTrackCacheDirectory(directory))
+            {
+                continue;
+            }
+
             var bytes = DirectoryBytes(directory);
             entries.Add((directory, bytes, LastWriteUtc(directory)));
             total += bytes;
